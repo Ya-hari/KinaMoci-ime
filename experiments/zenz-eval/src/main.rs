@@ -402,9 +402,15 @@ fn report(dev: &Path, files: &[PathBuf]) -> Result<(), Box<dyn Error>> {
             let _ = writeln!(out, "  {name:<36} {:5.1} / {:5.1}", r.0, r.1);
         };
         row("N-best だけ".into(), rates(cases, |c| c.plain.clone()));
-        row("N-best + 3-gram".into(), rates(cases, |c| c.reranked.clone()));
+        row(
+            "N-best + 3-gram".into(),
+            rates(cases, |c| c.reranked.clone()),
+        );
         for k in CANDIDATE_COUNTS {
-            row(format!("Zenz で並べ替え(候補 {k})"), rates(cases, |c| zenz_order(c, k)));
+            row(
+                format!("Zenz で並べ替え(候補 {k})"),
+                rates(cases, |c| zenz_order(c, k)),
+            );
         }
         for &(k, w_lm, w_z) in &weights {
             row(
@@ -414,11 +420,15 @@ fn report(dev: &Path, files: &[PathBuf]) -> Result<(), Box<dyn Error>> {
         }
         row(
             "Zenz の生成 → 確かめ → N-best".into(),
-            rates(cases, |c| greedy_order(&c.greedy, &c.plain, c.greedy.same_plain)),
+            rates(cases, |c| {
+                greedy_order(&c.greedy, &c.plain, c.greedy.same_plain)
+            }),
         );
         row(
             "Zenz の生成 → 確かめ → 3-gram".into(),
-            rates(cases, |c| greedy_order(&c.greedy, &c.reranked, c.greedy.same_reranked)),
+            rates(cases, |c| {
+                greedy_order(&c.greedy, &c.reranked, c.greedy.same_reranked)
+            }),
         );
         let n = cases.len().max(1) as f64;
         let count = |f: fn(&Greedy) -> bool| cases.iter().filter(|c| f(&c.greedy)).count();
@@ -596,7 +606,11 @@ fn timing(common: &Common, options: &TimingOptions) -> Result<(), Box<dyn Error>
             percentile(&v, 1.0)
         );
     }
-    let medians = sorted(times.iter().map(|t| percentile(&sorted(t.iter().copied()), 0.5)));
+    let medians = sorted(
+        times
+            .iter()
+            .map(|t| percentile(&sorted(t.iter().copied()), 0.5)),
+    );
     let wall = medians.iter().sum::<f64>() / medians.len().max(1) as f64;
     println!(
         "問題ごとの中央値: p50 {:.1} p90 {:.1} p99 {:.1} 最大 {:.1} 平均 {wall:.1} (ms)",
@@ -661,9 +675,8 @@ fn selftest(common: &Common) -> Result<(), Box<dyn Error>> {
         let shared: Vec<f64> = shared.iter().map(|s| s.unwrap_or(f64::MIN)).collect();
         order_changes += usize::from(best(&shared) != best(&naive));
         for (slot, values) in [&shared, &naive].into_iter().enumerate() {
-            correct[slot] += usize::from(
-                best(values).is_some_and(|i| case.expected.contains(&candidates[i])),
-            );
+            correct[slot] +=
+                usize::from(best(values).is_some_and(|i| case.expected.contains(&candidates[i])));
         }
     }
     println!(
@@ -755,6 +768,9 @@ mod tests {
             vec![true, false, false]
         );
         let rejected = Greedy::default();
-        assert_eq!(greedy_order(&rejected, &[false, true], None), vec![false, true]);
+        assert_eq!(
+            greedy_order(&rejected, &[false, true], None),
+            vec![false, true]
+        );
     }
 }
