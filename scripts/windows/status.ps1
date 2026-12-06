@@ -3,15 +3,18 @@
 # 使い方: scripts\windows\status.ps1
 # install.ps1 の前後に実行して、結果を比べる。
 #
+# 終了コード: 0 = すべて OK / 1 = NG がある / 2 = 注意だけがある。NG や注意があれば、復旧の案内を出す。
+#
 # 注意: このファイルは「BOM 付きの UTF-8」で保存すること(install.ps1 の説明を参照)。
 param(
     # 「選択中の入力メソッド」の記録だけを調べて、問題がなければ終了コード 0、注意なら 2 で終わる(uninstall.ps1 が使う)
     [switch]$OnlySelectedProfile
 )
 $ErrorActionPreference = 'Continue'
-$clsid = '{2CAD496E-FA02-4ADF-997C-75CF3CB88486}'
-$profile = '{DC28E878-3788-4A7D-83BA-D5D24CA36B83}'
-$langid = '0x00000411'
+. "$PSScriptRoot\common.ps1"
+$clsid = $ClsidKinaMoci
+$profileId = $ProfileKinaMoci
+$langid = $LangId
 $summary = @()
 
 function Show-Key($path) {
@@ -30,26 +33,35 @@ function Check($ok, $label) {
 }
 
 # 日本語で「いま選択中」と記録されている入力メソッドが、このユーザーで使えるものを指しているか。
-# 使えないもの(登録が消えた、または、このユーザーには有効になっていない)を指していると、解除のあとに
-# どの入力メソッドも使えなくなった事例がある。ただし、指していても入力できる場合もあるので、NG ではなく「注意」にする。
+# 使えないもの(登録が消えた、このユーザーが無効にした、または、このユーザーには有効になっていない)を指していると、
+# 解除のあとにどの入力メソッドも使えなくなった事例がある。ただし、指していても入力できる場合もあるので、NG ではなく「注意」にする。
+# 順番が大事: 登録が消えていれば、言語リストに残っていても、使えない(先に、登録の有無を見る)。
 function Test-SelectedProfile {
-    $asmKey = 'HKCU:\Software\Microsoft\CTF\Assemblies\0x00000411\{34745C63-B2F0-4784-8B67-5E12C8701A31}'
+    $asmKey = "HKCU:\Software\Microsoft\CTF\Assemblies\0x00000411\$KeyboardCategory"
     $a = Get-ItemProperty $asmKey -ErrorAction SilentlyContinue
     if (-not $a -or -not $a.Default) { Write-Host '  選択中の入力メソッドの記録: なし'; return $true }
     $cur = "$($a.Default)"; $curProfile = "$($a.Profile)"
     if ($cur -eq '{00000000-0000-0000-0000-000000000000}') { Write-Host '  選択中の入力メソッドの記録: キーボードレイアウト(入力メソッドではない)'; return $true }
     $listed = $false
-    Get-ChildItem 'HKCU:\Control Panel\International\User Profile' -ErrorAction SilentlyContinue | ForEach-Object {
+    Get-ChildItem $UserProfileKey -ErrorAction SilentlyContinue | ForEach-Object {
         if ($_.GetValueNames() -contains "0411:$cur$curProfile") { $listed = $true }
     }
-    $profKey = "HKLM:\SOFTWARE\Microsoft\CTF\TIP\$cur\LanguageProfile\0x00000411\$curProfile"
+    $profKey = "HKLM:\SOFTWARE\Microsoft\CTF\TIP\$cur\LanguageProfile\$LangId\$curProfile"
     $prof = Get-ItemProperty $profKey -ErrorAction SilentlyContinue
     $registered = Test-Path "HKLM:\SOFTWARE\Microsoft\CTF\TIP\$cur"
     $name = if ($prof -and $prof.Description) { $prof.Description } else { '(名前不明)' }
     Write-Host "  選択中の入力メソッドの記録: $cur $curProfile ($name)"
+    if (-not $registered) {
+        Write-Host '    → 注意: この入力メソッドは、もう登録されていない(言語リストに残っていても、使えない)'
+        return $false
+    }
+    $userProf = Get-ItemProperty "HKCU:\Software\Microsoft\CTF\TIP\$cur\LanguageProfile\$LangId\$curProfile" -ErrorAction SilentlyContinue
+    if ($userProf -and $userProf.Enable -eq 0) {
+        Write-Host '    → 注意: このユーザーが、この入力メソッドを無効にしている(HKCU の Enable = 0)'
+        return $false
+    }
     if ($listed) { Write-Host '    → このユーザーの言語リストにある'; return $true }
     if ($prof -and $prof.Enable -eq 1) { Write-Host '    → HKLM で既定で有効'; return $true }
-    if (-not $registered) { Write-Host '    → 注意: この入力メソッドは、もう登録されていない'; return $false }
     Write-Host '    → 注意: 登録はあるが、このユーザーには有効になっていない(言語リストになく、HKLM でも既定で有効ではない)'
     return $false
 }
@@ -61,6 +73,7 @@ if ($OnlySelectedProfile) {
     $ok = Test-SelectedProfile
     if (-not $ok) {
         Write-Host '  どの入力メソッドも使えなくなったときは、Win+Space で入力メソッドを選び直すか、Win+R で ctfmon を実行してください。'
+        Write-RecoveryHint
     }
     exit $(if ($ok) { 0 } else { 2 })
 }
@@ -70,40 +83,49 @@ $hasCom = Show-Key $comKey
 $dll = (Get-ItemProperty "$comKey\InprocServer32" -ErrorAction SilentlyContinue).'(default)'
 $threading = (Get-ItemProperty "$comKey\InprocServer32" -ErrorAction SilentlyContinue).ThreadingModel
 Check $hasCom 'COM のクラスが登録されている'
-Check ($dll -and (Test-Path $dll)) "登録された DLL のファイルがある ($dll)"
+Check ($dll -and (Test-Path -LiteralPath $dll)) "登録された DLL のファイルがある ($dll)"
 Check ($threading -eq 'Apartment') 'ThreadingModel が Apartment'
 
 Write-Host '== 2. TSF の入力メソッド (HKLM\SOFTWARE\Microsoft\CTF\TIP)'
 $tipKey = "HKLM:\SOFTWARE\Microsoft\CTF\TIP\$clsid"
 $hasTip = Show-Key $tipKey
 Check $hasTip 'TSF に入力メソッドとして登録されている'
-Check (Test-Path "$tipKey\LanguageProfile\$langid\$profile") '日本語(0x0411)のプロファイルがある'
+Check (Test-Path "$tipKey\LanguageProfile\$langid\$profileId") '日本語(0x0411)のプロファイルがある'
 $cat = "$tipKey\Category\Category"
-Check (Test-Path "$cat\{34745C63-B2F0-4784-8B67-5E12C8701A31}") 'カテゴリ: キーボードの入力メソッド'
-Check (Test-Path "$cat\{046B8C80-1647-40F7-9B21-B93B81AABC1B}") 'カテゴリ: 表示属性(下線)の提供'
+Check (Test-Path "$cat\$KeyboardCategory") 'カテゴリ: キーボードの入力メソッド'
+Check (Test-Path "$cat\$DisplayAttributeCategory") 'カテゴリ: 表示属性(下線)の提供'
+# 片方だけ残った(COM だけ、TSF だけ)状態は、解除や更新が途中で失敗したしるし
+$reg = Get-KinaMociRegistration
+$halfRegistered = ($reg.Com -xor $reg.Tip)
+Check (-not $halfRegistered) '登録が、片方だけ残っていない(COM のクラスと TSF の入力メソッドが、両方ある、または、両方ない)'
 
 Write-Host '== 3. 有効になっているか(Win+Space に出るか)'
 # 登録のとき、プロファイルを「既定で有効」にしている。そのため、このユーザーの言語リストに追加しなくても、Win+Space に出る
 # (Microsoft IME は逆で、HKLM では無効にして、ユーザーが追加すると有効になる)
 $tipEnable = (Get-ItemProperty $tipKey -ErrorAction SilentlyContinue).Enable
-$profileKey = "$tipKey\LanguageProfile\$langid\$profile"
+$profileKey = "$tipKey\LanguageProfile\$langid\$profileId"
 $profileEnable = (Get-ItemProperty $profileKey -ErrorAction SilentlyContinue).Enable
-$userKey = "HKCU:\Software\Microsoft\CTF\TIP\$clsid\LanguageProfile\$langid\$profile"
+$userKey = "HKCU:\Software\Microsoft\CTF\TIP\$clsid\LanguageProfile\$langid\$profileId"
 $userEnable = (Get-ItemProperty $userKey -ErrorAction SilentlyContinue).Enable
 Write-Host "  HKLM の入力メソッド Enable = $tipEnable / HKLM のプロファイル Enable = $profileEnable / HKCU の上書き Enable = $(if ($null -eq $userEnable) { '(なし)' } else { $userEnable })"
 Check ($tipEnable -eq 1) '入力メソッドが有効(HKLM の Enable = 1)'
 Check ($profileEnable -eq 1) '日本語のプロファイルが既定で有効(HKLM の Enable = 1)'
 Check ($userEnable -ne 0) 'このユーザーが無効にしていない(HKCU の Enable が 0 でない)'
 $inList = $false
-Get-ChildItem 'HKCU:\Control Panel\International\User Profile' -ErrorAction SilentlyContinue | ForEach-Object {
+Get-ChildItem $UserProfileKey -ErrorAction SilentlyContinue | ForEach-Object {
     $k = $_
     $k.GetValueNames() | Where-Object { $_ -match '^[0-9A-Fa-f]{4}:' -and $_ -like "*$clsid*" } | ForEach-Object { $script:inList = $true }
 }
 # 参考: 設定の「言語リスト」(Microsoft IME などをユーザーが追加するところ)に、KinaMoci が入っているか。入っていなくてよい
 Write-Host "  (参考)このユーザーの言語リストへの追加: $(if ($inList) { 'あり' } else { 'なし。既定で有効なので、なくても Win+Space に出る' })"
-Write-Host '== 3b. 選択中の入力メソッドの記録(解除のあとに、どの IME も使えなくなる事例の確認)'
+Write-Host '== 3b. 選択中の入力メソッドの記録と、戻り先(解除のあとに、どの IME も使えなくなる事例の確認)'
 $selOk = Test-SelectedProfile
 Warn $selOk '選択中の入力メソッドの記録が、このユーザーで使えるものを指している'
+$otherCount = Get-OtherJapaneseImeCount
+$hasMsIme = Test-MicrosoftImeAvailable
+Write-Host "  KinaMoci 以外に、使える日本語の入力メソッド(言語リストにあり、登録も残っているもの): $otherCount 個 / Microsoft IME: $(if ($hasMsIme) { 'あり' } else { 'なし' })"
+Warn ($otherCount -gt 0) 'KinaMoci 以外に、使える日本語の入力メソッドがある(解除したときの戻り先)'
+Warn $hasMsIme 'Microsoft IME が、日本語の言語リストにある(install.ps1 は、ないと登録を止める)'
 
 Write-Host '== 4. 実行中のプロセスが読み込んでいるか(DLL のパスつき)'
 $loaded = @()
@@ -132,3 +154,16 @@ Write-Host "  緊急停止のファイル: $(if (Test-Path $disable) { 'あり(I
 Write-Host ''
 Write-Host '== まとめ'
 $summary | Format-Table -AutoSize | Out-String | Write-Host
+
+$ng = @($summary | Where-Object { $_.結果 -eq 'NG' }).Count
+$warn = @($summary | Where-Object { $_.結果 -eq '注意' }).Count
+# 登録がまったくない(インストール前、または解除のあと)ときの NG は、異常ではない
+$notRegistered = (-not $reg.Com) -and (-not $reg.Tip)
+if ($notRegistered) {
+    Write-Host '※ KinaMoci は、登録されていません(インストール前、または解除のあとの状態です。上の NG は、登録がないことを示すだけです)。'
+    $exitCode = if ($selOk -and $otherCount -gt 0) { 0 } else { 2 }
+} elseif ($halfRegistered -or $ng -gt 0) { $exitCode = 1 }
+elseif ($warn -gt 0) { $exitCode = 2 }
+else { $exitCode = 0 }
+if ($exitCode -ne 0) { Write-RecoveryHint }
+exit $exitCode

@@ -17,6 +17,7 @@ Copy-Item $dll $stage
 Copy-Item (Join-Path $PSScriptRoot 'install.ps1') $stage
 Copy-Item (Join-Path $PSScriptRoot 'uninstall.ps1') $stage
 Copy-Item (Join-Path $PSScriptRoot 'status.ps1') $stage
+Copy-Item (Join-Path $PSScriptRoot 'common.ps1') $stage
 Copy-Item (Join-Path $PSScriptRoot 'recover.ps1') $stage
 Copy-Item (Join-Path $PSScriptRoot 'recover.cmd') $stage
 
@@ -32,7 +33,7 @@ $wsb = Join-Path $root 'target\kinamoci.wsb'
     </MappedFolder>
   </MappedFolders>
   <LogonCommand>
-    <Command>powershell -NoExit -ExecutionPolicy Bypass -Command "&amp; C:\KinaMoci\install.ps1 -Dll C:\KinaMoci\kinamoci_tsf.dll; Start-Process notepad"</Command>
+    <Command>powershell -NoExit -ExecutionPolicy Bypass -Command "&amp; C:\KinaMoci\install.ps1 -Dll C:\KinaMoci\kinamoci_tsf.dll -AllowNoMicrosoftIme; Start-Process notepad"</Command>
   </LogonCommand>
 </Configuration>
 "@ | Set-Content -Encoding UTF8 $wsb
