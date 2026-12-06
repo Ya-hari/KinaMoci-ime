@@ -51,7 +51,16 @@ fn to_core_key(key: ime::Key) -> session::Key {
         W::End => C::End,
         W::PageUp => C::PageUp,
         W::PageDown => C::PageDown,
-        W::Other => C::Other,
+        W::ToggleMode => C::ToggleMode,
+        // 知らないキーは、文字の出ないキーとして扱う
+        W::Other | W::Unknown => C::Other,
+    }
+}
+
+fn to_wire_mode(mode: session::Mode) -> ime::Mode {
+    match mode {
+        session::Mode::Direct => ime::Mode::Direct,
+        session::Mode::Hiragana => ime::Mode::Hiragana,
     }
 }
 
@@ -81,6 +90,7 @@ fn to_wire(output: session::Output) -> ime::Output {
         notice: output.notice.map(|n| match n {
             session::Notice::EngineNotReady => ime::Notice::EngineNotReady,
         }),
+        mode: output.mode.map(to_wire_mode),
     }
 }
 
@@ -168,8 +178,10 @@ impl ImeConnection {
                 }
                 let session = self.next_session;
                 self.next_session += 1;
-                self.sessions.insert(session, Session::new(romaji_table()));
-                ok(id, &CreateSessionResult { session })
+                let new_session = Session::new(romaji_table());
+                let mode = Some(to_wire_mode(new_session.mode()));
+                self.sessions.insert(session, new_session);
+                ok(id, &CreateSessionResult { session, mode })
             }
             Request::DeleteSession(SessionParams { session }) => {
                 match self.sessions.remove(&session) {
@@ -344,6 +356,43 @@ mod tests {
 
     fn output(response: &ResponseMessage) -> Output {
         serde_json::from_value(result_of(response).clone()).unwrap()
+    }
+
+    #[test]
+    fn the_toggle_key_switches_to_direct_mode_and_back_over_the_protocol() {
+        let state = state_with_engine();
+        let requests = vec![
+            hello(),
+            Request::CreateSession,
+            send(1, Key::ToggleMode),
+            test_key(1, Key::Char { ch: 'k' }),
+            send(1, Key::Char { ch: 'k' }),
+            test_key(1, Key::ToggleMode),
+            send(1, Key::ToggleMode),
+            send(1, Key::Char { ch: 'k' }),
+        ];
+        let responses = run(&state, &requests);
+        // 新しい Session は、ひらがなから始まる(結果に、最初のモードが入る)
+        assert_eq!(result_of(&responses[1])["mode"], "hiragana");
+        let toggled = output(&responses[2]);
+        assert!(toggled.consumed);
+        assert_eq!(toggled.mode, Some(ime::Mode::Direct));
+        // 直接入力では、文字キーを受け取らない。切り替えのキーは、いつも受け取る
+        assert_eq!(result_of(&responses[3])["eaten"], false);
+        let passed = output(&responses[4]);
+        assert!(!passed.consumed);
+        assert_eq!(passed.mode, Some(ime::Mode::Direct));
+        assert_eq!(result_of(&responses[5])["eaten"], true);
+        assert_eq!(output(&responses[6]).mode, Some(ime::Mode::Hiragana));
+        assert!(output(&responses[7]).consumed);
+    }
+
+    #[test]
+    fn an_unknown_key_kind_is_treated_as_a_key_without_a_character() {
+        let key: Key =
+            serde_json::from_value(serde_json::json!({"kind": "brand_new_key"})).unwrap();
+        assert_eq!(key, Key::Unknown);
+        assert_eq!(to_core_key(key), session::Key::Other);
     }
 
     #[test]

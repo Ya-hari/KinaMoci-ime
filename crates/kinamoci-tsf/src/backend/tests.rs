@@ -10,7 +10,7 @@ use super::*;
 
 /// 偽のサーバーが、次の要求に、どう振る舞うか。
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum Mode {
+enum Behavior {
     /// ふつうに答える
     Normal,
     /// 答えない(読むと、時間切れ)
@@ -22,7 +22,7 @@ enum Mode {
 struct World {
     /// つなげるか(`false` なら、サーバーが動いていない)
     reachable: bool,
-    mode: Mode,
+    mode: Behavior,
     protocol: u32,
     now: Instant,
     connects: u32,
@@ -38,6 +38,8 @@ struct World {
     can_start: bool,
     /// 起動を始めたら、サーバーが動き出す(つなげるようになる)か
     start_makes_reachable: bool,
+    /// `CreateSession` の結果に入れる、最初のモード
+    create_mode: &'static str,
 }
 
 type Shared = Rc<RefCell<World>>;
@@ -45,7 +47,7 @@ type Shared = Rc<RefCell<World>>;
 fn new_world() -> Shared {
     Rc::new(RefCell::new(World {
         reachable: true,
-        mode: Mode::Normal,
+        mode: Behavior::Normal,
         protocol: PROTOCOL_VERSION,
         now: Instant::now(),
         connects: 0,
@@ -56,6 +58,7 @@ fn new_world() -> Shared {
         start_calls: 0,
         can_start: false,
         start_makes_reachable: false,
+        create_mode: "hiragana",
     }))
 }
 
@@ -72,7 +75,7 @@ impl Write for FakeStream {
         let id = request["id"].clone();
         let mut world = self.world.borrow_mut();
         world.calls.push(method.clone());
-        if world.mode != Mode::Normal {
+        if world.mode != Behavior::Normal {
             return Ok(buf.len());
         }
         let result = match method.as_str() {
@@ -81,7 +84,7 @@ impl Write for FakeStream {
                 "server_version": "test",
                 "engine": "running",
             }),
-            "CreateSession" => json!({"session": 1}),
+            "CreateSession" => json!({"session": 1, "mode": world.create_mode}),
             "TestKey" => json!({"eaten": world.eat}),
             "SendKey" | "Commit" => world
                 .outputs
@@ -112,7 +115,7 @@ impl Read for FakeStream {
             return Ok(n);
         }
         match self.world.borrow().mode {
-            Mode::Hang => Err(io::ErrorKind::TimedOut.into()),
+            Behavior::Hang => Err(io::ErrorKind::TimedOut.into()),
             _ => Ok(0),
         }
     }
@@ -247,7 +250,7 @@ fn a_timeout_commits_what_is_on_screen_and_goes_local() {
     b.send_key(&key('a'));
     assert!(b.is_composing());
 
-    world.borrow_mut().mode = Mode::Hang;
+    world.borrow_mut().mode = Behavior::Hang;
     let out = b.send_key(&KeyEvent::new(Key::Enter));
     // 画面に出ていたとおりに確定して、Enter は、アプリに渡さない
     assert!(out.consumed);
@@ -268,7 +271,7 @@ fn a_disconnect_in_test_key_commits_on_the_next_key() {
         .push_back(preedit_out("きょう", "input"));
     b.send_key(&key('k'));
 
-    world.borrow_mut().mode = Mode::Close;
+    world.borrow_mut().mode = Behavior::Close;
     // 入力中なので、キーは受け取る。確定は、次の `send_key`
     assert!(b.test_key(&KeyEvent::new(Key::Space)));
     assert!(b.is_composing());
@@ -288,7 +291,7 @@ fn a_typed_letter_during_failover_starts_the_next_input() {
         .push_back(preedit_out("か", "input"));
     b.send_key(&key('k'));
 
-    world.borrow_mut().mode = Mode::Close;
+    world.borrow_mut().mode = Behavior::Close;
     let out = b.send_key(&key('s'));
     assert_eq!(out.committed.as_deref(), Some("か"));
     // 打った文字は、失われずに、新しい入力として始まる
@@ -306,7 +309,7 @@ fn a_digit_during_failover_is_added_to_the_committed_text() {
         .outputs
         .push_back(preedit_out("か", "input"));
     b.send_key(&key('k'));
-    world.borrow_mut().mode = Mode::Close;
+    world.borrow_mut().mode = Behavior::Close;
     let out = b.send_key(&key('1'));
     assert_eq!(out.committed.as_deref(), Some("か1"));
     assert!(out.preedit.is_none());
@@ -454,7 +457,7 @@ fn commit_uses_the_server_and_falls_back_to_the_shown_text() {
         .outputs
         .push_back(preedit_out("きょう", "input"));
     b.send_key(&key('k'));
-    world.borrow_mut().mode = Mode::Hang;
+    world.borrow_mut().mode = Behavior::Hang;
     assert_eq!(b.commit().committed.as_deref(), Some("きょう"));
     assert!(!b.is_remote());
 }
@@ -477,7 +480,7 @@ fn reset_forgets_the_state_without_committing() {
         .outputs
         .push_back(preedit_out("か", "input"));
     b.send_key(&key('k'));
-    world.borrow_mut().mode = Mode::Hang;
+    world.borrow_mut().mode = Behavior::Hang;
     b.reset();
     assert!(!b.is_composing());
     assert!(!b.is_remote());
@@ -507,6 +510,7 @@ fn unknown_notices_are_dropped() {
         committed: None,
         preedit: None,
         notice: Some(ime::Notice::Unknown),
+        mode: None,
     });
     assert_eq!(out.notice, None);
     let out = from_ipc_output(ime::Output {
@@ -514,6 +518,7 @@ fn unknown_notices_are_dropped() {
         committed: None,
         preedit: None,
         notice: Some(ime::Notice::EngineNotReady),
+        mode: None,
     });
     assert_eq!(out.notice, Some(Notice::EngineNotReady));
 }
@@ -621,4 +626,90 @@ fn when_the_server_may_not_be_started_it_falls_back_to_the_backoff() {
 fn advance_ms(world: &Shared, ms: u64) {
     let mut w = world.borrow_mut();
     w.now += Duration::from_millis(ms);
+}
+
+fn mode_out(mode: &str) -> Value {
+    json!({"consumed": true, "committed": null, "preedit": null, "mode": mode})
+}
+
+#[test]
+fn direct_mode_from_the_server_is_mirrored_and_keys_are_not_sent() {
+    let world = new_world();
+    let mut b = backend(&world);
+    world.borrow_mut().outputs.push_back(mode_out("direct"));
+    let out = b.send_key(&KeyEvent::new(Key::ToggleMode));
+    assert!(out.consumed);
+    assert_eq!(out.mode, Some(Mode::Direct));
+    let before = calls(&world).len();
+    // 直接入力では、文字のキーも、Space も、サーバーに聞かずに「受け取らない」
+    assert!(!b.test_key(&key('k')));
+    assert!(!b.test_key(&KeyEvent::new(Key::Space)));
+    assert_eq!(calls(&world).len(), before);
+    // 切り替えのキーは、いつも受け取る
+    assert!(b.test_key(&KeyEvent::new(Key::ToggleMode)));
+}
+
+#[test]
+fn the_servers_first_mode_is_adopted_on_the_first_connection() {
+    // アプリごとの最初のモード(M-2)で、サーバーが、直接入力から始めさせる
+    let world = new_world();
+    world.borrow_mut().create_mode = "direct";
+    let mut b = backend(&world);
+    // 最初は、ひらがなの前提で、つなぐ。つないだら、直接入力と分かって、「受け取らない」
+    assert!(!b.test_key(&key('k')));
+    assert!(b.is_remote());
+    assert_eq!(calls(&world), ["Hello", "CreateSession"]);
+}
+
+#[test]
+fn the_local_mode_toggles_without_a_server_and_is_kept_after_failover() {
+    let world = new_world();
+    world.borrow_mut().reachable = false;
+    let mut b = backend(&world);
+    let out = b.send_key(&KeyEvent::new(Key::ToggleMode));
+    assert!(out.consumed);
+    assert_eq!(out.mode, Some(Mode::Direct));
+    assert!(!b.test_key(&key('k')));
+    let out = b.send_key(&KeyEvent::new(Key::ToggleMode));
+    assert_eq!(out.mode, Some(Mode::Hiragana));
+    assert!(b.test_key(&key('k')));
+}
+
+#[test]
+fn the_users_mode_wins_when_the_server_restarts_in_another_mode() {
+    let world = new_world();
+    world.borrow_mut().reachable = false;
+    let mut b = backend(&world);
+    // サーバーがない間に、利用者が、直接入力にした(たとえば、ターミナルで)
+    b.send_key(&KeyEvent::new(Key::ToggleMode));
+    assert!(!b.test_key(&key('k')));
+    // サーバーが戻る(新しい Session は、ひらがなで始まる)。切り替えのキーで、つなぎ直す
+    world.borrow_mut().reachable = true;
+    advance(&world, 5);
+    assert!(b.test_key(&KeyEvent::new(Key::ToggleMode)));
+    // つないだとき、サーバーを、利用者のモード(直接入力)に合わせさせた
+    assert_eq!(
+        calls(&world),
+        ["Hello", "CreateSession", "SendKey", "TestKey"]
+    );
+    world.borrow_mut().outputs.push_back(mode_out("hiragana"));
+    let out = b.send_key(&KeyEvent::new(Key::ToggleMode));
+    assert_eq!(out.mode, Some(Mode::Hiragana));
+    assert!(b.test_key(&key('k')));
+}
+
+#[test]
+fn a_toggle_during_failover_commits_the_text_and_switches_the_mode() {
+    let world = new_world();
+    let mut b = backend(&world);
+    world
+        .borrow_mut()
+        .outputs
+        .push_back(preedit_out("きょう", "input"));
+    b.send_key(&key('k'));
+    world.borrow_mut().mode = Behavior::Close;
+    let out = b.send_key(&KeyEvent::new(Key::ToggleMode));
+    assert_eq!(out.committed.as_deref(), Some("きょう"));
+    assert_eq!(out.mode, Some(Mode::Direct));
+    assert!(!b.test_key(&key('k')));
 }
