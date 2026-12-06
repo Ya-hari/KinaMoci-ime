@@ -14,6 +14,11 @@ name = "kinamoci_server"
 name = "kinamoci-server"
 path = "src/main.rs"
 
+# サーバーの状態を見る・止める、コンソール用のコマンド(サーバー本体は、コンソールの窓を出さない作りで、出力を受け取れない)
+[[bin]]
+name = "kinamoci-ctl"
+path = "src/bin/kinamoci-ctl.rs"
+
 [dependencies]
 kinamoci-core.workspace = true
 kinamoci-dict.workspace = true
@@ -34,6 +39,7 @@ features = [
     "Win32_Storage_FileSystem",
     "Win32_System_IO",
     "Win32_System_Pipes",
+    "Win32_System_Threading",
 ]
 
 [lints]

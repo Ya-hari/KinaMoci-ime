@@ -157,7 +157,7 @@ Windows の仮想キーコードには、依存しない形で送る(DLL が、`
 
 - **時間切れ:** 1 回の要求は、200 ミリ秒で諦める(キーを打つたびに、同期で待つので、短くする)。諦めたら、その接続は使えない
 - **逃げ道:** 時間切れ・切断のとき、DLL は、写しの入力中の文字を、ひらがなで確定して、5 秒の間は、ローカルの動き(PR 1 の殻。変換なし)に切り替える。そのあと、つなぎ直しを試す
-- **サーバーの自動起動:** パイプが開けないとき、DLL は、自分の隣の `kinamoci-server.exe` を、コンソールの窓なしで起動して(`CreateProcessW`)、最大 1.5 秒、つなぎ直す。サーバーは、ユーザーごとに 1 つだけ(パイプの最初のインスタンスが取れなければ、すぐ終了する)。すでに動いていれば、起動しない
+- **サーバーの自動起動:** パイプが開けないとき、DLL は、自分の隣の `kinamoci-server.exe` を、コンソールの窓なしで起動して(`CreateProcessW`)、最大 1.5 秒、つなぎ直す。サーバーは、ユーザーごとに 1 つだけ。**起動したら、辞書もパイプも触る前に、名前付きミューテックス(`Local\KinaMoci-server-<管理用パイプの名前>`)を取り、取れなければ、何もせずに終了する**(2 つが同時に起動して、管理用と IME 用のパイプを分け合い、両方とも終了することを防ぐ)。パイプの最初のインスタンスが取れなければ終了する、という断りも残してある。すでに動いていれば、起動しない
 - **ストアアプリ(AppContainer)で動かすための条件:** 次の 4 つが、すべて要る。
   1. **TSF の登録に、`GUID_TFCAT_TIPCAP_IMMERSIVESUPPORT`(`{13A016DF-560B-46CD-947A-4C3AF1E0E35D}`)を足す。** いまの登録(PR 1)には、入っていない。入っていないと、TSF は、AppContainer のアプリに、DLL を読み込まない
   2. パイプに、AppContainer がつなげるアクセス権(上)
@@ -194,6 +194,8 @@ cargo run -p kinamoci-ipc --example ctl -- status                     # engine �
 cargo run -p kinamoci-ipc --example ime -- kyouhaiitenkidesune        # 打って、Space で変換する
 cargo run -p kinamoci-ipc --example ime -- kyouha --next 2 --commit   # 候補を 2 つ進めて、Enter で確定する
 cargo run -p kinamoci-ipc --example ctl -- shutdown                   # 止める(管理用パイプ・IME 用パイプの両方が止まる)
+cargo run -p kinamoci-server --bin kinamoci-ctl -- status             # コンソール用の状態の表示(1 行。動いていなければ 3 で終わる)。--json も使える
+cargo run -p kinamoci-server --bin kinamoci-ctl -- stop               # 止めて、プロセスが終わるまで待つ(0 = 止まった、1 = 止められなかった)
 ```
 
 - `ime` の出力は、`SendKey` の結果の JSON そのもの(`committed`・`preedit`・`notice`)
