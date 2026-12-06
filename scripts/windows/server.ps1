@@ -1,0 +1,164 @@
+﻿# install.ps1・uninstall.ps1・status.ps1 が、dot-source(`. "$PSScriptRoot\server.ps1"`)で使う、サーバー(kinamoci-server)まわりの関数。
+# 読み込むだけでは、何も変更しない。common.ps1 を、先に読み込むこと。
+#
+# 置き場所(docs\ime.md):
+#   %ProgramFiles%\KinaMoci\<ハッシュ>\kinamoci_tsf.dll・kinamoci-server.exe・kinamoci-ctl.exe   ← 作り直すたびに、別のフォルダ
+#   %ProgramFiles%\KinaMoci\data\base-mozc.kmdic・sudachi.kmdic・mozc.kmcon                       ← 辞書は共通(約 120MB)
+# サーバーは、自分の隣の ..\data を、辞書の場所として使う。
+#
+# 注意: このファイルは「BOM 付きの UTF-8」で保存すること(install.ps1 の説明を参照)。
+
+$RunKeyPath = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
+# 値の中に、`kinamoci-server` が入る(recover.ps1 の段 1 が、この名前で見つけて外す)
+$RunValueName = 'KinaMociServer'
+$DataFileNames = @('base-mozc.kmdic', 'sudachi.kmdic', 'mozc.kmcon')
+
+# 元になるファイルがそろっているか。足りなければ、説明つきの例外にする。
+function Assert-ServerSources([string]$serverExe, [string]$ctlExe, [string]$dataDir) {
+    $missing = @()
+    if (-not (Test-Path -LiteralPath $serverExe)) { $missing += "サーバー: $serverExe(cargo build --release -p kinamoci-server)" }
+    if (-not (Test-Path -LiteralPath $ctlExe)) { $missing += "kinamoci-ctl: $ctlExe(cargo build --release -p kinamoci-server)" }
+    foreach ($n in $DataFileNames) {
+        if (-not (Test-Path -LiteralPath (Join-Path $dataDir $n))) { $missing += "辞書: $(Join-Path $dataDir $n)" }
+    }
+    if ($missing.Count -gt 0) { throw "サーバーに要るファイルが、見つかりません:`n  $($missing -join "`n  ")`n  サーバーを入れずに、DLL だけ登録するときは -NoServer を付けてください。" }
+}
+
+# サーバーの 3 つ(DLL・サーバー・ctl)から決める、フォルダ名のもと(12 文字)。どれかが変われば、別のフォルダになる。
+function Get-ReleaseHash([string[]]$files) {
+    $text = ($files | ForEach-Object { (Get-FileHash -LiteralPath $_ -Algorithm SHA256).Hash }) -join ''
+    $bytes = [Text.Encoding]::ASCII.GetBytes($text)
+    $sha = [Security.Cryptography.SHA256]::Create()
+    try { $hash = [BitConverter]::ToString($sha.ComputeHash($bytes)).Replace('-', '') } finally { $sha.Dispose() }
+    return $hash.Substring(0, 12).ToLower()
+}
+
+# ファイルを、一時の名前に書いてから、名前を付け替える(途中で失敗しても、元のファイルを壊さない)。
+# 同じ内容なら、コピーしない($false を返す)。コピーしたら $true。
+function Copy-FileAtomic([string]$src, [string]$dest) {
+    if ((Test-Path -LiteralPath $dest) -and
+        ((Get-Item -LiteralPath $src).Length -eq (Get-Item -LiteralPath $dest).Length) -and
+        ((Get-FileHash -LiteralPath $src -Algorithm SHA256).Hash -eq (Get-FileHash -LiteralPath $dest -Algorithm SHA256).Hash)) {
+        return $false
+    }
+    $tmp = "$dest.tmp"
+    try {
+        Copy-Item -LiteralPath $src -Destination $tmp -Force
+        Move-Item -LiteralPath $tmp -Destination $dest -Force
+    } catch {
+        Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue
+        throw "コピーできませんでした(使用中のおそれ): $dest ($_)"
+    }
+    return $true
+}
+
+# コピーに要る空き容量(バイト)を、先に確かめる。足りなければ、説明つきの例外。
+function Assert-FreeSpace([string]$dir, [long]$needed) {
+    $full = [IO.Path]::GetFullPath($dir)
+    $drive = New-Object IO.DriveInfo ([IO.Path]::GetPathRoot($full))
+    # 余裕を、10MB 見る
+    if ($drive.AvailableFreeSpace -lt ($needed + 10MB)) {
+        throw "空き容量が足りません($($drive.Name): に $([math]::Ceiling(($needed + 10MB) / 1MB)) MB 要ります。空き $([math]::Floor($drive.AvailableFreeSpace / 1MB)) MB)。"
+    }
+}
+
+# 辞書を、共通の data フォルダにそろえる。内容が同じファイルは、コピーしない。コピーしたファイルの名前の配列を返す。
+function Sync-ServerData([string]$srcDir, [string]$destDir) {
+    $copied = @()
+    New-Item -ItemType Directory -Force $destDir | Out-Null
+    foreach ($n in $DataFileNames) {
+        if (Copy-FileAtomic (Join-Path $srcDir $n) (Join-Path $destDir $n)) { $copied += $n }
+    }
+    return , $copied
+}
+
+# 辞書のうち、コピーが要るものの合計の大きさ(空き容量の確認用)。
+function Get-ServerDataSize([string]$srcDir, [string]$destDir) {
+    $sum = 0L
+    foreach ($n in $DataFileNames) {
+        $s = Join-Path $srcDir $n
+        $d = Join-Path $destDir $n
+        if (-not ((Test-Path -LiteralPath $d) -and ((Get-Item -LiteralPath $s).Length -eq (Get-Item -LiteralPath $d).Length))) { $sum += (Get-Item -LiteralPath $s).Length }
+    }
+    return $sum
+}
+
+# kinamoci-ctl を動かして、終了コードと出力を返す。0 = 成功。見つからなければ、Code = -1。
+# 注意: ctl は、使っている本人のパイプにつなぐ。昇格した別の管理者のプロセスからは、本人のサーバーに届かない(本人のプロセスで呼ぶこと)。
+function Invoke-Ctl([string]$ctl, [string[]]$ctlArgs) {
+    if (-not $ctl -or -not (Test-Path -LiteralPath $ctl)) { return [pscustomobject]@{ Code = -1; Output = '' } }
+    $out = & $ctl @ctlArgs 2>&1 | Out-String
+    return [pscustomobject]@{ Code = [int]$LASTEXITCODE; Output = $out.Trim() }
+}
+
+# サーバーが動いているか($true / $false)。ctl が見つからないときは $null(分からない)。
+function Test-ServerRunning([string]$ctl) {
+    $r = Invoke-Ctl $ctl @('status')
+    if ($r.Code -eq 0) { return $true }
+    if ($r.Code -eq 3) { return $false }
+    return $null
+}
+
+# サーバーを止めて、終わるまで待つ。止まった(または、もともと動いていない)なら $true。止められなければ $false。
+function Stop-KinaMociServer([string]$ctl, [int]$waitMs = 5000) {
+    $r = Invoke-Ctl $ctl @('stop', '--wait-ms', "$waitMs")
+    return ($r.Code -eq 0)
+}
+
+# 登録されている DLL の隣にある、サーバー・ctl の場所(なければ $null)。
+function Get-InstalledServerPaths {
+    $reg = Get-KinaMociRegistration
+    if (-not $reg.DllPath) { return [pscustomobject]@{ Server = $null; Ctl = $null } }
+    $dir = Split-Path -Parent $reg.DllPath
+    $server = Join-Path $dir 'kinamoci-server.exe'
+    $ctl = Join-Path $dir 'kinamoci-ctl.exe'
+    return [pscustomobject]@{
+        Server = $(if (Test-Path -LiteralPath $server) { $server } else { $null })
+        Ctl    = $(if (Test-Path -LiteralPath $ctl) { $ctl } else { $null })
+    }
+}
+
+# ログオンのときに、サーバーを起動する(HKCU の Run)。本人のプロセスで呼ぶこと(昇格した側の HKCU は、別の管理者のものになりうる)。
+function Set-ServerRun([string]$serverExe, [string]$runKey = $RunKeyPath) {
+    if (-not (Test-Path $runKey)) { New-Item -Path $runKey -Force | Out-Null }
+    Set-ItemProperty -Path $runKey -Name $RunValueName -Value "`"$serverExe`""
+}
+
+# Run の登録を外す。外したら $true、なければ $false。
+function Remove-ServerRun([string]$runKey = $RunKeyPath) {
+    $p = Get-ItemProperty -Path $runKey -ErrorAction SilentlyContinue
+    if ($p -and ($p.PSObject.Properties.Name -contains $RunValueName)) {
+        Remove-ItemProperty -Path $runKey -Name $RunValueName -ErrorAction Stop
+        return $true
+    }
+    return $false
+}
+
+# Run の登録の中身(なければ $null)。
+function Get-ServerRun([string]$runKey = $RunKeyPath) {
+    $p = Get-ItemProperty -Path $runKey -ErrorAction SilentlyContinue
+    if ($p -and ($p.PSObject.Properties.Name -contains $RunValueName)) { return $p.$RunValueName }
+    return $null
+}
+
+# サーバーを起動して、動き出す(パイプが開く)まで、待つ。動いたら $true。
+function Start-KinaMociServer([string]$serverExe, [string]$ctl, [int]$waitMs = 5000) {
+    Start-Process -FilePath $serverExe -WindowStyle Hidden | Out-Null
+    $deadline = [DateTime]::UtcNow.AddMilliseconds($waitMs)
+    while ([DateTime]::UtcNow -lt $deadline) {
+        if ((Test-ServerRunning $ctl) -eq $true) { return $true }
+        Start-Sleep -Milliseconds 100
+    }
+    return $false
+}
+
+# kinamoci-ctl.exe の場所を探す。登録されている DLL の隣、なければ、%ProgramFiles%\KinaMoci の下で、いちばん新しいもの。なければ $null。
+function Find-KinaMociCtl {
+    $installed = (Get-InstalledServerPaths).Ctl
+    if ($installed) { return $installed }
+    $root = Join-Path $env:ProgramFiles 'KinaMoci'
+    if (-not (Test-Path $root)) { return $null }
+    $found = Get-ChildItem $root -Directory -ErrorAction SilentlyContinue | ForEach-Object { Join-Path $_.FullName 'kinamoci-ctl.exe' } |
+        Where-Object { Test-Path -LiteralPath $_ } | Sort-Object { (Get-Item -LiteralPath $_).LastWriteTime } -Descending | Select-Object -First 1
+    return $found
+}
