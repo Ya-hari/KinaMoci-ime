@@ -205,6 +205,13 @@ impl InputBuffer {
         }
     }
 
+    /// カーソルの右の 1 文字を消す(末尾では何もしない)。
+    fn delete_forward(&mut self) {
+        if !self.after.is_empty() {
+            self.after.remove(0);
+        }
+    }
+
     /// カーソルを、1 文字左へ。
     fn move_left(&mut self) {
         let mut head = self.settled_head();
@@ -352,6 +359,8 @@ enum Action {
     /// 文字を読みに足す(直接からは、入力を始める)
     Append(char),
     Backspace,
+    /// カーソルの右を 1 文字消す
+    Delete,
     /// 読みの中で、カーソルを動かす
     MoveLeft,
     MoveRight,
@@ -441,6 +450,7 @@ impl Session {
                 match event.key {
                     Key::Char(c) if !c.is_control() => Action::Append(c),
                     Key::Backspace => Action::Backspace,
+                    Key::Delete => Action::Delete,
                     Key::Left if !shift => Action::MoveLeft,
                     Key::Right if !shift => Action::MoveRight,
                     Key::Home if !shift => Action::MoveHome,
@@ -493,6 +503,15 @@ impl Session {
             Action::Backspace => {
                 if let State::Input(buffer) = &mut self.state {
                     buffer.backspace();
+                    if buffer.is_empty() {
+                        self.state = State::Direct;
+                    }
+                }
+                self.shown()
+            }
+            Action::Delete => {
+                if let State::Input(buffer) = &mut self.state {
+                    buffer.delete_forward();
                     if buffer.is_empty() {
                         self.state = State::Direct;
                     }
@@ -866,6 +885,48 @@ mod tests {
     }
 
     #[test]
+    fn delete_removes_one_character_right_of_the_cursor() {
+        let mut s = session();
+        type_str(&mut s, "kyouha", None);
+        // 末尾では、何もしない(確定もしない)
+        let out = key(&mut s, Key::Delete, None);
+        assert!(out.consumed && out.committed.is_none());
+        assert_eq!(out.preedit.unwrap().text, "きょうは");
+        key(&mut s, Key::Home, None);
+        // かな 1 文字ずつ(「きょ」は、「き」→「ょ」の順)
+        let p = key(&mut s, Key::Delete, None).preedit.unwrap();
+        assert_eq!((p.text.as_str(), p.cursor), ("ょうは", 0));
+        key(&mut s, Key::Right, None);
+        let p = key(&mut s, Key::Delete, None).preedit.unwrap();
+        assert_eq!((p.text.as_str(), p.cursor), ("ょは", 1));
+        // 全部消したら、直接へ
+        key(&mut s, Key::End, None);
+        key(&mut s, Key::Home, None);
+        key(&mut s, Key::Delete, None);
+        let out = key(&mut s, Key::Delete, None);
+        assert!(out.consumed && out.preedit.is_none() && out.committed.is_none());
+        assert!(!s.is_composing());
+    }
+
+    #[test]
+    fn delete_with_pending_romaji_at_the_end_does_nothing_and_ctrl_delete_commits() {
+        let mut s = session();
+        type_str(&mut s, "kik", None);
+        assert_eq!(preedit_text(&key(&mut s, Key::Delete, None)), "きｋ");
+        let out = s.send_key(
+            &KeyEvent::with(
+                Key::Delete,
+                Modifiers {
+                    ctrl: true,
+                    ..Modifiers::default()
+                },
+            ),
+            None,
+        );
+        assert_eq!(out.committed.as_deref(), Some("きｋ"));
+    }
+
+    #[test]
     fn enter_commits_the_reading_and_escape_cancels() {
         let mut s = session();
         type_str(&mut s, "nihon", None);
@@ -887,7 +948,6 @@ mod tests {
             KeyEvent::new(Key::Up),
             KeyEvent::new(Key::Tab),
             KeyEvent::new(Key::PageDown),
-            KeyEvent::new(Key::Delete),
             KeyEvent::with(
                 Key::Char('c'),
                 Modifiers {
