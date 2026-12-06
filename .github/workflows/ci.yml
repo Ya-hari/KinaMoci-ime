@@ -65,6 +65,10 @@ jobs:
             if (-not ($b[0] -eq 0xEF -and $b[1] -eq 0xBB -and $b[2] -eq 0xBF)) { Write-Host "$($_.Name): save this file as UTF-8 with BOM"; $bad++ }
           }
           if ($bad -gt 0) { exit 1 }
+      - name: サーバーまわりのスクリプトの関数を確かめる(一時のフォルダと一時のレジストリのキーだけを使う。登録はしない)
+        if: matrix.os == 'windows-latest'
+        shell: powershell
+        run: scripts/windows/test-server.ps1
 
   msrv:
     # Cargo.toml の rust-version(1.95)でビルドできるかを確かめる

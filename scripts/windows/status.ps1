@@ -12,6 +12,7 @@ param(
 )
 $ErrorActionPreference = 'Continue'
 . "$PSScriptRoot\common.ps1"
+. "$PSScriptRoot\server.ps1"
 $clsid = $ClsidKinaMoci
 $profileId = $ProfileKinaMoci
 $langid = $LangId
@@ -150,6 +151,31 @@ if (Test-Path $log) { Write-Host "  ログ: $log(最後の 10 行)"; Get-Content
 if (-not (Test-Path $log)) { Write-Host '  ※ ログは、起動(activated)・終了(deactivated)・登録・エラーのときに書く。キーを打つたびには書かない。ファイルがないのは、このビルドを読み込んだアプリがまだない、という意味' }
 $disable = Join-Path $env:LOCALAPPDATA 'KinaMoci\disable'
 Write-Host "  緊急停止のファイル: $(if (Test-Path $disable) { 'あり(IME はキーを受け取らない)' } else { 'なし' })"
+
+Write-Host '== 6. サーバー(変換を担当するプロセス)'
+$ctl = Find-KinaMociCtl
+$serverProcs = @(Get-Process -Name 'kinamoci-server' -ErrorAction SilentlyContinue)
+if ($serverProcs.Count -gt 0) {
+    foreach ($sp in $serverProcs) {
+        $spPath = try { $sp.Path } catch { $null }
+        Write-Host ("  プロセス: pid {0} {1}" -f $sp.Id, $(if ($spPath) { $spPath } else { '(パスを読めない。ほかのユーザーか、昇格したプロセス)' }))
+    }
+} else { Write-Host '  プロセス: なし' }
+$serverRunning = $null
+if ($ctl) {
+    $st = Invoke-Ctl $ctl @('status')
+    $serverRunning = if ($st.Code -eq 0) { $true } elseif ($st.Code -eq 3) { $false } else { $null }
+    Write-Host "  このユーザーのサーバー(kinamoci-ctl status): $($st.Output)"
+} else { Write-Host '  kinamoci-ctl が見つかりません(サーバーを入れていない、または、-NoServer で登録した)' }
+$runValue = Get-ServerRun
+Write-Host "  ログオンのときの起動(HKCU の Run $RunValueName): $(if ($runValue) { $runValue } else { 'なし' })"
+$dataDir = Join-Path $env:ProgramFiles 'KinaMoci\data'
+$missingData = @($DataFileNames | Where-Object { -not (Test-Path -LiteralPath (Join-Path $dataDir $_)) })
+Write-Host "  辞書($dataDir): $(if ($missingData.Count -eq 0) { 'そろっている' } else { '足りない: ' + ($missingData -join '、') })"
+Write-Host '  ※ サーバーがなくても、打てる(変換はできず、ひらがなで確定する)。止まっていると、DLL は、5 秒・30 秒・60 秒の間でつなぎ直す(DLL からの自動起動は、まだない。ログオンのときの起動か、手で起動する)'
+Warn ($serverRunning -eq $true) 'このユーザーのサーバーが動いている(変換できる)'
+Warn ($missingData.Count -eq 0) '辞書が、そろっている'
+Warn ([bool]$runValue) 'ログオンのときに、サーバーが起動する(HKCU の Run)'
 
 Write-Host ''
 Write-Host '== まとめ'
