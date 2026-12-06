@@ -37,8 +37,9 @@ use crate::com::{OBJECT_COUNT, call, guarded};
 use crate::display_attribute;
 use crate::guids::{GUID_DISPLAY_ATTRIBUTE_CONVERTED, GUID_DISPLAY_ATTRIBUTE_INPUT};
 use crate::keys;
-use crate::log::{self, log};
+use crate::log::log;
 use crate::pipe_connector::PipeConnector;
+use crate::stop;
 
 /// ローマ字の表は、どのアプリでも同じなので、1度だけ作る(`Arc` で共有する)。
 fn romaji_table() -> Arc<RomajiTable> {
@@ -317,9 +318,9 @@ impl ITfTextInputProcessorEx_Impl for TextService_Impl {
     fn ActivateEx(&self, ptim: Ref<ITfThreadMgr>, tid: u32, _flags: u32) -> Result<()> {
         guarded("Activate", || {
             let thread_mgr = ptim.ok()?.clone();
-            // 困ったときの止め方: このファイルがあれば、キーを何も受け取らない(アンインストールしなくてよい)
-            if log::is_disabled() {
-                log!("disabled by the disable file; not taking keys");
+            // 困ったときの止め方: 緊急停止のファイルがあれば(読めないときも)、キーを何も受け取らない(アンインストールしなくてよい)
+            if let Some(reason) = stop::check() {
+                log!("stopped, not taking keys: {}", reason.describe());
                 return Ok(());
             }
             let categories: ITfCategoryMgr = call!(CoCreateInstance(

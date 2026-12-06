@@ -3,10 +3,11 @@
 //! 登録するもの:
 //! 1. COM のクラス: `HKLM\SOFTWARE\Classes\CLSID\{クラス ID}\InprocServer32`(DLL のパスと、`ThreadingModel = Apartment`)
 //! 2. TSF のプロファイル: 日本語(0x0411)の「KinaMoci」
-//! 3. TSF のカテゴリ: キーボードの入力メソッドであること、入力中の文字列の見た目(下線)を提供すること
+//! 3. TSF のカテゴリ: キーボードの入力メソッドであること、入力中の文字列の見た目(下線)を提供すること、ストアアプリ(AppContainer)でも使えること
 //!
 //! HKLM に書くので、管理者権限が必要(`scripts/windows/install.ps1` が、昇格して実行する)。
-//! 登録するカテゴリは、最小限にしてある(Store アプリ用の「イマーシブ対応」などは、DLL のアクセス権の設定が要るので、あとの PR で足す)。
+//! 「イマーシブ対応」(`GUID_TFCAT_TIPCAP_IMMERSIVESUPPORT`)がないと、TSF は、AppContainer のアプリ(スタートメニューの検索窓など)に、DLL を読み込まない。
+//! DLL とサーバーを置く `%ProgramFiles%` は `ALL APPLICATION PACKAGES` が読めて、パイプも AppContainer がつなげるので、足りないのは、この登録だけ。
 
 use windows::Win32::Foundation::{E_FAIL, ERROR_FILE_NOT_FOUND, ERROR_SUCCESS, WIN32_ERROR};
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
@@ -18,8 +19,8 @@ use windows::Win32::System::Registry::{
 use windows::Win32::UI::Input::KeyboardAndMouse::HKL;
 use windows::Win32::UI::TextServices::{
     CLSID_TF_CategoryMgr, CLSID_TF_InputProcessorProfiles, GUID_TFCAT_DISPLAYATTRIBUTEPROVIDER,
-    GUID_TFCAT_TIP_KEYBOARD, ITfCategoryMgr, ITfInputProcessorProfileMgr,
-    ITfInputProcessorProfiles,
+    GUID_TFCAT_TIP_KEYBOARD, GUID_TFCAT_TIPCAP_IMMERSIVESUPPORT, ITfCategoryMgr,
+    ITfInputProcessorProfileMgr, ITfInputProcessorProfiles,
 };
 use windows::core::{GUID, Interface, PCWSTR, Result};
 
@@ -120,6 +121,13 @@ fn with_key(subkey: &str, f: impl FnOnce(HKEY) -> Result<()>) -> Result<()> {
     result
 }
 
+/// 登録するカテゴリ。解除でも、同じものを消す。
+pub(crate) const CATEGORIES: [GUID; 3] = [
+    GUID_TFCAT_TIP_KEYBOARD,
+    GUID_TFCAT_DISPLAYATTRIBUTEPROVIDER,
+    GUID_TFCAT_TIPCAP_IMMERSIVESUPPORT,
+];
+
 /// COM のクラスと、TSF のプロファイル・カテゴリを登録する。
 pub fn register_server() -> Result<()> {
     let path = dll_path()?;
@@ -160,7 +168,7 @@ pub fn register_server() -> Result<()> {
         None,
         CLSCTX_INPROC_SERVER
     ))?;
-    for category in [GUID_TFCAT_TIP_KEYBOARD, GUID_TFCAT_DISPLAYATTRIBUTEPROVIDER] {
+    for category in CATEGORIES {
         call!(categories.RegisterCategory(&CLSID_KINAMOCI, &category, &CLSID_KINAMOCI))?;
     }
     log!("registered: dll={path}");
@@ -177,7 +185,7 @@ pub fn unregister_server() -> Result<()> {
         None,
         CLSCTX_INPROC_SERVER
     )) {
-        for category in [GUID_TFCAT_TIP_KEYBOARD, GUID_TFCAT_DISPLAYATTRIBUTEPROVIDER] {
+        for category in CATEGORIES {
             let _ =
                 call!(categories.UnregisterCategory(&CLSID_KINAMOCI, &category, &CLSID_KINAMOCI));
         }
@@ -286,6 +294,16 @@ mod tests {
         assert_eq!(
             guid_string(&CLSID_KINAMOCI),
             "{2CAD496E-FA02-4ADF-997C-75CF3CB88486}"
+        );
+    }
+
+    #[test]
+    fn immersive_support_is_registered() {
+        // AppContainer のアプリ(検索窓など)で使うのに要る
+        assert!(CATEGORIES.contains(&GUID_TFCAT_TIPCAP_IMMERSIVESUPPORT));
+        assert_eq!(
+            guid_string(&GUID_TFCAT_TIPCAP_IMMERSIVESUPPORT),
+            "{13A016DF-560B-46CD-947A-4C3AF1E0E35D}"
         );
     }
 

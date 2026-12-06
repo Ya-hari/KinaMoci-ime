@@ -56,17 +56,6 @@ macro_rules! log {
 }
 pub(crate) use log;
 
-/// `dir` の中に `disable` というファイルがあるか。
-fn disabled_in(dir: &Path) -> bool {
-    dir.join("disable").exists()
-}
-
-/// `%LOCALAPPDATA%\KinaMoci\disable` というファイルがあれば true。
-/// 困ったときに、このファイルを作れば、IME はキーを何も受け取らなくなる(アンインストールしなくてもよい)。
-pub fn is_disabled() -> bool {
-    app_dir().is_some_and(|dir| disabled_in(&dir))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -118,16 +107,6 @@ mod tests {
         let blocker = dir.join("blocker");
         std::fs::write(&blocker, "x").unwrap();
         write_at(&blocker.join("log").join("tsf.log"), "ignored", MAX_BYTES);
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn disable_file_is_detected() {
-        let dir = temp_dir("disable");
-        std::fs::create_dir_all(&dir).unwrap();
-        assert!(!disabled_in(&dir));
-        std::fs::write(dir.join("disable"), "").unwrap();
-        assert!(disabled_in(&dir));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

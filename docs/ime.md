@@ -159,7 +159,7 @@ Windows の仮想キーコードには、依存しない形で送る(DLL が、`
 - **逃げ道:** 時間切れ・切断のとき、DLL は、写しの入力中の文字を、ひらがなで確定して、5 秒の間は、ローカルの動き(PR 1 の殻。変換なし)に切り替える。そのあと、つなぎ直しを試す
 - **サーバーの自動起動:** パイプが開けないとき、DLL は、自分の隣の `kinamoci-server.exe` を、コンソールの窓なしで起動して(`CreateProcessW`)、最大 1.5 秒、つなぎ直す。サーバーは、ユーザーごとに 1 つだけ。**起動したら、辞書もパイプも触る前に、名前付きミューテックス(`Local\KinaMoci-server-<管理用パイプの名前>`)を取り、取れなければ、何もせずに終了する**(2 つが同時に起動して、管理用と IME 用のパイプを分け合い、両方とも終了することを防ぐ)。パイプの最初のインスタンスが取れなければ終了する、という断りも残してある。すでに動いていれば、起動しない
 - **ストアアプリ(AppContainer)で動かすための条件:** 次の 4 つが、すべて要る。
-  1. **TSF の登録に、`GUID_TFCAT_TIPCAP_IMMERSIVESUPPORT`(`{13A016DF-560B-46CD-947A-4C3AF1E0E35D}`)を足す。** いまの登録(PR 1)には、入っていない。入っていないと、TSF は、AppContainer のアプリに、DLL を読み込まない
+  1. **TSF の登録に、`GUID_TFCAT_TIPCAP_IMMERSIVESUPPORT`(`{13A016DF-560B-46CD-947A-4C3AF1E0E35D}`)を足す(0.1.0 に入れた。実装済み)。** 入っていないと、TSF は、AppContainer のアプリに、DLL を読み込まない(スタートメニューの検索窓で、日本語が入らなかった原因)
   2. パイプに、AppContainer がつなげるアクセス権(上)
   3. DLL とサーバーを置くフォルダを、AppContainer が読めて、実行できるようにする。`%ProgramFiles%` の既定のアクセス権には、`ALL APPLICATION PACKAGES` の読み取りと実行が入っている(この PC で確認済み)ので、`%ProgramFiles%\KinaMoci\` に置けば、追加の設定は要らない
   4. **AppContainer のアプリは、プロセスを起動できない。** DLL が、サーバーを自動起動する方法は、使えない。そこで、**ログオンのときにも、サーバーを起動する**(`HKCU\Software\Microsoft\Windows\CurrentVersion\Run`。`install.ps1` が登録し、`uninstall.ps1` が消す)。AppContainer のアプリは、そのサーバーに、つなぐだけにする
