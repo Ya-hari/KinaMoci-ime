@@ -1,18 +1,28 @@
-//! Windows の仮想キーコードを、[`Key`](crate::input::Key) に直す。
+//! Windows の仮想キーコードを、`kinamoci_core::session` の [`KeyEvent`] に直す。
 
+use kinamoci_core::session::{Key, KeyEvent, Modifiers};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetKeyState, GetKeyboardLayout, GetKeyboardState, ToUnicodeEx,
 };
 
-use crate::input::Key;
-
 /// 仮想キーコード(と、キーボードのスキャンコード)から、キーの種類を決める。
-pub fn to_key(vk: u32, scancode: u32) -> Key {
-    match vk {
+/// Shift・Ctrl・Alt・CapsLock など、それだけでは何も入力しないキーと、IME 用のキーは `None`(IME は、何もしない)。
+pub fn to_key(vk: u32, scancode: u32) -> Option<Key> {
+    Some(match vk {
         0x08 => Key::Backspace,
+        0x09 => Key::Tab,
         0x0D => Key::Enter,
-        0x20 => Key::Space,
         0x1B => Key::Escape,
+        0x20 => Key::Space,
+        0x21 => Key::PageUp,
+        0x22 => Key::PageDown,
+        0x23 => Key::End,
+        0x24 => Key::Home,
+        0x25 => Key::Left,
+        0x26 => Key::Up,
+        0x27 => Key::Right,
+        0x28 => Key::Down,
+        0x2E => Key::Delete,
         // Shift・Ctrl・Alt(と、左右)・CapsLock・NumLock・ScrollLock・Windows キー、
         // IME 用のキー(かな・半角/全角・変換・無変換など)、IME が処理中のキー、SendInput で送った文字
         0x10
@@ -28,13 +38,13 @@ pub fn to_key(vk: u32, scancode: u32) -> Key {
         | 0x1C..=0x1F
         | 0xE5
         | 0xE7
-        | 0xF0..=0xF5 => Key::Modifier,
+        | 0xF0..=0xF5 => return None,
         // 文字が出るキー(数字・英字・テンキー・記号)
         0x30..=0x39 | 0x41..=0x5A | 0x60..=0x6F | 0xBA..=0xC0 | 0xDB..=0xDF | 0xE2 => {
             translate_char(vk, scancode).map_or(Key::Other, Key::Char)
         }
         _ => Key::Other,
-    }
+    })
 }
 
 /// いまのキーボードの状態(Shift・CapsLock)と配列で、このキーから出る1文字。出なければ `None`(デッドキーなど)。
@@ -55,14 +65,23 @@ fn translate_char(vk: u32, scancode: u32) -> Option<char> {
     }
 }
 
-/// Ctrl か Alt が押されているか。
-pub fn ctrl_or_alt_down() -> bool {
+/// 修飾キーの、いまの状態。
+pub fn modifiers() -> Modifiers {
     let down = |vk: i32| {
         // SAFETY: 数値を渡して、キーの状態を読むだけ
         (unsafe { GetKeyState(vk) } as u16) & 0x8000 != 0
     };
-    // VK_CONTROL = 0x11、VK_MENU(Alt)= 0x12
-    down(0x11) || down(0x12)
+    // VK_SHIFT = 0x10、VK_CONTROL = 0x11、VK_MENU(Alt)= 0x12
+    Modifiers {
+        ctrl: down(0x11),
+        alt: down(0x12),
+        shift: down(0x10),
+    }
+}
+
+/// このキーの、IME への入力。`None` なら、IME は何もしない。
+pub fn to_event(vk: u32, scancode: u32) -> Option<KeyEvent> {
+    to_key(vk, scancode).map(|key| KeyEvent::with(key, modifiers()))
 }
 
 #[cfg(test)]
@@ -70,11 +89,26 @@ mod tests {
     use super::*;
 
     #[test]
-    fn editing_keys_are_recognized() {
-        assert_eq!(to_key(0x08, 0), Key::Backspace);
-        assert_eq!(to_key(0x0D, 0), Key::Enter);
-        assert_eq!(to_key(0x20, 0), Key::Space);
-        assert_eq!(to_key(0x1B, 0), Key::Escape);
+    fn editing_and_navigation_keys_are_recognized() {
+        let cases = [
+            (0x08, Key::Backspace),
+            (0x09, Key::Tab),
+            (0x0D, Key::Enter),
+            (0x1B, Key::Escape),
+            (0x20, Key::Space),
+            (0x21, Key::PageUp),
+            (0x22, Key::PageDown),
+            (0x23, Key::End),
+            (0x24, Key::Home),
+            (0x25, Key::Left),
+            (0x26, Key::Up),
+            (0x27, Key::Right),
+            (0x28, Key::Down),
+            (0x2E, Key::Delete),
+        ];
+        for (vk, key) in cases {
+            assert_eq!(to_key(vk, 0), Some(key), "vk = {vk:#x}");
+        }
     }
 
     #[test]
@@ -82,15 +116,15 @@ mod tests {
         for vk in [
             0x10, 0x11, 0x12, 0xA0, 0xA3, 0x14, 0x5B, 0x19, 0x1C, 0x1D, 0xE5,
         ] {
-            assert_eq!(to_key(vk, 0), Key::Modifier, "vk = {vk:#x}");
+            assert_eq!(to_key(vk, 0), None, "vk = {vk:#x}");
         }
     }
 
     #[test]
-    fn navigation_keys_are_other() {
-        // 左・上・右・下の矢印、Delete、Tab、F1
-        for vk in [0x25, 0x26, 0x27, 0x28, 0x2E, 0x09, 0x70] {
-            assert_eq!(to_key(vk, 0), Key::Other, "vk = {vk:#x}");
+    fn function_keys_are_other() {
+        // F1、F12
+        for vk in [0x70, 0x7B] {
+            assert_eq!(to_key(vk, 0), Some(Key::Other), "vk = {vk:#x}");
         }
     }
 }

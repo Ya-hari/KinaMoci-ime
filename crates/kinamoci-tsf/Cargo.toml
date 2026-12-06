@@ -13,6 +13,7 @@ crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 kinamoci-core.workspace = true
+kinamoci-ipc.workspace = true
 
 # Windows の API。Windows 以外では使わないので、ここだけで宣言する(Linux の CI でもビルドが通る)
 [target.'cfg(windows)'.dependencies.windows]
@@ -34,6 +35,9 @@ features = [
 # `#[implement]` マクロが、生成するコードの中で `windows_core` を名前で参照するので、直接の依存にする
 [target.'cfg(windows)'.dependencies]
 windows-core = "0.62"
+
+[dev-dependencies]
+serde_json = "1"
 
 [lints]
 workspace = true

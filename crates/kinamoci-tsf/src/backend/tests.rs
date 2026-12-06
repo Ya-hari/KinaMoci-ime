@@ -1,0 +1,501 @@
+//! 偽のサーバー(通信路)を使った、`Backend` のテスト。
+
+use std::cell::RefCell;
+use std::collections::VecDeque;
+use std::rc::Rc;
+
+use serde_json::{Value, json};
+
+use super::*;
+
+/// 偽のサーバーが、次の要求に、どう振る舞うか。
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Mode {
+    /// ふつうに答える
+    Normal,
+    /// 答えない(読むと、時間切れ)
+    Hang,
+    /// 答えずに、接続を閉じる
+    Close,
+}
+
+struct World {
+    /// つなげるか(`false` なら、サーバーが動いていない)
+    reachable: bool,
+    mode: Mode,
+    protocol: u32,
+    now: Instant,
+    connects: u32,
+    /// 届いた要求の `method`
+    calls: Vec<String>,
+    /// `SendKey` と `Commit` への答え(順に使う。なければ、受け取らなかったことにする)
+    outputs: VecDeque<Value>,
+    eat: bool,
+    log: Vec<String>,
+}
+
+type Shared = Rc<RefCell<World>>;
+
+fn new_world() -> Shared {
+    Rc::new(RefCell::new(World {
+        reachable: true,
+        mode: Mode::Normal,
+        protocol: PROTOCOL_VERSION,
+        now: Instant::now(),
+        connects: 0,
+        calls: Vec::new(),
+        outputs: VecDeque::new(),
+        eat: true,
+        log: Vec::new(),
+    }))
+}
+
+struct FakeStream {
+    world: Shared,
+    reply: Vec<u8>,
+    pos: usize,
+}
+
+impl Write for FakeStream {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        let request: Value = serde_json::from_slice(&buf[4..]).unwrap();
+        let method = request["method"].as_str().unwrap().to_string();
+        let id = request["id"].clone();
+        let mut world = self.world.borrow_mut();
+        world.calls.push(method.clone());
+        if world.mode != Mode::Normal {
+            return Ok(buf.len());
+        }
+        let result = match method.as_str() {
+            "Hello" => json!({
+                "protocol": world.protocol,
+                "server_version": "test",
+                "engine": "running",
+            }),
+            "CreateSession" => json!({"session": 1}),
+            "TestKey" => json!({"eaten": world.eat}),
+            "SendKey" | "Commit" => world
+                .outputs
+                .pop_front()
+                .unwrap_or_else(|| json!({"consumed": false, "committed": null, "preedit": null})),
+            _ => json!({}),
+        };
+        let body = serde_json::to_vec(&json!({"id": id, "result": result})).unwrap();
+        self.reply.clear();
+        self.pos = 0;
+        self.reply
+            .extend_from_slice(&(body.len() as u32).to_le_bytes());
+        self.reply.extend_from_slice(&body);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+impl Read for FakeStream {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if self.pos < self.reply.len() {
+            let n = buf.len().min(self.reply.len() - self.pos);
+            buf[..n].copy_from_slice(&self.reply[self.pos..self.pos + n]);
+            self.pos += n;
+            return Ok(n);
+        }
+        match self.world.borrow().mode {
+            Mode::Hang => Err(io::ErrorKind::TimedOut.into()),
+            _ => Ok(0),
+        }
+    }
+}
+
+struct FakeConnector(Shared);
+
+impl Connector for FakeConnector {
+    type Stream = FakeStream;
+
+    fn connect(&mut self) -> io::Result<ImeClient<FakeStream>> {
+        let mut world = self.0.borrow_mut();
+        world.connects += 1;
+        if !world.reachable {
+            return Err(io::ErrorKind::NotFound.into());
+        }
+        Ok(ImeClient::new(FakeStream {
+            world: Rc::clone(&self.0),
+            reply: Vec::new(),
+            pos: 0,
+        }))
+    }
+
+    fn now(&self) -> Instant {
+        self.0.borrow().now
+    }
+
+    fn log(&self, message: &str) {
+        self.0.borrow_mut().log.push(message.to_string());
+    }
+}
+
+fn backend(world: &Shared) -> Backend<FakeConnector> {
+    Backend::new(
+        FakeConnector(Rc::clone(world)),
+        Arc::new(RomajiTable::builtin()),
+        None,
+    )
+}
+
+fn advance(world: &Shared, secs: u64) {
+    let mut w = world.borrow_mut();
+    w.now += Duration::from_secs(secs);
+}
+
+fn calls(world: &Shared) -> Vec<String> {
+    world.borrow().calls.clone()
+}
+
+fn preedit_out(text: &str, state: &str) -> Value {
+    json!({
+        "consumed": true,
+        "committed": null,
+        "preedit": {"text": text, "cursor": text.chars().count(), "state": state},
+    })
+}
+
+fn key(c: char) -> KeyEvent {
+    KeyEvent::char(c)
+}
+
+#[test]
+fn remote_keys_go_to_the_server_and_its_output_is_used() {
+    let world = new_world();
+    let mut b = backend(&world);
+    world
+        .borrow_mut()
+        .outputs
+        .push_back(preedit_out("きょう", "input"));
+    assert!(b.test_key(&key('k')));
+    let out = b.send_key(&key('k'));
+    assert!(b.is_remote());
+    assert!(out.consumed);
+    assert_eq!(out.preedit.as_ref().unwrap().text, "きょう");
+    assert!(b.is_composing());
+    assert_eq!(
+        calls(&world),
+        ["Hello", "CreateSession", "TestKey", "SendKey"]
+    );
+}
+
+#[test]
+fn keys_that_do_not_start_input_never_reach_the_server() {
+    let world = new_world();
+    let mut b = backend(&world);
+    for event in [
+        KeyEvent::new(Key::Space),
+        KeyEvent::new(Key::Enter),
+        KeyEvent::new(Key::Left),
+        key('1'),
+    ] {
+        assert!(!b.test_key(&event));
+    }
+    // つなぎもしない
+    assert_eq!(world.borrow().connects, 0);
+    assert!(calls(&world).is_empty());
+}
+
+#[test]
+fn while_composing_the_server_decides_test_key() {
+    let world = new_world();
+    let mut b = backend(&world);
+    world
+        .borrow_mut()
+        .outputs
+        .push_back(preedit_out("か", "input"));
+    b.send_key(&key('k'));
+    world.borrow_mut().eat = false;
+    assert!(!b.test_key(&KeyEvent::new(Key::Space)));
+    world.borrow_mut().eat = true;
+    assert!(b.test_key(&KeyEvent::new(Key::Space)));
+}
+
+#[test]
+fn a_timeout_commits_what_is_on_screen_and_goes_local() {
+    let world = new_world();
+    let mut b = backend(&world);
+    // 変換中(画面には、候補が出ている)
+    world
+        .borrow_mut()
+        .outputs
+        .push_back(preedit_out("今日は", "converting"));
+    b.send_key(&key('a'));
+    assert!(b.is_composing());
+
+    world.borrow_mut().mode = Mode::Hang;
+    let out = b.send_key(&KeyEvent::new(Key::Enter));
+    // 画面に出ていたとおりに確定して、Enter は、アプリに渡さない
+    assert!(out.consumed);
+    assert_eq!(out.committed.as_deref(), Some("今日は"));
+    assert!(out.preedit.is_none());
+    assert!(!b.is_remote());
+    assert!(!b.is_composing());
+    assert!(world.borrow().log.iter().any(|m| m.contains("lost")));
+}
+
+#[test]
+fn a_disconnect_in_test_key_commits_on_the_next_key() {
+    let world = new_world();
+    let mut b = backend(&world);
+    world
+        .borrow_mut()
+        .outputs
+        .push_back(preedit_out("きょう", "input"));
+    b.send_key(&key('k'));
+
+    world.borrow_mut().mode = Mode::Close;
+    // 入力中なので、キーは受け取る。確定は、次の `send_key`
+    assert!(b.test_key(&KeyEvent::new(Key::Space)));
+    assert!(b.is_composing());
+    let out = b.send_key(&KeyEvent::new(Key::Space));
+    assert_eq!(out.committed.as_deref(), Some("きょう"));
+    assert!(out.consumed);
+    assert!(!b.is_composing());
+}
+
+#[test]
+fn a_typed_letter_during_failover_starts_the_next_input() {
+    let world = new_world();
+    let mut b = backend(&world);
+    world
+        .borrow_mut()
+        .outputs
+        .push_back(preedit_out("か", "input"));
+    b.send_key(&key('k'));
+
+    world.borrow_mut().mode = Mode::Close;
+    let out = b.send_key(&key('s'));
+    assert_eq!(out.committed.as_deref(), Some("か"));
+    // 打った文字は、失われずに、新しい入力として始まる
+    // (まだかなにならないローマ字は、全角で出る)
+    assert_eq!(out.preedit.as_ref().unwrap().text, "ｓ");
+    assert!(b.is_composing());
+}
+
+#[test]
+fn a_digit_during_failover_is_added_to_the_committed_text() {
+    let world = new_world();
+    let mut b = backend(&world);
+    world
+        .borrow_mut()
+        .outputs
+        .push_back(preedit_out("か", "input"));
+    b.send_key(&key('k'));
+    world.borrow_mut().mode = Mode::Close;
+    let out = b.send_key(&key('1'));
+    assert_eq!(out.committed.as_deref(), Some("か1"));
+    assert!(out.preedit.is_none());
+}
+
+#[test]
+fn local_mode_types_hiragana_and_commits_it() {
+    let world = new_world();
+    world.borrow_mut().reachable = false;
+    let mut b = backend(&world);
+    for c in "kyou".chars() {
+        assert!(b.test_key(&key(c)));
+        b.send_key(&key(c));
+    }
+    assert!(!b.is_remote());
+    assert_eq!(b.send_key(&key('h')).preedit.unwrap().text, "きょうｈ");
+    let out = b.send_key(&KeyEvent::new(Key::Enter));
+    // 保留中のローマ字は、そのまま確定する(変換器がないので)
+    assert!(out.consumed);
+    assert!(out.committed.is_some());
+    assert!(!b.is_composing());
+}
+
+#[test]
+fn a_server_that_is_not_running_does_not_slow_typing() {
+    let world = new_world();
+    world.borrow_mut().reachable = false;
+    let mut b = backend(&world);
+    b.send_key(&key('a'));
+    b.send_key(&key('b'));
+    b.send_key(&key('c'));
+    // 入力中は、つなぎ直さない。最初の 1 回だけ
+    assert_eq!(world.borrow().connects, 1);
+}
+
+#[test]
+fn reconnect_waits_5_then_30_then_60_seconds_and_then_gives_up() {
+    let world = new_world();
+    world.borrow_mut().reachable = false;
+    let mut b = backend(&world);
+
+    let try_once = |b: &mut Backend<FakeConnector>| {
+        let out = b.send_key(&key('a'));
+        assert!(out.consumed);
+        b.send_key(&KeyEvent::new(Key::Enter)); // 入力を終える
+    };
+    try_once(&mut b); // 1 回目の失敗
+    assert_eq!(world.borrow().connects, 1);
+    advance(&world, 4);
+    try_once(&mut b);
+    assert_eq!(world.borrow().connects, 1, "5 秒たつまでは、試さない");
+    advance(&world, 1);
+    try_once(&mut b); // 2 回目の失敗
+    assert_eq!(world.borrow().connects, 2);
+    advance(&world, 29);
+    try_once(&mut b);
+    assert_eq!(world.borrow().connects, 2, "30 秒たつまでは、試さない");
+    advance(&world, 1);
+    try_once(&mut b); // 3 回目の失敗
+    assert_eq!(world.borrow().connects, 3);
+    advance(&world, 60);
+    try_once(&mut b); // 4 回目の失敗 → あきらめる
+    assert_eq!(world.borrow().connects, 4);
+    advance(&world, 100_000);
+    try_once(&mut b);
+    assert_eq!(world.borrow().connects, 4, "あきらめたあとは、つながない");
+
+    // サーバーが戻っても、`activate` までは、Local のまま。`activate` で、また試す
+    world.borrow_mut().reachable = true;
+    try_once(&mut b);
+    assert!(!b.is_remote());
+    b.activate();
+    b.send_key(&key('a'));
+    assert!(b.is_remote());
+}
+
+#[test]
+fn it_reconnects_after_the_server_comes_back() {
+    let world = new_world();
+    world.borrow_mut().reachable = false;
+    let mut b = backend(&world);
+    b.send_key(&key('a'));
+    b.send_key(&KeyEvent::new(Key::Enter));
+    assert!(!b.is_remote());
+
+    world.borrow_mut().reachable = true;
+    advance(&world, 5);
+    world
+        .borrow_mut()
+        .outputs
+        .push_back(preedit_out("あ", "input"));
+    let out = b.send_key(&key('a'));
+    assert!(b.is_remote());
+    assert_eq!(out.preedit.unwrap().text, "あ");
+}
+
+#[test]
+fn it_does_not_reconnect_while_composing() {
+    let world = new_world();
+    world.borrow_mut().reachable = false;
+    let mut b = backend(&world);
+    b.send_key(&key('a')); // Local で入力中
+    world.borrow_mut().reachable = true;
+    advance(&world, 100);
+    b.send_key(&key('i'));
+    // 入力中に、サーバーに乗り換えると、状態が食い違う
+    assert!(!b.is_remote());
+    assert_eq!(world.borrow().connects, 1);
+}
+
+#[test]
+fn a_protocol_mismatch_uses_the_local_mode() {
+    let world = new_world();
+    world.borrow_mut().protocol = PROTOCOL_VERSION + 1;
+    let mut b = backend(&world);
+    let out = b.send_key(&key('a'));
+    assert!(!b.is_remote());
+    assert_eq!(out.preedit.unwrap().text, "あ");
+    assert!(
+        world
+            .borrow()
+            .log
+            .iter()
+            .any(|m| m.contains("protocol mismatch"))
+    );
+}
+
+#[test]
+fn commit_uses_the_server_and_falls_back_to_the_shown_text() {
+    let world = new_world();
+    let mut b = backend(&world);
+    world
+        .borrow_mut()
+        .outputs
+        .push_back(preedit_out("きょう", "input"));
+    b.send_key(&key('k'));
+    world.borrow_mut().outputs.push_back(json!({
+        "consumed": true, "committed": "きょう", "preedit": null,
+    }));
+    assert_eq!(b.commit().committed.as_deref(), Some("きょう"));
+    assert!(!b.is_composing());
+
+    world
+        .borrow_mut()
+        .outputs
+        .push_back(preedit_out("きょう", "input"));
+    b.send_key(&key('k'));
+    world.borrow_mut().mode = Mode::Hang;
+    assert_eq!(b.commit().committed.as_deref(), Some("きょう"));
+    assert!(!b.is_remote());
+}
+
+#[test]
+fn reset_forgets_the_state_without_committing() {
+    let world = new_world();
+    let mut b = backend(&world);
+    world
+        .borrow_mut()
+        .outputs
+        .push_back(preedit_out("か", "input"));
+    b.send_key(&key('k'));
+    b.reset();
+    assert!(!b.is_composing());
+    assert_eq!(calls(&world).last().unwrap(), "Reset");
+    // サーバーが答えなくても、アプリは止まらない
+    world
+        .borrow_mut()
+        .outputs
+        .push_back(preedit_out("か", "input"));
+    b.send_key(&key('k'));
+    world.borrow_mut().mode = Mode::Hang;
+    b.reset();
+    assert!(!b.is_composing());
+    assert!(!b.is_remote());
+}
+
+#[test]
+fn keys_are_converted_to_the_wire_form() {
+    assert_eq!(to_ipc_key(Key::Char('あ')), ime::Key::Char { ch: 'あ' });
+    assert_eq!(to_ipc_key(Key::PageDown), ime::Key::PageDown);
+    assert_eq!(to_ipc_key(Key::Other), ime::Key::Other);
+    let event = KeyEvent::with(
+        Key::Space,
+        Modifiers {
+            ctrl: false,
+            alt: true,
+            shift: true,
+        },
+    );
+    let m = to_ipc_mods(&event);
+    assert!(!m.ctrl && m.alt && m.shift);
+}
+
+#[test]
+fn unknown_notices_are_dropped() {
+    let out = from_ipc_output(ime::Output {
+        consumed: true,
+        committed: None,
+        preedit: None,
+        notice: Some(ime::Notice::Unknown),
+    });
+    assert_eq!(out.notice, None);
+    let out = from_ipc_output(ime::Output {
+        consumed: true,
+        committed: None,
+        preedit: None,
+        notice: Some(ime::Notice::EngineNotReady),
+    });
+    assert_eq!(out.notice, Some(Notice::EngineNotReady));
+}
