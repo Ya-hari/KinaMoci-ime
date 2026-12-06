@@ -1,0 +1,110 @@
+﻿# install.ps1・uninstall.ps1・status.ps1 が、dot-source(`. "$PSScriptRoot\common.ps1"`)で使う、共通の定数と関数。
+# 読み込むだけで、何も変更しない(登録や設定を、読むだけ)。recover.ps1 は、単独で動かすため、これを使わない。
+#
+# 注意: このファイルは「BOM 付きの UTF-8」で保存すること(install.ps1 の説明を参照)。
+
+$ClsidKinaMoci = '{2CAD496E-FA02-4ADF-997C-75CF3CB88486}'
+$ProfileKinaMoci = '{DC28E878-3788-4A7D-83BA-D5D24CA36B83}'
+$LangId = '0x00000411'
+$MsImeClsid = '{03B5835F-F03C-411B-9CE2-AA23E1171E36}'
+$KeyboardCategory = '{34745C63-B2F0-4784-8B67-5E12C8701A31}'
+$DisplayAttributeCategory = '{046B8C80-1647-40F7-9B21-B93B81AABC1B}'
+$UserProfileKey = 'HKCU:\Control Panel\International\User Profile'
+
+function Test-Admin {
+    $principal = New-Object Security.Principal.WindowsPrincipal([Security.Principal.WindowsIdentity]::GetCurrent())
+    return $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+}
+
+# このユーザーの、日本語の言語リストにある入力メソッド(0411:{クラス ID}{プロファイル ID} の形)。
+function Get-JapaneseTips {
+    $tips = @()
+    Get-ChildItem $UserProfileKey -ErrorAction SilentlyContinue | Where-Object { $_.PSChildName -like 'ja*' } | ForEach-Object {
+        foreach ($n in $_.GetValueNames()) {
+            if ($n -match '^[0-9A-Fa-f]{4}:\{') { $tips += $n }
+        }
+    }
+    return $tips
+}
+
+# 入力メソッド(0411:{クラス ID}{プロファイル ID})の、クラス ID。
+function Get-TipClsid([string]$tip) {
+    if ($tip -match '^[0-9A-Fa-f]{4}:(\{[0-9A-Fa-f-]{36}\})') { return $Matches[1] }
+    return $null
+}
+
+# KinaMoci 以外に、日本語の言語リストにあって、登録(HKLM)も残っている入力メソッドの数。
+function Get-OtherJapaneseImeCount {
+    $count = 0
+    foreach ($t in @(Get-JapaneseTips)) {
+        $clsid = Get-TipClsid $t
+        if ($clsid -and ($clsid -ne $ClsidKinaMoci) -and (Test-Path "HKLM:\SOFTWARE\Microsoft\CTF\TIP\$clsid")) { $count++ }
+    }
+    return $count
+}
+
+# Microsoft IME が、日本語の言語リストにあって、登録も残っているか。
+function Test-MicrosoftImeAvailable {
+    foreach ($t in @(Get-JapaneseTips)) {
+        if ((Get-TipClsid $t) -eq $MsImeClsid -and (Test-Path "HKLM:\SOFTWARE\Microsoft\CTF\TIP\$MsImeClsid")) { return $true }
+    }
+    return $false
+}
+
+# KinaMoci の登録の状態(HKLM を読むだけ)。
+#   Com / Tip: COM のクラス・TSF の入力メソッドのキーがあるか
+#   DllPath: 登録された DLL のパス(なければ $null)。DllExists: そのファイルがあるか
+#   Profile: 日本語のプロファイル。Categories: カテゴリ 2 つ(キーボード・表示属性)
+#   Complete: 上がすべてそろっている(登録として使える)
+function Get-KinaMociRegistration {
+    $comKey = "HKLM:\SOFTWARE\Classes\CLSID\$ClsidKinaMoci"
+    $tipKey = "HKLM:\SOFTWARE\Microsoft\CTF\TIP\$ClsidKinaMoci"
+    $dll = (Get-ItemProperty "$comKey\InprocServer32" -ErrorAction SilentlyContinue).'(default)'
+    $threading = (Get-ItemProperty "$comKey\InprocServer32" -ErrorAction SilentlyContinue).ThreadingModel
+    $r = [ordered]@{
+        Com        = (Test-Path $comKey)
+        Tip        = (Test-Path $tipKey)
+        DllPath    = $dll
+        DllExists  = [bool]($dll -and (Test-Path -LiteralPath $dll))
+        Threading  = $threading
+        Profile    = (Test-Path "$tipKey\LanguageProfile\$LangId\$ProfileKinaMoci")
+        Categories = ((Test-Path "$tipKey\Category\Category\$KeyboardCategory") -and (Test-Path "$tipKey\Category\Category\$DisplayAttributeCategory"))
+    }
+    $r.Complete = [bool]($r.Com -and $r.Tip -and $r.DllPath -and $r.Threading -eq 'Apartment' -and $r.Profile -and $r.Categories)
+    return [pscustomobject]$r
+}
+
+# 登録が、指定した DLL を指していて、全部そろっているか。
+function Test-RegistrationComplete([string]$dllPath) {
+    $r = Get-KinaMociRegistration
+    return [bool]($r.Complete -and ([string]::Equals($r.DllPath, $dllPath, [StringComparison]::OrdinalIgnoreCase)))
+}
+
+# 登録されている項目のうち、欠けているものの説明(そろっていれば、空)。
+function Get-RegistrationProblems {
+    $r = Get-KinaMociRegistration
+    $p = @()
+    if (-not $r.Com) { $p += 'COM のクラス(HKLM\SOFTWARE\Classes\CLSID)' }
+    if (-not $r.Tip) { $p += 'TSF の入力メソッド(HKLM\SOFTWARE\Microsoft\CTF\TIP)' }
+    if ($r.Com -and -not $r.DllPath) { $p += 'DLL のパス(InprocServer32)' }
+    if ($r.Com -and $r.DllPath -and $r.Threading -ne 'Apartment') { $p += 'ThreadingModel(Apartment)' }
+    if ($r.Tip -and -not $r.Profile) { $p += '日本語(0x0411)のプロファイル' }
+    if ($r.Tip -and -not $r.Categories) { $p += 'カテゴリ(キーボードの入力メソッド・表示属性)' }
+    return $p
+}
+
+# regsvr32 を動かして、終了コードを返す(出力の窓は出さない)。
+function Invoke-Regsvr32([string]$dllPath, [switch]$Unregister) {
+    $argList = @('/s')
+    if ($Unregister) { $argList += '/u' }
+    $argList += "`"$dllPath`""
+    $p = Start-Process regsvr32 -ArgumentList $argList -Wait -PassThru
+    return $p.ExitCode
+}
+
+# 復旧の案内(状態が悪いときに出す)。
+function Write-RecoveryHint {
+    $recover = Join-Path $PSScriptRoot 'recover.cmd'
+    Write-Host '  復旧: Win+Space で別の入力メソッドを選ぶ / scripts\windows\recover.cmd(まず、状態の表示だけが出る)/ 手順は docs\recovery.md' -ForegroundColor Yellow
+    if (-not (Test-Path $recover)) { Write-Host '  (recover.cmd が、このフォルダにありません。リポジトリの scripts\windows にあります)' }
+}

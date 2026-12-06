@@ -8,12 +8,12 @@
 //! HKLM に書くので、管理者権限が必要(`scripts/windows/install.ps1` が、昇格して実行する)。
 //! 登録するカテゴリは、最小限にしてある(Store アプリ用の「イマーシブ対応」などは、DLL のアクセス権の設定が要るので、あとの PR で足す)。
 
-use windows::Win32::Foundation::WIN32_ERROR;
+use windows::Win32::Foundation::{E_FAIL, ERROR_FILE_NOT_FOUND, ERROR_SUCCESS, WIN32_ERROR};
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
 use windows::Win32::System::LibraryLoader::GetModuleFileNameW;
 use windows::Win32::System::Registry::{
-    HKEY, HKEY_LOCAL_MACHINE, KEY_WRITE, REG_OPTION_NON_VOLATILE, REG_SZ, RegCloseKey,
-    RegCreateKeyExW, RegDeleteTreeW, RegSetValueExW,
+    HKEY, HKEY_LOCAL_MACHINE, KEY_READ, KEY_WRITE, REG_OPTION_NON_VOLATILE, REG_SZ, RegCloseKey,
+    RegCreateKeyExW, RegDeleteTreeW, RegOpenKeyExW, RegSetValueExW,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::HKL;
 use windows::Win32::UI::TextServices::{
@@ -55,6 +55,14 @@ fn wide_z(s: &str) -> Vec<u16> {
 
 fn clsid_key() -> String {
     format!("SOFTWARE\\Classes\\CLSID\\{}", guid_string(&CLSID_KINAMOCI))
+}
+
+/// TSF の入力メソッドのキー(`ITfInputProcessorProfiles::Register` が作る)。
+fn tip_key() -> String {
+    format!(
+        "SOFTWARE\\Microsoft\\CTF\\TIP\\{}",
+        guid_string(&CLSID_KINAMOCI)
+    )
 }
 
 fn win32(error: WIN32_ERROR) -> Result<()> {
@@ -159,7 +167,8 @@ pub fn register_server() -> Result<()> {
     Ok(())
 }
 
-/// 登録を消す。途中まで登録された状態でも、消せるものは全部消す(失敗は無視して、最後まで進む)。
+/// 登録を消す。途中まで登録された状態でも、消せるものは全部消す(各手順の失敗では止まらず、最後まで進む)。
+/// 最後に、COM のクラスか TSF の入力メソッドのキーが残っていたら、失敗を返す。
 pub fn unregister_server() -> Result<()> {
     // 選択中が KinaMoci なら、先に別の入力メソッドへ切り替える(消えたあとに、無効な入力メソッドに落ちないように)
     let switched_to = fallback::switch_away_from_ours();
@@ -189,14 +198,58 @@ pub fn unregister_server() -> Result<()> {
         let _ = call!(profiles.Unregister(&CLSID_KINAMOCI));
     }
     let key = wide_z(&clsid_key());
-    // キーがなくても(すでに消えていても)、失敗にはしない
+    // キーがなくても(すでに消えていても)、失敗にはしない。それ以外の失敗は、覚えておく
     // SAFETY: `key` は 0 で終わる文字列
-    let _ = unsafe { RegDeleteTreeW(HKEY_LOCAL_MACHINE, PCWSTR(key.as_ptr())) };
+    let deleted = unsafe { RegDeleteTreeW(HKEY_LOCAL_MACHINE, PCWSTR(key.as_ptr())) };
     // TSF が、選択を別のものに書き換えていたら、もう一度切り替える
     if let Some(target) = switched_to {
         fallback::restore_after_unregister(target);
     }
+    // 最後まで進んだあとで、残ったものがあれば、失敗にする(`regsvr32 /u` の終了コードが 0 でなくなり、スクリプトが気づける)
+    if deleted != ERROR_SUCCESS && deleted != ERROR_FILE_NOT_FOUND {
+        log!("unregister: deleting the COM class key failed: {deleted:?}");
+        return Err(deleted.to_hresult().into());
+    }
+    let remaining = remaining_keys();
+    if !remaining.is_empty() {
+        log!(
+            "unregister: these keys are still there: {}",
+            remaining.join(", ")
+        );
+        return Err(E_FAIL.into());
+    }
+    log!("unregistered");
     Ok(())
+}
+
+/// 登録を消したあとも、残っているキー(COM のクラスと、TSF の入力メソッド)。
+fn remaining_keys() -> Vec<String> {
+    [clsid_key(), tip_key()]
+        .into_iter()
+        .filter(|key| key_exists(key))
+        .collect()
+}
+
+/// HKLM の下に、そのキーがあるか(読み取りだけで開く)。
+fn key_exists(subkey: &str) -> bool {
+    let subkey = wide_z(subkey);
+    let mut key = HKEY::default();
+    // SAFETY: `subkey` は 0 で終わる文字列。`key` は有効な書き込み先
+    let opened = unsafe {
+        RegOpenKeyExW(
+            HKEY_LOCAL_MACHINE,
+            PCWSTR(subkey.as_ptr()),
+            None,
+            KEY_READ,
+            &mut key,
+        )
+    };
+    if opened != ERROR_SUCCESS {
+        return false;
+    }
+    // SAFETY: `key` は、上で開いたキー
+    let _ = unsafe { RegCloseKey(key) };
+    true
 }
 
 #[cfg(test)]
@@ -209,6 +262,21 @@ mod tests {
             guid_string(&CLSID_KINAMOCI),
             "{2CAD496E-FA02-4ADF-997C-75CF3CB88486}"
         );
+    }
+
+    #[test]
+    fn tip_key_is_under_the_ctf_tip_key() {
+        assert_eq!(
+            tip_key(),
+            "SOFTWARE\\Microsoft\\CTF\\TIP\\{2CAD496E-FA02-4ADF-997C-75CF3CB88486}"
+        );
+    }
+
+    #[test]
+    fn key_exists_reads_hklm_without_writing() {
+        // どの Windows にもあるキーと、ないキー(読むだけ)
+        assert!(key_exists("SOFTWARE\\Microsoft"));
+        assert!(!key_exists("SOFTWARE\\KinaMociTest\\NoSuchKey"));
     }
 
     #[test]
