@@ -73,7 +73,7 @@ result: {
   "committed": "きょうは",          // 確定した文字列。なければ null
   "preedit": {                      // 入力中(下線つき)の文字列。入力中でなければ null
     "text": "きょうは",
-    "cursor": 4,                    // text の中の位置(文字の数。Unicode のコードポイント単位)
+    "cursor": 4,                    // text の中のカーソルの位置(文字の数。Unicode のコードポイント単位)。DLL は、画面のカーソルを、ここに置く
     "state": "input"                // "input"(読みの入力中。点線)| "converting"(変換後を選んでいる。実線)
   },
   "notice": null,                   // "engine_not_ready" など、知らせたいこと。なければ null
