@@ -19,6 +19,8 @@ mod guids;
 #[cfg(windows)]
 mod keys;
 #[cfg(windows)]
+mod launcher;
+#[cfg(windows)]
 mod log;
 #[cfg(windows)]
 mod pipe_connector;

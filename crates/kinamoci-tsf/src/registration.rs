@@ -12,8 +12,8 @@ use windows::Win32::Foundation::{E_FAIL, ERROR_FILE_NOT_FOUND, ERROR_SUCCESS, WI
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
 use windows::Win32::System::LibraryLoader::GetModuleFileNameW;
 use windows::Win32::System::Registry::{
-    HKEY, HKEY_LOCAL_MACHINE, KEY_READ, KEY_WRITE, REG_OPTION_NON_VOLATILE, REG_SZ, RegCloseKey,
-    RegCreateKeyExW, RegDeleteTreeW, RegOpenKeyExW, RegSetValueExW,
+    HKEY, HKEY_LOCAL_MACHINE, KEY_READ, KEY_WRITE, REG_OPTION_NON_VOLATILE, REG_SZ, RRF_RT_REG_SZ,
+    RegCloseKey, RegCreateKeyExW, RegDeleteTreeW, RegGetValueW, RegOpenKeyExW, RegSetValueExW,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::HKL;
 use windows::Win32::UI::TextServices::{
@@ -228,6 +228,31 @@ fn remaining_keys() -> Vec<String> {
         .into_iter()
         .filter(|key| key_exists(key))
         .collect()
+}
+
+/// HKLM に登録されている、この入力メソッドの DLL のパス(`InprocServer32` の既定の値。読むだけ)。なければ `None`。
+pub(crate) fn registered_dll_path() -> Option<String> {
+    let subkey = wide_z(&format!("{}\\InprocServer32", clsid_key()));
+    let mut buffer = vec![0u16; 1024];
+    let mut bytes = (buffer.len() * 2) as u32;
+    // SAFETY: `subkey` は 0 で終わる文字列。`buffer` は `bytes` バイトの有効な書き込み先で、`RegGetValueW` は、その長さまでしか書かない
+    let result = unsafe {
+        RegGetValueW(
+            HKEY_LOCAL_MACHINE,
+            PCWSTR(subkey.as_ptr()),
+            PCWSTR::null(),
+            RRF_RT_REG_SZ,
+            None,
+            Some(buffer.as_mut_ptr().cast()),
+            Some(&mut bytes),
+        )
+    };
+    if result != ERROR_SUCCESS {
+        return None;
+    }
+    // `bytes` は、終わりの 0 を含む長さ
+    let len = (bytes as usize / 2).saturating_sub(1).min(buffer.len());
+    Some(String::from_utf16_lossy(&buffer[..len]))
 }
 
 /// HKLM の下に、そのキーがあるか(読み取りだけで開く)。
