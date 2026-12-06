@@ -7,7 +7,9 @@
 //! ```
 //! 辞書(`base-mozc.kmdic`・`sudachi.kmdic`)と連接表(`mozc.kmcon`)は、`--data-dir` で指定する。指定しなければ、実行ファイルの隣の
 //! `..\data\`、なければ `data\` を使う。読み込みは別のスレッドで行い、その間も、管理用パイプには答える(`engine` が `loading`)。
-//! 終了は、`cargo run -p kinamoci-ipc --example ctl -- shutdown`。ログは `%LOCALAPPDATA%\KinaMoci\log\server.log`。
+//! 起動したら、まず、名前付きミューテックスで「ユーザーごとに 1 つだけ」に絞る(取れなければ、何もせずに終了する)。
+//! 状態を見る・止めるのは、`kinamoci-ctl status` / `kinamoci-ctl stop`(コンソール用の別の実行ファイル)。
+//! ログは `%LOCALAPPDATA%\KinaMoci\log\server.log`。
 //! リリースビルドは、コンソールの窓を出さない(デバッグビルドは、出す)。
 
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
@@ -19,6 +21,7 @@ fn main() {
 
     use kinamoci_server::log;
     use kinamoci_server::pipe::{PipeError, run, run_ime};
+    use kinamoci_server::single::{self, Acquire};
     use kinamoci_server::state::ServerState;
 
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -55,6 +58,22 @@ fn main() {
                 std::process::exit(1);
             }
         },
+    };
+    // ユーザーごとに 1 つだけ: **辞書もパイプも触る前に**、名前付きミューテックスで絞る。
+    // 2 つが同時に起動したとき、片方が管理用パイプを、もう片方が IME 用パイプを取って、両方とも終了するのを防ぐ。
+    // 取れなかった側は、何もせずに終了する。この値は、終了するまで持っておく(`_single`)
+    let _single = match single::acquire(&single::mutex_name_for(&pipe_path)) {
+        Ok(Acquire::Acquired(guard)) => Some(guard),
+        Ok(Acquire::AlreadyRunning) => {
+            log!("another server is already running; exiting");
+            eprintln!("サーバーは、すでに動いています");
+            return;
+        }
+        Err(e) => {
+            // ミューテックスを作れなくても、止まらない(パイプの「最初のインスタンス」が、2 つ目を断る)
+            log!("cannot create the single-instance mutex: {e}; continuing without it");
+            None
+        }
     };
     // 辞書の場所: --data-dir、なければ、実行ファイルの隣の ..\data、なければ data
     let data_dir = value_of("--data-dir")

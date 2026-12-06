@@ -6,6 +6,8 @@
 //! - [`serve`] … 1 つの接続の処理(挨拶・要求の振り分け・エラー)。`Read` + `Write` なら動く
 //! - [`log`] … ファイルのログ(`init` を呼ぶまでは、何も書かない)
 //! - `pipe`(Windows のみ)… 名前付きパイプの待ち受け
+//! - `single`(Windows のみ)… 1 つだけにする(名前付きミューテックス)。起動したら、辞書もパイプも触る前に取る
+//! - `ctl`(Windows のみ)… `kinamoci-ctl`(状態を見る・止める)の中身
 
 pub mod engine;
 pub mod ime_serve;
@@ -14,4 +16,8 @@ pub mod serve;
 pub mod state;
 
 #[cfg(windows)]
+pub mod ctl;
+#[cfg(windows)]
 pub mod pipe;
+#[cfg(windows)]
+pub mod single;
