@@ -176,10 +176,28 @@ impl InputBuffer {
         self.raw.push(c);
     }
 
+    /// 画面に見えている最後の 1 文字を消す。
+    ///
+    /// - 英字のままの部分と、まだかなにならないローマ字は、打った 1 文字を戻す(`ｋｙ` → `ｋ`)
+    /// - かなになった文字は、かな 1 文字を消す(`きょ` → `き`、`きゃ` も 1 回で `き`)。
+    ///   かなの部分は、消したあとの、かなの並びで作り直す(`kya` の `ky` には戻さない)
     fn backspace(&mut self) {
-        if self.raw.pop().is_none() {
+        if self.raw.is_empty() {
             return;
         }
+        let (romaji, literal) = self.split();
+        if literal.is_empty() {
+            let composer = self.composer(romaji);
+            let kana = composer.kana();
+            // 保留中のローマ字がなく、かなだけのとき。英字が混ざるときは、打った 1 文字ずつ戻す
+            if composer.pending().is_empty() && !kana.chars().any(|c| c.is_ascii_alphabetic()) {
+                let mut rest: Vec<char> = kana.chars().collect();
+                rest.pop();
+                self.raw = rest;
+                return;
+            }
+        }
+        self.raw.pop();
         if self.literal_from.is_some_and(|from| from >= self.raw.len()) {
             self.literal_from = None;
         }
@@ -590,16 +608,45 @@ mod tests {
     }
 
     #[test]
-    fn backspace_removes_one_typed_character_and_ends_when_empty() {
+    fn backspace_removes_one_kana_at_a_time_and_ends_when_empty() {
         let mut s = session();
         type_str(&mut s, "kyou", None);
+        // かなになった文字は、かな 1 文字ずつ(「きょ」は、1 回で「き」)
         assert_eq!(preedit_text(&key(&mut s, Key::Backspace, None)), "きょ");
-        key(&mut s, Key::Backspace, None);
-        let out = key(&mut s, Key::Backspace, None);
-        assert_eq!(preedit_text(&out), "ｋ");
+        assert_eq!(preedit_text(&key(&mut s, Key::Backspace, None)), "き");
         let out = key(&mut s, Key::Backspace, None);
         assert!(out.consumed && out.preedit.is_none() && out.committed.is_none());
         assert!(!s.is_composing());
+    }
+
+    #[test]
+    fn backspace_on_pending_romaji_removes_one_typed_letter() {
+        let mut s = session();
+        type_str(&mut s, "kiky", None);
+        assert_eq!(preedit_text(&key(&mut s, Key::Backspace, None)), "きｋ");
+        assert_eq!(preedit_text(&key(&mut s, Key::Backspace, None)), "き");
+        // 「ん」になる前の n も、1 文字
+        type_str(&mut s, "n", None);
+        assert_eq!(preedit_text(&key(&mut s, Key::Backspace, None)), "き");
+        type_str(&mut s, "nn", None);
+        assert_eq!(preedit_text(&key(&mut s, Key::Backspace, None)), "き");
+    }
+
+    #[test]
+    fn backspace_after_a_kana_rebuilds_the_rest_and_typing_continues() {
+        let mut s = session();
+        // 「きゃ」(kya)から「や」を消すと「き」。`ky` には戻らない
+        type_str(&mut s, "kya", None);
+        assert_eq!(preedit_text(&key(&mut s, Key::Backspace, None)), "き");
+        assert_eq!(preedit_text(&type_str(&mut s, "ta", None)), "きた");
+        // 小さい「っ」も 1 文字
+        let mut s = session();
+        type_str(&mut s, "kitte", None);
+        assert_eq!(preedit_text(&key(&mut s, Key::Backspace, None)), "きっ");
+        assert_eq!(preedit_text(&key(&mut s, Key::Backspace, None)), "き");
+        // 消したあとも、読みは、かなのまま
+        let out = key(&mut s, Key::Enter, None);
+        assert_eq!(out.committed.as_deref(), Some("き"));
     }
 
     #[test]
