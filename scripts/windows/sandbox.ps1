@@ -17,6 +17,8 @@ Copy-Item $dll $stage
 Copy-Item (Join-Path $PSScriptRoot 'install.ps1') $stage
 Copy-Item (Join-Path $PSScriptRoot 'uninstall.ps1') $stage
 Copy-Item (Join-Path $PSScriptRoot 'status.ps1') $stage
+Copy-Item (Join-Path $PSScriptRoot 'recover.ps1') $stage
+Copy-Item (Join-Path $PSScriptRoot 'recover.cmd') $stage
 
 $wsb = Join-Path $root 'target\kinamoci.wsb'
 @"
