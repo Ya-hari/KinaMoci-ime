@@ -4,9 +4,12 @@
 #   scripts\windows\install.ps1                       # target\release\kinamoci_tsf.dll を登録
 #   scripts\windows\install.ps1 -Dll C:\path\to.dll   # 別の DLL を登録
 #   scripts\windows\install.ps1 -AllowNoMicrosoftIme  # Microsoft IME が言語リストになくても、登録する(使い捨ての環境用)
+#   scripts\windows\install.ps1 -NoServer             # サーバーと辞書を入れずに、DLL だけ登録する(変換はできない。ひらがなで打てるだけ)
+# 先に、cargo build --release -p kinamoci-tsf -p kinamoci-server を実行する。辞書は、既定で、リポジトリの build\(-DataDir で変える)。
 # 登録のあとは、scripts\windows\status.ps1 で、登録の状態を確かめられる。
 #
-# DLL は、中身のハッシュ名のフォルダ(%ProgramFiles%\KinaMoci\<ハッシュ>\)にコピーしてから登録する。
+# DLL・サーバー(kinamoci-server.exe)・kinamoci-ctl.exe は、中身のハッシュ名のフォルダ(%ProgramFiles%\KinaMoci\<ハッシュ>\)にコピーしてから登録する。
+# 辞書は、共通のフォルダ(%ProgramFiles%\KinaMoci\data\)にコピーする(同じ内容なら、コピーしない。一時の名前に書いてから、付け替える)。
 # 使用中の DLL は上書きできないが、作り直すたびに別のフォルダになるので、アプリを閉じなくても登録し直せる。
 # 登録すると、「キーボードの追加」の一覧と Win+Space に、「日本語 - KinaMoci」が出る。既定の入力メソッドは変えない。
 #
@@ -16,6 +19,12 @@
 #  - 更新のとき、古い登録を先に消さない(クラス ID が同じなので、上書きで足りる)。登録に失敗したら、
 #    更新なら古い DLL を登録し直し、初めての登録なら、途中までの登録とコピーしたフォルダを消す
 #  - 「成功」の判定は、COM のクラス・DLL のパス・TSF の入力メソッド・プロファイル・カテゴリが、全部そろっていること
+#  - サーバーが動いていれば、コピーの前に、本人のプロセスで止める(辞書は、動いているサーバーが開いたままなので、置き換えられない)。
+#    止められなければ、何も変更せずに止まる。登録が失敗したら、止めたサーバーを、元の場所から起動し直す
+#  - 登録が成功したら、本人のプロセスで、ログオンのときの起動(HKCU の Run)を登録し、サーバーを起動して、動いたかを確かめる。
+#    動かなくても、DLL は、変換なしで動く(終了コード 2 で知らせる)
+#
+# 終了コード: 0 = 登録して、サーバーも動いた / 1 = 失敗(元に戻した)/ 2 = 登録したが、サーバーは動いていない
 #
 # 注意: このファイルは「BOM 付きの UTF-8」で保存すること。BOM がないと、Windows PowerShell 5.1(powershell.exe)が
 # 日本語を旧コードとして読んで、構文エラーになる(昇格し直すときは、5.1 で動く)。
@@ -23,20 +32,63 @@ param(
     [string]$Dll = (Join-Path $PSScriptRoot '..\..\target\release\kinamoci_tsf.dll'),
     # Microsoft IME が日本語の言語リストになくても、登録する
     [switch]$AllowNoMicrosoftIme,
+    # サーバーと辞書を入れない(DLL だけ登録する)
+    [switch]$NoServer,
+    [string]$Server = (Join-Path $PSScriptRoot '..\..\target\release\kinamoci-server.exe'),
+    [string]$Ctl = (Join-Path $PSScriptRoot '..\..\target\release\kinamoci-ctl.exe'),
+    [string]$DataDir = (Join-Path $PSScriptRoot '..\..\build'),
     # 昇格し直した側のウィンドウで動いているとき(終わったときに、結果が読めるよう、Enter を待つ。事前の確認は、昇格の前に済んでいる)
     [switch]$Elevated
 )
 $ErrorActionPreference = 'Stop'
 . "$PSScriptRoot\common.ps1"
+. "$PSScriptRoot\server.ps1"
 
 function Wait-Enter {
     if ($Elevated) { Read-Host '結果を読んだら、Enter を押すと閉じます' | Out-Null }
+}
+
+$serverWasRunning = $false
+$oldServer = $null
+
+# 登録に失敗したとき、止めたサーバーを、元の場所から起動し直す(使っている本人のプロセスで)。
+function Restore-OldServer {
+    if ($serverWasRunning -and $oldServer) {
+        if (Start-KinaMociServer $oldServer $Ctl) { Write-Host "止めていたサーバーを、起動し直しました: $oldServer" -ForegroundColor Green }
+        else { Write-Host "止めていたサーバーを、起動し直せませんでした: $oldServer(打つことはできます。変換はできません。次のログオンで、また起動します)" -ForegroundColor Yellow }
+    }
+}
+
+# 登録が終わったあとの仕上げ(使っている本人のプロセスで): ログオンのときの起動を登録して、サーバーを起動する。
+# 終了コードで終わる(0 = サーバーも動いた、2 = 登録したが、サーバーは動いていない、それ以外は、昇格した側の失敗)。
+function Complete-Install([int]$code) {
+    if ($code -ne 0) { Restore-OldServer; exit $code }
+    if ($NoServer) { exit 0 }
+    $installed = Get-InstalledServerPaths
+    if (-not $installed.Server) {
+        Write-Host '登録した DLL の隣に、サーバーが見つかりません。変換はできません(ひらがなで打てます)。' -ForegroundColor Yellow
+        exit 2
+    }
+    try { Set-ServerRun $installed.Server; Write-Host "ログオンのときの起動を登録しました(HKCU の Run: $RunValueName)" }
+    catch { Write-Host "ログオンのときの起動を登録できませんでした: $_" -ForegroundColor Yellow }
+    if (Start-KinaMociServer $installed.Server $installed.Ctl) {
+        Write-Host "サーバーが動いています: $((Invoke-Ctl $installed.Ctl @('status')).Output)" -ForegroundColor Green
+        exit 0
+    }
+    Write-Host 'サーバーが、動きませんでした。変換はできません(ひらがなで打てます)。%LOCALAPPDATA%\KinaMoci\log\server.log を見てください。' -ForegroundColor Yellow
+    exit 2
 }
 
 try {
     if (-not $Elevated) {
         # 事前の確認は、使っている本人のプロセスで行う(昇格した側の HKCU は、別の管理者のものになりうる)
         if (-not (Test-Path -LiteralPath $Dll)) { throw "DLL が見つかりません: $Dll(先に cargo build --release -p kinamoci-tsf を実行してください)" }
+        if (-not $NoServer) {
+            Assert-ServerSources $Server $Ctl $DataDir
+            $need = (Get-Item -LiteralPath $Dll).Length + (Get-Item -LiteralPath $Server).Length + (Get-Item -LiteralPath $Ctl).Length +
+                (Get-ServerDataSize $DataDir (Join-Path $env:ProgramFiles 'KinaMoci\data'))
+            Assert-FreeSpace $env:ProgramFiles $need
+        }
         if (-not $AllowNoMicrosoftIme -and -not (Test-MicrosoftImeAvailable)) {
             Write-Host '止めました(何も変更していません): Microsoft IME が、日本語の言語リストにありません。' -ForegroundColor Red
             Write-Host '  KinaMoci を解除したあとの戻り先がなくなり、どの入力メソッドも使えなくなるおそれがあります。'
@@ -44,18 +96,43 @@ try {
             Write-Host '  承知のうえで進めるときは、-AllowNoMicrosoftIme を付けてください。'
             exit 1
         }
+        if (-not $NoServer) {
+            # 動いているサーバーは、辞書を開いたままなので、置き換える前に止める(止めるのは、本人のサーバーだけ。ほかのユーザーのサーバーは、そのユーザーが止める)
+            $oldServer = (Get-InstalledServerPaths).Server
+            if ((Test-ServerRunning $Ctl) -eq $true) {
+                Write-Host '動いているサーバーを止めます...'
+                if (-not (Stop-KinaMociServer $Ctl)) {
+                    Write-Host '止めました(何も変更していません): 動いているサーバーを、止められませんでした。' -ForegroundColor Red
+                    Write-Host '  固まっているおそれがあります。タスクマネージャーで kinamoci-server を終了してから、もう一度実行してください。'
+                    exit 1
+                }
+                $serverWasRunning = $true
+            }
+        }
     }
     if (-not (Test-Admin)) {
         Write-Host '管理者権限が必要です。昇格して、もう一度実行します...'
         # 引数は、空白を含むパス(例: C:\Users\SHO TAKAHASHI\...)で分かれないよう、引用符で囲む
         $argList = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$PSCommandPath`"", '-Dll', "`"$((Resolve-Path $Dll).Path)`"", '-Elevated')
         if ($AllowNoMicrosoftIme) { $argList += '-AllowNoMicrosoftIme' }
+        if ($NoServer) { $argList += '-NoServer' } else {
+            $argList += @('-Server', "`"$((Resolve-Path $Server).Path)`"", '-Ctl', "`"$((Resolve-Path $Ctl).Path)`"", '-DataDir', "`"$((Resolve-Path $DataDir).Path)`"")
+        }
         $child = Start-Process powershell -Verb RunAs -ArgumentList $argList -Wait -PassThru
-        exit $child.ExitCode
+        Complete-Install $child.ExitCode
     }
 
     $Dll = (Resolve-Path $Dll).Path
-    $hash = (Get-FileHash $Dll -Algorithm SHA256).Hash.Substring(0, 12).ToLower()
+    if ($NoServer) {
+        $hash = (Get-FileHash $Dll -Algorithm SHA256).Hash.Substring(0, 12).ToLower()
+    } else {
+        $Server = (Resolve-Path $Server).Path
+        $Ctl = (Resolve-Path $Ctl).Path
+        $DataDir = (Resolve-Path $DataDir).Path
+        $hash = Get-ReleaseHash @($Dll, $Server, $Ctl)
+    }
+    $dataDest = Join-Path $env:ProgramFiles 'KinaMoci\data'
+    $createdData = -not $NoServer -and -not (Test-Path $dataDest)
     $dest = Join-Path $env:ProgramFiles "KinaMoci\$hash"
     $createdDest = -not (Test-Path $dest)
     $target = Join-Path $dest 'kinamoci_tsf.dll'
@@ -68,11 +145,21 @@ try {
     New-Item -ItemType Directory -Force $dest | Out-Null
     try {
         Copy-Item $Dll $target -Force
+        if (-not $NoServer) {
+            Copy-Item $Server (Join-Path $dest 'kinamoci-server.exe') -Force
+            Copy-Item $Ctl (Join-Path $dest 'kinamoci-ctl.exe') -Force
+            $copiedData = Sync-ServerData $DataDir $dataDest
+        }
     } catch {
         if ($createdDest) { Remove-Item $dest -Recurse -Force -ErrorAction SilentlyContinue }
-        throw "DLL をコピーできませんでした(使用中のおそれ。登録は、何も変更していません): $_"
+        if ($createdData) { Remove-Item $dataDest -Recurse -Force -ErrorAction SilentlyContinue }
+        throw "ファイルをコピーできませんでした(使用中のおそれ。登録は、何も変更していません): $_"
     }
     Write-Host "DLL をコピーしました: $target"
+    if (-not $NoServer) {
+        Write-Host "サーバーと kinamoci-ctl をコピーしました: $dest"
+        Write-Host "辞書: $(if ($copiedData.Count -gt 0) { "コピーしました($($copiedData -join '、'))" } else { '同じ内容なので、コピーしていません' }) $dataDest"
+    }
 
     # 古い DLL の登録は、先に消さない(同じクラス ID に、新しい DLL のパスを上書きする)
     $code = Invoke-Regsvr32 $target
@@ -104,6 +191,7 @@ try {
                 if (Test-Path $k) { Remove-Item $k -Recurse -Force -ErrorAction SilentlyContinue }
             }
             if ($createdDest) { Remove-Item $dest -Recurse -Force -ErrorAction SilentlyContinue }
+            if ($createdData) { Remove-Item $dataDest -Recurse -Force -ErrorAction SilentlyContinue }
             $left = Get-KinaMociRegistration
             if ($left.Com -or $left.Tip) {
                 Write-Host '途中までの登録が、残っています。' -ForegroundColor Red
@@ -124,10 +212,13 @@ try {
     Write-Host '元に戻すには、Win+Space で元の入力メソッド(Microsoft IME など)を選ぶか、uninstall.ps1 を実行します。状態は status.ps1 で確かめられます。'
     Write-Host '入力できなくなったときは、scripts\windows\recover.cmd(手順は docs\recovery.md)。'
     Wait-Enter
+    # 管理者のウィンドウから直接動かしたとき(昇格し直していないとき)は、ここで仕上げをする
+    if (-not $Elevated) { Complete-Install 0 }
 }
 catch {
     Write-Host "失敗しました: $_" -ForegroundColor Red
     Write-Host $_.ScriptStackTrace
+    if (-not $Elevated) { Restore-OldServer }
     Wait-Enter
     exit 1
 }

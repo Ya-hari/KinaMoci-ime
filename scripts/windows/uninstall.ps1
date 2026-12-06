@@ -12,7 +12,8 @@
 #    それでも残ったら、失敗(終了コード 1)にして、復旧の案内を出す
 #  - 終わったあとで、昇格する前の、本人のプロセスで、選択中の入力メソッドの記録を確かめる。使えないものを指していれば、
 #    注意(終了コード 2)にして、復旧の案内を出す
-#  - -Clean は、登録が消えたときだけ行う
+#  - -Clean は、登録が消えたときだけ行う。サーバーの実行ファイルを消すので、先に、本人のサーバーを止める
+#  - 登録が消えたら、本人のプロセスで、ログオンのときの起動(HKCU の Run)を外して、サーバーを止める。設定(%APPDATA%\KinaMoci)は消さない
 #
 # 終了コード: 0 = 消えた / 1 = 失敗(登録が残った、など)/ 2 = 消えたが、選択中の入力メソッドの記録に注意がある
 #
@@ -26,6 +27,23 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 . "$PSScriptRoot\common.ps1"
+. "$PSScriptRoot\server.ps1"
+
+# 本人のサーバーを止める(使っている本人のプロセスで。ほかのユーザーのサーバーは、そのユーザーが止める)。
+function Stop-ServerSide {
+    if (-not $script:ctl) { return }
+    if ((Test-ServerRunning $script:ctl) -eq $true) {
+        if (Stop-KinaMociServer $script:ctl) { Write-Host 'サーバーを止めました。' }
+        else { Write-Host 'サーバーを止められませんでした(固まっているおそれ。タスクマネージャーで kinamoci-server を終了してください)。' -ForegroundColor Yellow }
+    }
+}
+
+# 登録を消したあとの、本人側の後片付け: ログオンのときの起動を外して、サーバーを止める。
+function Remove-ServerSide {
+    try { if (Remove-ServerRun) { Write-Host 'ログオンのときの起動を外しました(HKCU の Run)。' } }
+    catch { Write-Host "ログオンのときの起動を外せませんでした: $_" -ForegroundColor Yellow }
+    Stop-ServerSide
+}
 
 function Wait-Enter {
     if ($Elevated) { Read-Host '結果を読んだら、Enter を押すと閉じます' | Out-Null }
@@ -74,8 +92,11 @@ function Invoke-Unregister {
     Write-Host '登録は、残っていません。' -ForegroundColor Green
 }
 
+# サーバーを止めるための ctl(登録を消すと、場所が分からなくなるので、先に探しておく)
+$ctl = $null
 try {
     if (-not $Elevated) {
+        $ctl = Find-KinaMociCtl
         # 事前の確認は、使っている本人のプロセスで行う(昇格した側の HKCU は、別の管理者のものになりうる)
         $reg = Get-KinaMociRegistration
         if (($reg.Com -or $reg.Tip) -and -not $Force -and (Get-OtherJapaneseImeCount) -eq 0) {
@@ -92,13 +113,17 @@ try {
         $argList = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$PSCommandPath`"", '-Elevated')
         if ($Clean) { $argList += '-Clean' }
         if ($Force) { $argList += '-Force' }
+        # -Clean は、サーバーの実行ファイルを消すので、先に止める(動いたままだと、消せない)
+        if ($Clean) { Stop-ServerSide }
         $child = Start-Process powershell -Verb RunAs -ArgumentList $argList -Wait -PassThru
         if ($child.ExitCode -ne 0) { exit $child.ExitCode }
+        Remove-ServerSide
         # 解除の後の確認は、昇格する前の、使っている本人のプロセスで行う
         if ((Invoke-PostCheck) -ne 0) { Write-RecoveryHint; exit 2 }
         exit 0
     }
 
+    if (-not $Elevated -and $Clean) { Stop-ServerSide }
     Invoke-Unregister
 
     if ($Clean) {
@@ -111,6 +136,7 @@ try {
         }
     }
     if (-not $Elevated) {
+        Remove-ServerSide
         if ((Invoke-PostCheck) -ne 0) { Write-RecoveryHint; exit 2 }
     }
     Wait-Enter
