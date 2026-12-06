@@ -2575,6 +2575,8 @@ name = "kinamoci-tsf"
 version = "0.1.0"
 dependencies = [
  "kinamoci-core",
+ "kinamoci-ipc",
+ "serde_json",
  "windows",
  "windows-core",
 ]

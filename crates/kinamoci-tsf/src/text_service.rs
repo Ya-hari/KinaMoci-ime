@@ -7,7 +7,8 @@
 //! 3. 入力中の文字列は、アプリの文字入力欄に「コンポジション」(下線付きの仮の文字)として出す。
 //!    アプリの文字を書き換えるときは、必ず「編集セッション」の中で行う(TSF の決まり)
 //!
-//! いまは、エンジンにつなぐ前の段階。ローマ字をひらがなにして出し、Enter か Space でひらがなのまま確定する。
+//! キーの処理は、`backend.rs` の `Backend` に任せる(サーバーにつながっていればサーバー、つながらなければ DLL の中の簡単な動き)。
+//! ここは、返ってきた「確定した文字」と「入力中の文字」を、アプリの画面に反映するだけ。
 
 use std::cell::RefCell;
 use std::mem::ManuallyDrop;
@@ -16,6 +17,7 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, OnceLock};
 
 use kinamoci_core::romaji::RomajiTable;
+use kinamoci_core::session::{Output, PreeditState};
 use windows::Win32::Foundation::{LPARAM, WPARAM};
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
 use windows::Win32::System::Variant::VARIANT;
@@ -26,16 +28,17 @@ use windows::Win32::UI::TextServices::{
     ITfEditSession, ITfEditSession_Impl, ITfInsertAtSelection, ITfKeyEventSink,
     ITfKeyEventSink_Impl, ITfKeystrokeMgr, ITfRange, ITfTextInputProcessor_Impl,
     ITfTextInputProcessorEx, ITfTextInputProcessorEx_Impl, ITfThreadMgr, TF_AE_NONE, TF_ANCHOR_END,
-    TF_ES_READWRITE, TF_ES_SYNC, TF_IAS_QUERYONLY, TF_SELECTION, TF_SELECTIONSTYLE,
+    TF_ES_READWRITE, TF_ES_SYNC, TF_IAS_NOQUERY, TF_IAS_QUERYONLY, TF_SELECTION, TF_SELECTIONSTYLE,
 };
 use windows::core::{BOOL, GUID, IUnknownImpl, Interface, Ref, Result, implement};
 
+use crate::backend::Backend;
 use crate::com::{OBJECT_COUNT, call, guarded};
 use crate::display_attribute;
-use crate::guids::GUID_DISPLAY_ATTRIBUTE_INPUT;
-use crate::input::{Decision, Preedit, decide};
+use crate::guids::{GUID_DISPLAY_ATTRIBUTE_CONVERTED, GUID_DISPLAY_ATTRIBUTE_INPUT};
 use crate::keys;
 use crate::log::{self, log};
+use crate::pipe_connector::PipeConnector;
 
 /// ローマ字の表は、どのアプリでも同じなので、1度だけ作る(`Arc` で共有する)。
 fn romaji_table() -> Arc<RomajiTable> {
@@ -48,12 +51,17 @@ fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16().collect()
 }
 
-/// ログに書く、どのアプリで・どの DLL で動いているかの説明。
-fn process_summary() -> String {
-    let exe = std::env::current_exe()
+/// 動いているアプリの実行ファイルの名前(ログ用)。
+fn exe_name() -> String {
+    std::env::current_exe()
         .ok()
         .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
-        .unwrap_or_else(|| "?".to_string());
+        .unwrap_or_else(|| "?".to_string())
+}
+
+/// ログに書く、どのアプリで・どの DLL で動いているかの説明。
+fn process_summary() -> String {
+    let exe = exe_name();
     let dll = crate::registration::dll_path().unwrap_or_else(|_| "?".to_string());
     format!("app={exe} dll={dll} version={}", env!("CARGO_PKG_VERSION"))
 }
@@ -168,6 +176,11 @@ fn finish_composition(
         let context = session_context;
         let existing = composition.borrow_mut().take();
         let Some(composition) = existing else {
+            // 入力中の文字が、画面にない(アプリが、すでに終わらせた)。確定する文字だけ、カーソルの位置に入れる
+            if let Some(text) = committed.filter(|t| !t.is_empty()) {
+                let insert: ITfInsertAtSelection = context.cast()?;
+                call!(insert.InsertTextAtSelection(ec, TF_IAS_NOQUERY, &wide(&text)))?;
+            }
             return Ok(());
         };
         let range = call!(composition.GetRange())?;
@@ -187,9 +200,12 @@ struct State {
     /// `Activate` で受け取ったスレッドマネージャー。`None` なら、動いていない(まだ、または、止めた)
     thread_mgr: Option<ITfThreadMgr>,
     client_id: u32,
-    /// 「入力中」の見た目の ID(TSF の「GUID アトム」)
+    /// 「入力中」(読みを打っている)の見た目の ID(TSF の「GUID アトム」)
     input_atom: u32,
-    preedit: Preedit,
+    /// 「変換後」(候補を選んでいる)の見た目の ID
+    converted_atom: u32,
+    /// キーの処理の担当(サーバー、またはローカル)
+    backend: Backend<PipeConnector>,
 }
 
 #[implement(
@@ -212,7 +228,8 @@ impl TextService {
                 thread_mgr: None,
                 client_id: 0,
                 input_atom: 0,
-                preedit: Preedit::new(romaji_table()),
+                converted_atom: 0,
+                backend: Backend::new(PipeConnector, romaji_table(), Some(exe_name())),
             }),
             composition: Rc::new(RefCell::new(None)),
         }
@@ -230,24 +247,26 @@ impl TextService {
             .is_ok_and(|s| s.thread_mgr.is_some())
     }
 
-    /// このキーに対する IME の動き。
-    fn decision(&self, wparam: WPARAM, lparam: LPARAM) -> Decision {
+    /// このキーの、IME への入力。動いていないとき、IME が何もしないキー(Shift など)のときは `None`。
+    fn key_event(
+        &self,
+        wparam: WPARAM,
+        lparam: LPARAM,
+    ) -> Option<kinamoci_core::session::KeyEvent> {
         if !self.is_active() {
-            return Decision::Pass;
+            return None;
         }
-        let composing = self.state.try_borrow().is_ok_and(|s| !s.preedit.is_empty());
         // lparam のビット 16〜23 が、スキャンコード
         let scancode = ((lparam.0 >> 16) & 0xFF) as u32;
-        let key = keys::to_key(wparam.0 as u32, scancode);
-        decide(composing, key, keys::ctrl_or_alt_down())
+        keys::to_event(wparam.0 as u32, scancode)
     }
 
-    /// 入力が止まった状態に戻す(失敗したときなど)。
+    /// 入力が止まった状態に戻す(失敗したときなど)。画面の文字は、そのまま残る。
     fn reset(&self) {
         if let Ok(mut composition) = self.composition.try_borrow_mut() {
             *composition = None;
         }
-        self.with_state(|s| s.preedit.clear());
+        self.with_state(|s| s.backend.reset());
     }
 }
 
@@ -273,7 +292,7 @@ impl ITfTextInputProcessor_Impl for TextService_Impl {
             let taken = self.with_state(|s| {
                 let taken = (s.thread_mgr.take(), s.client_id);
                 s.client_id = 0;
-                s.preedit.clear();
+                s.backend.activate();
                 taken
             });
             // 起動していなかった(Activate が呼ばれていない)ときは、何もログに書かない
@@ -309,6 +328,7 @@ impl ITfTextInputProcessorEx_Impl for TextService_Impl {
                 CLSCTX_INPROC_SERVER
             ))?;
             let atom = call!(categories.RegisterGUID(&GUID_DISPLAY_ATTRIBUTE_INPUT))?;
+            let converted_atom = call!(categories.RegisterGUID(&GUID_DISPLAY_ATTRIBUTE_CONVERTED))?;
 
             let sink: ITfKeyEventSink = self.to_interface();
             let keystroke: ITfKeystrokeMgr = thread_mgr.cast()?;
@@ -318,7 +338,9 @@ impl ITfTextInputProcessorEx_Impl for TextService_Impl {
                 s.thread_mgr = Some(thread_mgr);
                 s.client_id = tid;
                 s.input_atom = atom;
-                s.preedit.clear();
+                s.converted_atom = converted_atom;
+                // つなぎ直しの記録を消す。サーバーには、最初のキーのときにつなぐ
+                s.backend.activate();
             });
             log!("activated: {}", process_summary());
             Ok(())
@@ -327,13 +349,30 @@ impl ITfTextInputProcessorEx_Impl for TextService_Impl {
 }
 
 impl ITfKeyEventSink_Impl for TextService_Impl {
-    fn OnSetFocus(&self, _fforeground: BOOL) -> Result<()> {
-        Ok(())
+    fn OnSetFocus(&self, fforeground: BOOL) -> Result<()> {
+        guarded("OnSetFocus", || {
+            // フォーカスが外れたとき、入力中だったら、状態を捨てる。画面の文字は、そのまま残る。
+            // (アプリは、フォーカスが移るときに、コンポジションを終わらせる。次の入力は、新しく始まる)
+            let composing = self
+                .state
+                .try_borrow()
+                .is_ok_and(|s| s.backend.is_composing());
+            if !fforeground.as_bool() && composing {
+                self.reset();
+            }
+            Ok(())
+        })
     }
 
     fn OnTestKeyDown(&self, _pic: Ref<ITfContext>, wparam: WPARAM, lparam: LPARAM) -> Result<BOOL> {
         guarded("OnTestKeyDown", || {
-            Ok(BOOL::from(self.decision(wparam, lparam).is_eaten()))
+            let Some(event) = self.key_event(wparam, lparam) else {
+                return Ok(BOOL::from(false));
+            };
+            let eaten = self
+                .with_state(|s| s.backend.test_key(&event))
+                .unwrap_or(false);
+            Ok(BOOL::from(eaten))
         })
     }
 
@@ -343,49 +382,19 @@ impl ITfKeyEventSink_Impl for TextService_Impl {
 
     fn OnKeyDown(&self, pic: Ref<ITfContext>, wparam: WPARAM, lparam: LPARAM) -> Result<BOOL> {
         guarded("OnKeyDown", || {
-            let decision = self.decision(wparam, lparam);
-            if !decision.is_eaten() {
+            let Some(event) = self.key_event(wparam, lparam) else {
+                return Ok(BOOL::from(false));
+            };
+            let Some(out) = self.with_state(|s| s.backend.send_key(&event)) else {
+                return Ok(BOOL::from(false));
+            };
+            if !out.consumed {
                 return Ok(BOOL::from(false));
             }
             let context = pic.ok()?.clone();
-            let composition = Rc::clone(&self.composition);
-            let Some((client_id, atom)) = self.with_state(|s| (s.client_id, s.input_atom)) else {
-                return Ok(BOOL::from(false));
-            };
-
-            let result = match decision {
-                Decision::Append(c) => {
-                    self.with_state(|s| s.preedit.push(c));
-                    self.show(context, client_id, atom)
-                }
-                Decision::Backspace => {
-                    self.with_state(|s| s.preedit.backspace());
-                    let empty = self.with_state(|s| s.preedit.is_empty()).unwrap_or(true);
-                    if empty {
-                        // 最後の1文字を消したら、入力中の状態をやめる
-                        finish_composition(context, client_id, composition, None)
-                    } else {
-                        self.show(context, client_id, atom)
-                    }
-                }
-                Decision::Commit => {
-                    let text = self
-                        .with_state(|s| s.preedit.commit_text())
-                        .unwrap_or_default();
-                    let result = finish_composition(context, client_id, composition, Some(text));
-                    self.with_state(|s| s.preedit.clear());
-                    result
-                }
-                Decision::Cancel => {
-                    let result = finish_composition(context, client_id, composition, None);
-                    self.with_state(|s| s.preedit.clear());
-                    result
-                }
-                Decision::Pass => Ok(()),
-            };
-            if let Err(e) = result {
+            if let Err(e) = self.apply(context, out) {
                 // 失敗したときは、入力中の状態を捨てて、次のキーからやり直せるようにする
-                log!("OnKeyDown failed ({decision:?}): {e}");
+                log!("OnKeyDown failed ({:?}): {e}", event.key);
                 self.reset();
             }
             Ok(BOOL::from(true))
@@ -402,18 +411,32 @@ impl ITfKeyEventSink_Impl for TextService_Impl {
 }
 
 impl TextService_Impl {
-    /// 入力中の文字列を、画面に出す。
-    fn show(&self, context: ITfContext, client_id: u32, atom: u32) -> Result<()> {
+    /// `Backend` が返した内容を、画面に反映する。確定した文字を先に入れて、そのあと、入力中の文字を出す。
+    fn apply(&self, context: ITfContext, out: Output) -> Result<()> {
+        let Some((client_id, input_atom, converted_atom)) =
+            self.with_state(|s| (s.client_id, s.input_atom, s.converted_atom))
+        else {
+            return Ok(());
+        };
+        let composition = Rc::clone(&self.composition);
+        let Some(preedit) = out.preedit else {
+            // 入力中の文字がない: 確定する(または、あれば消す)
+            return finish_composition(context, client_id, composition, out.committed);
+        };
+        if out.committed.is_some() {
+            finish_composition(
+                context.clone(),
+                client_id,
+                Rc::clone(&composition),
+                out.committed,
+            )?;
+        }
+        let atom = match preedit.state {
+            PreeditState::Input => input_atom,
+            PreeditState::Converting => converted_atom,
+        };
         let sink: ITfCompositionSink = self.to_interface();
-        let text = self.with_state(|s| s.preedit.text()).unwrap_or_default();
-        show_preedit(
-            context,
-            client_id,
-            sink,
-            Rc::clone(&self.composition),
-            text,
-            atom,
-        )
+        show_preedit(context, client_id, sink, composition, preedit.text, atom)
     }
 }
 

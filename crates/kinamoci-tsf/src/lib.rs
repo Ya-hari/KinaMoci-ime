@@ -3,10 +3,10 @@
 //! `regsvr32` で登録する DLL を作る。アプリごとに読み込まれるので、できるだけ薄く保つ
 //! (大きなデータは読まない。エンジンは、あとの PR で別のプロセスに置く)。
 //!
-//! - [`input`]: キー入力から、入力中の文字列の変化を決める(Windows に依存しない。どの OS でもテストできる)
+//! - [`backend`]: キーの処理の担当。サーバーにつながっていればサーバーに任せ、つながらなければ、DLL の中の簡単な動きにする(Windows に依存しない。どの OS でもテストできる)
 //! - それ以外(COM のクラス・登録・下線・ログ)は、Windows でだけビルドする
 
-pub mod input;
+pub mod backend;
 
 #[cfg(windows)]
 mod com;
@@ -20,6 +20,8 @@ mod guids;
 mod keys;
 #[cfg(windows)]
 mod log;
+#[cfg(windows)]
+mod pipe_connector;
 #[cfg(windows)]
 mod registration;
 #[cfg(windows)]
