@@ -91,7 +91,7 @@ pub enum PreeditState {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Preedit {
     pub text: String,
-    /// `text` の中の位置(文字の数。Unicode のコードポイント単位)。いまは、いつも末尾
+    /// `text` の中の位置(文字の数。Unicode のコードポイント単位)。読みの入力中は、←→・Home・End で動く
     pub cursor: usize,
     pub state: PreeditState,
 }
@@ -131,6 +131,9 @@ struct InputBuffer {
     raw: Vec<char>,
     /// 大文字を打った位置(`raw` の添え字)。そこから先は、英字のまま
     literal_from: Option<usize>,
+    /// カーソルより右の文字(画面に出ているとおりの文字。もう、ローマ字にはしない)。
+    /// `raw` は、カーソルより左だけ。
+    after: Vec<char>,
 }
 
 /// 半角の英字(ASCII の英字)を、全角にする。ほかの文字は、そのまま。
@@ -153,6 +156,7 @@ impl InputBuffer {
             table,
             raw: Vec::new(),
             literal_from: None,
+            after: Vec::new(),
         }
     }
 
@@ -166,7 +170,73 @@ impl InputBuffer {
     }
 
     fn is_empty(&self) -> bool {
-        self.raw.is_empty()
+        self.raw.is_empty() && self.after.is_empty()
+    }
+
+    /// カーソルより左の、画面に出す文字列。
+    fn head_text(&self) -> String {
+        let (romaji, literal) = self.split();
+        let mut text = fullwidth_letters(&self.composer(romaji).preedit());
+        text.extend(literal);
+        text
+    }
+
+    /// カーソルの位置(画面に出す文字列の中の、文字の数)。
+    fn cursor(&self) -> usize {
+        self.head_text().chars().count()
+    }
+
+    /// カーソルより左を、画面に出ているとおりの文字にして返す。保留中の `n` だけは、`ん` にする。
+    fn settled_head(&self) -> Vec<char> {
+        let (romaji, literal) = self.split();
+        if literal.is_empty() && self.composer(romaji).pending() == "n" {
+            self.head_reading().chars().collect()
+        } else {
+            self.head_text().chars().collect()
+        }
+    }
+
+    /// カーソルより左を、`chars` で作り直す。
+    fn set_head(&mut self, chars: &[char]) {
+        self.raw.clear();
+        self.literal_from = None;
+        for &c in chars {
+            self.push(c);
+        }
+    }
+
+    /// カーソルを、1 文字左へ。
+    fn move_left(&mut self) {
+        let mut head = self.settled_head();
+        if let Some(c) = head.pop() {
+            self.after.insert(0, c);
+            self.set_head(&head);
+        }
+    }
+
+    /// カーソルを、1 文字右へ。
+    fn move_right(&mut self) {
+        if self.after.is_empty() {
+            return;
+        }
+        let mut head = self.settled_head();
+        head.push(self.after.remove(0));
+        self.set_head(&head);
+    }
+
+    /// カーソルを、先頭へ。
+    fn move_home(&mut self) {
+        let mut all = self.settled_head();
+        all.append(&mut self.after);
+        self.after = all;
+        self.set_head(&[]);
+    }
+
+    /// カーソルを、末尾へ。
+    fn move_end(&mut self) {
+        let mut all = self.settled_head();
+        all.append(&mut self.after);
+        self.set_head(&all);
     }
 
     fn push(&mut self, c: char) {
@@ -219,19 +289,25 @@ impl InputBuffer {
 
     /// 画面に出す文字列(かなのあとに、まだかなにならないローマ字が続く。例: `きょうｈ`)。
     fn text(&self) -> String {
-        let (romaji, literal) = self.split();
-        let mut text = fullwidth_letters(&self.composer(romaji).preedit());
-        text.extend(literal);
+        let mut text = self.head_text();
+        text.extend(&self.after);
         text
     }
 
-    /// 確定する読み。保留中のローマ字も確定させる(`n` は `ん` になる。かなにならない英字は全角)。
-    fn reading(&self) -> String {
+    /// カーソルより左の読み。保留中のローマ字も確定させる。
+    fn head_reading(&self) -> String {
         let (romaji, literal) = self.split();
         let mut composer = self.composer(romaji);
         composer.flush();
         let mut reading = fullwidth_letters(&composer.kana());
         reading.extend(literal);
+        reading
+    }
+
+    /// 確定する読み。保留中のローマ字も確定させる(`n` は `ん` になる。かなにならない英字は全角)。
+    fn reading(&self) -> String {
+        let mut reading = self.head_reading();
+        reading.extend(&self.after);
         reading
     }
 }
@@ -276,6 +352,11 @@ enum Action {
     /// 文字を読みに足す(直接からは、入力を始める)
     Append(char),
     Backspace,
+    /// 読みの中で、カーソルを動かす
+    MoveLeft,
+    MoveRight,
+    MoveHome,
+    MoveEnd,
     Convert,
     CommitInput,
     Cancel,
@@ -326,14 +407,11 @@ impl Session {
     pub fn preedit(&self) -> Option<Preedit> {
         match &self.state {
             State::Direct => None,
-            State::Input(buffer) => {
-                let text = buffer.text();
-                Some(Preedit {
-                    cursor: text.chars().count(),
-                    text,
-                    state: PreeditState::Input,
-                })
-            }
+            State::Input(buffer) => Some(Preedit {
+                cursor: buffer.cursor(),
+                text: buffer.text(),
+                state: PreeditState::Input,
+            }),
             State::Converting {
                 candidates,
                 selected,
@@ -363,6 +441,10 @@ impl Session {
                 match event.key {
                     Key::Char(c) if !c.is_control() => Action::Append(c),
                     Key::Backspace => Action::Backspace,
+                    Key::Left if !shift => Action::MoveLeft,
+                    Key::Right if !shift => Action::MoveRight,
+                    Key::Home if !shift => Action::MoveHome,
+                    Key::End if !shift => Action::MoveEnd,
                     Key::Space => Action::Convert,
                     Key::Enter => Action::CommitInput,
                     Key::Escape => Action::Cancel,
@@ -413,6 +495,17 @@ impl Session {
                     buffer.backspace();
                     if buffer.is_empty() {
                         self.state = State::Direct;
+                    }
+                }
+                self.shown()
+            }
+            Action::MoveLeft | Action::MoveRight | Action::MoveHome | Action::MoveEnd => {
+                if let State::Input(buffer) = &mut self.state {
+                    match action {
+                        Action::MoveLeft => buffer.move_left(),
+                        Action::MoveRight => buffer.move_right(),
+                        Action::MoveHome => buffer.move_home(),
+                        _ => buffer.move_end(),
                     }
                 }
                 self.shown()
@@ -650,6 +743,129 @@ mod tests {
     }
 
     #[test]
+    fn arrow_keys_move_the_cursor_inside_the_reading() {
+        let mut s = session();
+        type_str(&mut s, "kyouha", None);
+        let out = key(&mut s, Key::Left, None);
+        let p = out.preedit.unwrap();
+        assert_eq!((p.text.as_str(), p.cursor), ("きょうは", 3));
+        assert!(out.committed.is_none());
+        key(&mut s, Key::Left, None);
+        assert_eq!(s.preedit().unwrap().cursor, 2);
+        assert_eq!(s.preedit().unwrap().state, PreeditState::Input);
+        key(&mut s, Key::Right, None);
+        assert_eq!(s.preedit().unwrap().cursor, 3);
+        // Home・End
+        assert_eq!(key(&mut s, Key::Home, None).preedit.unwrap().cursor, 0);
+        // 端では、動かない(確定もしない)
+        let out = key(&mut s, Key::Left, None);
+        assert_eq!(out.preedit.unwrap().cursor, 0);
+        assert_eq!(key(&mut s, Key::End, None).preedit.unwrap().cursor, 4);
+        let out = key(&mut s, Key::Right, None);
+        assert_eq!(out.preedit.unwrap().cursor, 4);
+        assert!(s.is_composing());
+    }
+
+    #[test]
+    fn typing_and_backspace_work_at_the_cursor() {
+        let mut s = session();
+        type_str(&mut s, "kyouha", None);
+        key(&mut s, Key::Left, None);
+        key(&mut s, Key::Left, None); // きょ|うは
+        let out = type_str(&mut s, "ka", None);
+        let p = out.preedit.unwrap();
+        assert_eq!((p.text.as_str(), p.cursor), ("きょかうは", 3));
+        let out = key(&mut s, Key::Backspace, None);
+        let p = out.preedit.unwrap();
+        assert_eq!((p.text.as_str(), p.cursor), ("きょうは", 2));
+        // 先頭での Backspace は、何も消さない
+        key(&mut s, Key::Home, None);
+        let out = key(&mut s, Key::Backspace, None);
+        assert_eq!(out.preedit.unwrap().text, "きょうは");
+        // 先頭に打つ
+        let out = type_str(&mut s, "a", None);
+        assert_eq!(out.preedit.unwrap().text, "あきょうは");
+        // 確定は、全体
+        assert_eq!(
+            key(&mut s, Key::Enter, None).committed.as_deref(),
+            Some("あきょうは")
+        );
+    }
+
+    #[test]
+    fn backspace_to_empty_after_the_cursor_text_keeps_the_input() {
+        let mut s = session();
+        type_str(&mut s, "ka", None);
+        key(&mut s, Key::Left, None); // |か
+        // 左に何もない。か は、残る
+        assert!(s.is_composing());
+        type_str(&mut s, "ki", None);
+        key(&mut s, Key::Backspace, None);
+        key(&mut s, Key::Backspace, None);
+        let out = key(&mut s, Key::Backspace, None);
+        assert_eq!(out.preedit.unwrap().text, "か");
+        assert!(s.is_composing());
+    }
+
+    #[test]
+    fn moving_the_cursor_settles_a_pending_n_and_keeps_the_rest() {
+        let mut s = session();
+        type_str(&mut s, "kan", None);
+        let out = key(&mut s, Key::Left, None);
+        assert_eq!(out.preedit.unwrap().text, "かん");
+        assert_eq!(
+            key(&mut s, Key::Enter, None).committed.as_deref(),
+            Some("かん")
+        );
+        // 英字のままの部分も、動かせる
+        type_str(&mut s, "Abc", None);
+        key(&mut s, Key::Left, None);
+        let out = type_str(&mut s, "x", None);
+        assert_eq!(out.preedit.unwrap().text, "Abxc");
+    }
+
+    #[test]
+    fn convert_uses_the_whole_reading_wherever_the_cursor_is() {
+        let engine = mini();
+        let mut s = session();
+        type_str(&mut s, "kyouha", Some(&engine));
+        key(&mut s, Key::Left, Some(&engine));
+        key(&mut s, Key::Left, Some(&engine));
+        let out = key(&mut s, Key::Space, Some(&engine));
+        assert_eq!(out.preedit.unwrap().text, "今日は");
+        // 読みに戻ると、カーソルは末尾
+        let out = key(&mut s, Key::Escape, Some(&engine));
+        let p = out.preedit.unwrap();
+        assert_eq!((p.text.as_str(), p.cursor), ("きょうは", 4));
+    }
+
+    #[test]
+    fn shift_or_ctrl_arrows_in_the_reading_still_commit_and_are_swallowed() {
+        for event in [
+            KeyEvent::with(
+                Key::Left,
+                Modifiers {
+                    shift: true,
+                    ..Modifiers::default()
+                },
+            ),
+            KeyEvent::with(
+                Key::Right,
+                Modifiers {
+                    ctrl: true,
+                    ..Modifiers::default()
+                },
+            ),
+        ] {
+            let mut s = session();
+            type_str(&mut s, "ki", None);
+            let out = s.send_key(&event, None);
+            assert_eq!(out.committed.as_deref(), Some("き"), "{event:?}");
+            assert!(!s.is_composing());
+        }
+    }
+
+    #[test]
     fn enter_commits_the_reading_and_escape_cancels() {
         let mut s = session();
         type_str(&mut s, "nihon", None);
@@ -668,9 +884,9 @@ mod tests {
     #[test]
     fn navigation_keys_and_shortcuts_commit_the_reading_and_are_swallowed() {
         for event in [
-            KeyEvent::new(Key::Left),
+            KeyEvent::new(Key::Up),
             KeyEvent::new(Key::Tab),
-            KeyEvent::new(Key::Home),
+            KeyEvent::new(Key::PageDown),
             KeyEvent::new(Key::Delete),
             KeyEvent::with(
                 Key::Char('c'),
