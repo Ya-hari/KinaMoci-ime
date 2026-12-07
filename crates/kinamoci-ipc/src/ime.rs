@@ -99,6 +99,19 @@ pub struct CreateSessionResult {
     pub mode: Option<Mode>,
 }
 
+/// 変換の候補。文節ごとの変換では、選んでいる文節の候補。
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct Candidates {
+    pub items: Vec<String>,
+    /// いま選んでいる番号(0 から)
+    pub selected: usize,
+    /// 選んでいる文節の、`preedit.text` の中の始まりと長さ(文字の数。Unicode のコードポイント単位)
+    #[serde(default)]
+    pub clause_start: usize,
+    #[serde(default)]
+    pub clause_len: usize,
+}
+
 /// Session だけを指す引数(`DeleteSession`・`Reset`・`Commit`)。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionParams {
@@ -167,6 +180,9 @@ pub struct Output {
     /// キーを処理したあとの、入力モード。省略されたら(古いサーバー)、分からない
     #[serde(default)]
     pub mode: Option<Mode>,
+    /// 候補ウィンドウに出す内容(変換中だけ)。なければ `null`(窓を閉じる)
+    #[serde(default)]
+    pub candidates: Option<Candidates>,
 }
 
 /// 要求(`method` と `params`)。
@@ -517,11 +533,12 @@ mod tests {
             }),
             notice: None,
             mode: Some(Mode::Hiragana),
+            candidates: None,
         };
         let value = serde_json::to_value(&output).unwrap();
         assert_eq!(
             value,
-            json!({"consumed": true, "committed": "きょうは", "preedit": {"text": "あ", "cursor": 1, "state": "input"}, "notice": null, "mode": "hiragana"})
+            json!({"consumed": true, "committed": "きょうは", "preedit": {"text": "あ", "cursor": 1, "state": "input"}, "notice": null, "mode": "hiragana", "candidates": null})
         );
         assert_eq!(serde_json::from_value::<Output>(value).unwrap(), output);
         // 項目が足りなくても読める(null と同じ)

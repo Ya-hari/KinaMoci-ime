@@ -541,6 +541,7 @@ fn unknown_notices_are_dropped() {
         preedit: None,
         notice: Some(ime::Notice::Unknown),
         mode: None,
+        candidates: None,
     });
     assert_eq!(out.notice, None);
     let out = from_ipc_output(ime::Output {
@@ -549,6 +550,7 @@ fn unknown_notices_are_dropped() {
         preedit: None,
         notice: Some(ime::Notice::EngineNotReady),
         mode: None,
+        candidates: None,
     });
     assert_eq!(out.notice, Some(Notice::EngineNotReady));
 }
@@ -799,4 +801,30 @@ fn activating_again_goes_back_to_the_apps_first_mode() {
     assert!(b.test_key(&key('a')));
     b.activate();
     assert!(!b.test_key(&key('a')));
+}
+
+#[test]
+fn candidates_from_the_server_are_kept_until_the_conversion_ends() {
+    let world = new_world();
+    let mut converting = preedit_out("今日", "converting");
+    converting["candidates"] = json!({"items": ["今日", "京"], "selected": 0});
+    world.borrow_mut().outputs.push_back(converting.clone());
+    world
+        .borrow_mut()
+        .outputs
+        .push_back(preedit_out("き", "input"));
+    world.borrow_mut().outputs.push_back(converting);
+    let mut b = backend(&world);
+    b.activate();
+    b.send_key(&key('a'));
+    assert_eq!(b.candidates().unwrap().items, ["今日", "京"]);
+    // 変換でない答えが来たら、消える
+    b.send_key(&key('a'));
+    assert!(b.candidates().is_none());
+    // 変換中に、サーバーが落ちたら、消える
+    b.send_key(&key('a'));
+    assert!(b.candidates().is_some());
+    world.borrow_mut().mode = Behavior::Close;
+    b.send_key(&key('a'));
+    assert!(b.candidates().is_none());
 }

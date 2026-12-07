@@ -101,6 +101,8 @@ pub struct Backend<C: Connector> {
     user_toggled: bool,
     /// この `Activate` の間に、サーバーから最初のモードを聞いたか。聞くまでの `mode` は、組み込みの一覧によるもの
     mode_synced: bool,
+    /// 候補ウィンドウに出す内容(サーバーで変換中のときだけ)
+    candidates: Option<ime::Candidates>,
 }
 
 impl<C: Connector> Backend<C> {
@@ -123,6 +125,7 @@ impl<C: Connector> Backend<C> {
             mode: Mode::default(),
             user_toggled: false,
             mode_synced: false,
+            candidates: None,
         };
         backend.mode = backend.builtin_initial_mode();
         backend.local = backend.fresh_local();
@@ -150,6 +153,7 @@ impl<C: Connector> Backend<C> {
         self.mode = self.builtin_initial_mode();
         self.user_toggled = false;
         self.mode_synced = false;
+        self.candidates = None;
         self.local = self.fresh_local();
         self.shown = None;
         self.pending = None;
@@ -159,6 +163,19 @@ impl<C: Connector> Backend<C> {
         self.gave_up = false;
         self.launches = 0;
         self.last_launch = None;
+    }
+
+    /// 候補ウィンドウに出す内容。`None` なら、窓を閉じる。
+    pub fn candidates(&self) -> Option<&ime::Candidates> {
+        self.candidates.as_ref()
+    }
+
+    /// サーバーの答えを、画面に反映する内容にする。候補の一覧は、ここで覚える。
+    fn apply_remote(&mut self, mut out: ime::Output) -> Output {
+        let candidates = out.candidates.take();
+        let out = self.apply(from_ipc_output(out));
+        self.candidates = candidates;
+        out
     }
 
     /// 入力中か(画面に、下線つきの文字が出ているか)。
@@ -237,10 +254,7 @@ impl<C: Connector> Backend<C> {
                 .client
                 .send_key(remote.session, to_ipc_key(event.key), to_ipc_mods(event));
         match result {
-            Ok(out) => {
-                let out = from_ipc_output(out);
-                self.apply(out)
-            }
+            Ok(out) => self.apply_remote(out),
             Err(e) => {
                 self.fail_over(&e);
                 match self.pending.take() {
@@ -258,6 +272,7 @@ impl<C: Connector> Backend<C> {
     pub fn commit(&mut self) -> Output {
         if let Some(text) = self.pending.take() {
             self.shown = None;
+            self.candidates = None;
             return committed(text);
         }
         let Some(remote) = self.remote.as_mut() else {
@@ -265,10 +280,7 @@ impl<C: Connector> Backend<C> {
             return self.apply(out);
         };
         match remote.client.commit(remote.session) {
-            Ok(out) => {
-                let out = from_ipc_output(out);
-                self.apply(out)
-            }
+            Ok(out) => self.apply_remote(out),
             Err(e) => {
                 self.fail_over(&e);
                 self.pending
@@ -282,6 +294,7 @@ impl<C: Connector> Backend<C> {
     /// 入力中の状態を、確定せずに捨てる(アプリが、入力中の文字を、すでに終わらせたとき)。
     pub fn reset(&mut self) {
         self.shown = None;
+        self.candidates = None;
         self.pending = None;
         self.local.reset();
         if let Some(remote) = self.remote.as_mut()
@@ -296,6 +309,7 @@ impl<C: Connector> Backend<C> {
 
     fn apply(&mut self, out: Output) -> Output {
         self.shown = out.preedit.clone();
+        self.candidates = None;
         if let Some(mode) = out.mode {
             self.mode = mode;
             self.local.set_mode(mode);
@@ -315,6 +329,7 @@ impl<C: Connector> Backend<C> {
         ));
         self.drop_remote();
         self.pending = self.shown.take().map(|p| p.text);
+        self.candidates = None;
         self.local = self.fresh_local();
         self.note_failure();
     }

@@ -2,22 +2,24 @@
 //!
 //! アプリは、テキストサービスのクラス ID から `ITfDisplayAttributeProvider` を求め、
 //! 文字列に付いた「見た目の ID」から、下線の種類や色を知る。
-//! ここでは、「入力中(点線)」と「変換後(太い実線)」の2つを提供する。いまは「入力中」だけを使う。
+//! ここでは、「入力中(点線)」「変換後(細い実線)」「選んでいる文節(太い実線)」の3つを提供する。
 
 use std::cell::Cell;
 
 use windows::Win32::Foundation::{E_INVALIDARG, E_POINTER, S_FALSE};
 use windows::Win32::UI::TextServices::{
     IEnumTfDisplayAttributeInfo, IEnumTfDisplayAttributeInfo_Impl, ITfDisplayAttributeInfo,
-    ITfDisplayAttributeInfo_Impl, TF_ATTR_CONVERTED, TF_ATTR_INPUT, TF_DISPLAYATTRIBUTE, TF_LS_DOT,
-    TF_LS_SOLID,
+    ITfDisplayAttributeInfo_Impl, TF_ATTR_CONVERTED, TF_ATTR_INPUT, TF_ATTR_TARGET_CONVERTED,
+    TF_DISPLAYATTRIBUTE, TF_LS_DOT, TF_LS_SOLID,
 };
 use windows::core::{BSTR, GUID, Result, implement};
 
-use crate::guids::{GUID_DISPLAY_ATTRIBUTE_CONVERTED, GUID_DISPLAY_ATTRIBUTE_INPUT};
+use crate::guids::{
+    GUID_DISPLAY_ATTRIBUTE_CONVERTED, GUID_DISPLAY_ATTRIBUTE_INPUT, GUID_DISPLAY_ATTRIBUTE_TARGET,
+};
 
 /// 提供する見た目の一覧(ID、説明、見た目)。
-fn attributes() -> [(GUID, &'static str, TF_DISPLAYATTRIBUTE); 2] {
+fn attributes() -> [(GUID, &'static str, TF_DISPLAYATTRIBUTE); 3] {
     [
         (
             GUID_DISPLAY_ATTRIBUTE_INPUT,
@@ -33,8 +35,17 @@ fn attributes() -> [(GUID, &'static str, TF_DISPLAYATTRIBUTE); 2] {
             "KinaMoci 変換後",
             TF_DISPLAYATTRIBUTE {
                 lsStyle: TF_LS_SOLID,
-                fBoldLine: true.into(),
                 bAttr: TF_ATTR_CONVERTED,
+                ..TF_DISPLAYATTRIBUTE::default()
+            },
+        ),
+        (
+            GUID_DISPLAY_ATTRIBUTE_TARGET,
+            "KinaMoci 選んでいる文節",
+            TF_DISPLAYATTRIBUTE {
+                lsStyle: TF_LS_SOLID,
+                fBoldLine: true.into(),
+                bAttr: TF_ATTR_TARGET_CONVERTED,
                 ..TF_DISPLAYATTRIBUTE::default()
             },
         ),
@@ -188,14 +199,14 @@ mod tests {
     }
 
     #[test]
-    fn enumerator_returns_both_attributes_then_stops() {
+    fn enumerator_returns_all_attributes_then_stops() {
         let list = new_enum();
-        let mut items: [Option<ITfDisplayAttributeInfo>; 3] = [None, None, None];
+        let mut items: [Option<ITfDisplayAttributeInfo>; 4] = [None, None, None, None];
         let mut fetched = 0u32;
-        // SAFETY: `items` は 3 個分の領域。`fetched` は有効な書き込み先
-        // 3 個求めて 2 個しかないので、COM としては S_FALSE を返す(windows クレートの呼び出し側では、成功として見える)
+        // SAFETY: `items` は 4 個分の領域。`fetched` は有効な書き込み先
+        // 4 個求めて 3 個しかないので、COM としては S_FALSE を返す(windows クレートの呼び出し側では、成功として見える)
         unsafe { list.Next(&mut items, &mut fetched) }.unwrap();
-        assert_eq!(fetched, 2);
-        assert!(items[0].is_some() && items[1].is_some() && items[2].is_none());
+        assert_eq!(fetched, 3);
+        assert!(items[..3].iter().all(Option::is_some) && items[3].is_none());
     }
 }

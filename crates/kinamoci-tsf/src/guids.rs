@@ -14,9 +14,13 @@ pub const GUID_PROFILE: GUID = GUID::from_u128(0xDC28E878_3788_4A7D_83BA_D5D24CA
 pub const GUID_DISPLAY_ATTRIBUTE_INPUT: GUID =
     GUID::from_u128(0xB84B34BC_7544_4DD5_BF11_0BA1D90875C0);
 
-/// 変換後(候補を選んでいる最中)の文字列の見た目の ID。いまは使わないが、登録だけしておく。
+/// 変換後(候補を選んでいる最中)の文字列の見た目の ID。
 pub const GUID_DISPLAY_ATTRIBUTE_CONVERTED: GUID =
     GUID::from_u128(0xB3D5EB27_8050_4757_AB87_ADB64BC65149);
+
+/// 変換中の、選んでいる文節の見た目の ID。
+pub const GUID_DISPLAY_ATTRIBUTE_TARGET: GUID =
+    GUID::from_u128(0x5E9A2C41_6B0D_4F7E_9C3A_1D8F4B27A6E3);
 
 /// 日本語の言語 ID(LANGID)。
 pub const LANGID_JAPANESE: u16 = 0x0411;
