@@ -1309,6 +1309,21 @@ mod tests {
     }
 
     #[test]
+    fn toggling_with_the_cursor_inside_the_reading_commits_the_whole_text() {
+        let mut s = session();
+        type_str(&mut s, "kyouha", None);
+        key(&mut s, Key::Left, None);
+        key(&mut s, Key::Left, None);
+        let out = key(&mut s, Key::ToggleMode, None);
+        assert_eq!(out.committed.as_deref(), Some("きょうは"));
+        assert_eq!(out.mode, Some(Mode::Direct));
+        // 直接入力では、矢印も Delete も、アプリに渡す
+        for k in [Key::Left, Key::Home, Key::Delete] {
+            assert!(!s.test_key(&KeyEvent::new(k)), "{k:?}");
+        }
+    }
+
+    #[test]
     fn toggling_while_converting_commits_the_selected_candidate() {
         let engine = mini();
         let mut s = session();
