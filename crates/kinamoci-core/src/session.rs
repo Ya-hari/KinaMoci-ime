@@ -561,7 +561,11 @@ impl Session {
                     Key::Backspace => Action::Backspace,
                     Key::Delete => Action::Delete,
                     // 読みの中の範囲の選択は、まだない。確定もせず、何もしない
-                    Key::Left | Key::Right | Key::Home | Key::End if shift => Action::Swallow,
+                    Key::Left | Key::Right | Key::Up | Key::Down | Key::Home | Key::End
+                        if shift =>
+                    {
+                        Action::Swallow
+                    }
                     Key::Left => Action::MoveLeft,
                     Key::Right => Action::MoveRight,
                     Key::Home => Action::MoveHome,
@@ -1046,7 +1050,14 @@ mod tests {
             shift: true,
             ..Modifiers::default()
         };
-        for k in [Key::Left, Key::Right, Key::Home, Key::End] {
+        for k in [
+            Key::Left,
+            Key::Right,
+            Key::Up,
+            Key::Down,
+            Key::Home,
+            Key::End,
+        ] {
             // 末尾に保留中のローマ字がある場合と、カーソルが読みの中にある場合
             for (typed, lefts) in [("kan", 0), ("kyouha", 2)] {
                 let mut s = session();
