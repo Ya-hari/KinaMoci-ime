@@ -33,6 +33,8 @@ use windows::Win32::UI::TextServices::{
 };
 use windows::core::{BOOL, GUID, IUnknownImpl, Interface, Ref, Result, implement};
 
+use kinamoci_core::app_modes;
+
 use crate::backend::Backend;
 use crate::com::{OBJECT_COUNT, call, guarded};
 use crate::display_attribute;
@@ -53,7 +55,7 @@ fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16().collect()
 }
 
-/// 動いているアプリの実行ファイルの名前(ログ用)。
+/// 動いているアプリの実行ファイルの名前(ログと、アプリごとの最初の入力モード)。
 fn exe_name() -> String {
     std::env::current_exe()
         .ok()
@@ -264,7 +266,11 @@ impl TextService {
                 client_id: 0,
                 input_atom: 0,
                 converted_atom: 0,
-                backend: Backend::new(PipeConnector, romaji_table(), Some(exe_name())),
+                backend: Backend::new(
+                    PipeConnector,
+                    romaji_table(),
+                    Some(app_modes::exe_app_id(&exe_name())),
+                ),
             }),
             composition: Rc::new(RefCell::new(None)),
         }
