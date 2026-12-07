@@ -26,6 +26,7 @@
 // `pub mod romaji;` で、同じフォルダの romaji.rs をこのクレートのモジュールとして公開する
 pub mod align;
 pub mod app_modes;
+pub mod bunsetsu;
 pub mod converter;
 pub mod lattice;
 pub mod lm_search;

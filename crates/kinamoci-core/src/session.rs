@@ -4,13 +4,15 @@
 //! 画面やパイプには依存しない(キー → 結果の、純粋な状態機械)ので、どの OS でも、単体でテストできる。
 //! 変換には、変換器(`Converter`)を、呼び出しごとに渡す(サーバーが、読み込み終わった変換器を渡す。まだなら `None`)。
 //!
-//! 変換は、文全体を 1 つの単位として行う(文節に分けるのは、あとの PR)。
+//! 変換は、文節ごとに行う。文全体の 1 位の並び方を、文節(自立語 + 付属語。[`crate::bunsetsu`])に分け、
+//! 文節ごとに候補を出す。←→ で文節を移り、Shift+←→ で、いまの文節の長さを変える。
 
 use std::sync::Arc;
 
 use kinamoci_dict::kana;
 
 use crate::Converter;
+use crate::bunsetsu;
 use crate::romaji::{Composer, RomajiTable};
 
 /// 変換の候補として、変換器に求める件数(N-best)。
@@ -354,14 +356,62 @@ pub fn candidate_list(converter: &Converter, reading: &str) -> Vec<String> {
     list
 }
 
+/// 変換中の、1 つの文節。
+struct Clause {
+    /// この文節の読み
+    reading: String,
+    candidates: Vec<String>,
+    selected: usize,
+}
+
+impl Clause {
+    fn surface(&self) -> &str {
+        &self.candidates[self.selected]
+    }
+}
+
+/// 読みを、文節に分ける。文節ごとの候補は、変換器が選んだ表記が先頭、そのあとに、
+/// その文節だけを変換した候補の一覧([`candidate_list`])が続く。
+fn split_clauses(converter: &Converter, reading: &str) -> Vec<Clause> {
+    let conversion = converter.convert(reading);
+    bunsetsu::group(converter.connection(), &conversion.segments)
+        .into_iter()
+        .map(|range| {
+            let words = &conversion.segments[range];
+            let clause_reading: String = words.iter().map(|w| w.reading.as_str()).collect();
+            let best: String = words.iter().map(|w| w.surface.as_str()).collect();
+            let mut candidates = vec![best];
+            for candidate in candidate_list(converter, &clause_reading) {
+                if !candidates.contains(&candidate) {
+                    candidates.push(candidate);
+                }
+            }
+            Clause {
+                reading: clause_reading,
+                candidates,
+                selected: 0,
+            }
+        })
+        .collect()
+}
+
+/// 長さを決めた 1 つの文節(その読みだけを変換した候補)。
+fn single_clause(converter: &Converter, reading: &str) -> Clause {
+    Clause {
+        reading: reading.to_string(),
+        candidates: candidate_list(converter, reading),
+        selected: 0,
+    }
+}
+
 enum State {
     Direct,
     Input(InputBuffer),
     Converting {
-        /// 変換した読み(入力に戻るとき、これに戻す)
-        reading: String,
-        candidates: Vec<String>,
-        selected: usize,
+        /// 文節。読みの全体を、順に区切ったもの(入力に戻るとき、つなげた読みに戻す)
+        clauses: Vec<Clause>,
+        /// いま選んでいる文節
+        focus: usize,
     },
 }
 
@@ -387,6 +437,12 @@ enum Action {
     CommitInputSwallow,
     NextCandidate,
     PrevCandidate,
+    /// 前・次の文節へ移る
+    PrevClause,
+    NextClause,
+    /// いまの文節を、1 文字短く・長くする
+    ShrinkClause,
+    ExtendClause,
     CommitSelected,
     BackToInput,
     /// 選んでいる候補で確定して、その文字から、新しい入力を始める
@@ -432,11 +488,10 @@ impl Session {
     /// 変換中の、候補の一覧と、選んでいる番号(候補ウィンドウ用)。変換中でなければ `None`。
     pub fn candidates(&self) -> Option<(&[String], usize)> {
         match &self.state {
-            State::Converting {
-                candidates,
-                selected,
-                ..
-            } => Some((candidates, *selected)),
+            State::Converting { clauses, focus } => {
+                let clause = &clauses[*focus];
+                Some((&clause.candidates, clause.selected))
+            }
             _ => None,
         }
     }
@@ -450,18 +505,30 @@ impl Session {
                 text: buffer.text(),
                 state: PreeditState::Input,
             }),
-            State::Converting {
-                candidates,
-                selected,
-                ..
-            } => {
-                let text = candidates[*selected].clone();
-                Some(Preedit {
-                    cursor: text.chars().count(),
-                    text,
-                    state: PreeditState::Converting,
-                })
+            State::Converting { clauses, focus } => Some(Preedit {
+                text: clauses.iter().map(Clause::surface).collect(),
+                // 選んでいる文節の終わり
+                cursor: clauses[..=*focus]
+                    .iter()
+                    .map(|clause| clause.surface().chars().count())
+                    .sum(),
+                state: PreeditState::Converting,
+            }),
+        }
+    }
+
+    /// 変換中の、文節ごとの長さ(文字の数。並べると `preedit` の `text` になる)と、選んでいる文節の番号
+    /// (画面で、どの文節を選んでいるかを見せるため)。変換中でなければ `None`。
+    pub fn clauses(&self) -> Option<(Vec<usize>, usize)> {
+        match &self.state {
+            State::Converting { clauses, focus } => {
+                let lengths = clauses
+                    .iter()
+                    .map(|clause| clause.surface().chars().count())
+                    .collect();
+                Some((lengths, *focus))
             }
+            _ => None,
         }
     }
 
@@ -504,6 +571,10 @@ impl Session {
                     return Action::CommitSelectedSwallow;
                 }
                 match event.key {
+                    Key::Left if shift => Action::ShrinkClause,
+                    Key::Right if shift => Action::ExtendClause,
+                    Key::Left => Action::PrevClause,
+                    Key::Right => Action::NextClause,
                     Key::Space | Key::Tab if shift => Action::PrevCandidate,
                     Key::Space | Key::Tab | Key::Down => Action::NextCandidate,
                     Key::Up => Action::PrevCandidate,
@@ -588,25 +659,36 @@ impl Session {
                 self.shown()
             }
             Action::NextCandidate | Action::PrevCandidate => {
-                if let State::Converting {
-                    candidates,
-                    selected,
-                    ..
-                } = &mut self.state
-                {
-                    let n = candidates.len();
-                    *selected = if action == Action::NextCandidate {
-                        (*selected + 1) % n
+                if let State::Converting { clauses, focus } = &mut self.state {
+                    let clause = &mut clauses[*focus];
+                    let n = clause.candidates.len();
+                    clause.selected = if action == Action::NextCandidate {
+                        (clause.selected + 1) % n
                     } else {
-                        (*selected + n - 1) % n
+                        (clause.selected + n - 1) % n
                     };
                 }
                 self.shown()
             }
+            Action::PrevClause | Action::NextClause => {
+                if let State::Converting { clauses, focus } = &mut self.state {
+                    if action == Action::PrevClause {
+                        *focus = focus.saturating_sub(1);
+                    } else {
+                        *focus = (*focus + 1).min(clauses.len() - 1);
+                    }
+                }
+                self.shown()
+            }
+            Action::ShrinkClause | Action::ExtendClause => {
+                self.resize_clause(action == Action::ExtendClause, engine);
+                self.shown()
+            }
             Action::CommitSelected | Action::CommitSelectedSwallow => self.commit_now(),
             Action::BackToInput => {
-                if let State::Converting { reading, .. } = &self.state {
-                    let buffer = InputBuffer::from_reading(Arc::clone(&self.table), reading);
+                if let State::Converting { clauses, .. } = &self.state {
+                    let reading: String = clauses.iter().map(|c| c.reading.as_str()).collect();
+                    let buffer = InputBuffer::from_reading(Arc::clone(&self.table), &reading);
                     self.state = State::Input(buffer);
                 }
                 self.shown()
@@ -631,12 +713,8 @@ impl Session {
         let reading = buffer.reading();
         match engine {
             Some(converter) => {
-                let candidates = candidate_list(converter, &reading);
-                self.state = State::Converting {
-                    reading,
-                    candidates,
-                    selected: 0,
-                };
+                let clauses = split_clauses(converter, &reading);
+                self.state = State::Converting { clauses, focus: 0 };
                 self.shown()
             }
             None => {
@@ -652,16 +730,45 @@ impl Session {
         }
     }
 
+    /// いまの文節を、1 文字長く(`extend`)・短くする。長くするときは、あとの文節から文字を取る。
+    /// 変えた文節の候補を選び直し、そのあとの読みは、文節に分け直す。長さは、1 文字より短くならない。
+    fn resize_clause(&mut self, extend: bool, engine: Option<&Converter>) {
+        let (Some(converter), State::Converting { clauses, focus }) = (engine, &mut self.state)
+        else {
+            return;
+        };
+        let mut own: Vec<char> = clauses[*focus].reading.chars().collect();
+        let mut rest: Vec<char> = clauses[*focus + 1..]
+            .iter()
+            .flat_map(|c| c.reading.chars())
+            .collect();
+        if extend {
+            if rest.is_empty() {
+                return;
+            }
+            own.push(rest.remove(0));
+        } else {
+            if own.len() <= 1 {
+                return;
+            }
+            // 縮めた文字は、あとの読みの先頭に戻す
+            rest.insert(0, own.pop().expect("1 文字より長い"));
+        }
+        clauses.truncate(*focus + 1);
+        clauses[*focus] = single_clause(converter, &own.iter().collect::<String>());
+        if !rest.is_empty() {
+            clauses.extend(split_clauses(converter, &rest.iter().collect::<String>()));
+        }
+    }
+
     /// いまの内容(入力なら読み、変換なら選んでいる候補)を取り出して、直接に戻る。
     fn take_committed(&mut self) -> Option<String> {
         let committed = match &self.state {
             State::Direct => None,
             State::Input(buffer) => Some(buffer.reading()),
-            State::Converting {
-                candidates,
-                selected,
-                ..
-            } => Some(candidates[*selected].clone()),
+            State::Converting { clauses, .. } => {
+                Some(clauses.iter().map(Clause::surface).collect())
+            }
         };
         self.state = State::Direct;
         committed
@@ -1134,7 +1241,8 @@ mod tests {
     fn navigation_keys_while_converting_commit_the_selection_and_are_swallowed() {
         let engine = mini();
         for event in [
-            KeyEvent::new(Key::Left),
+            KeyEvent::new(Key::Delete),
+            KeyEvent::new(Key::PageUp),
             KeyEvent::new(Key::End),
             KeyEvent::with(
                 Key::Char('v'),
@@ -1151,6 +1259,180 @@ mod tests {
             assert!(out.consumed, "{event:?}");
             assert_eq!(out.committed.as_deref(), Some("今日は"), "{event:?}");
             assert!(out.preedit.is_none() && !s.is_composing());
+        }
+    }
+
+    const SENTENCE: &str = "kyouhaiitenkidesune";
+
+    /// 文を変換して、文節の状態を返す(読みは、きょうはいいてんきですね)。
+    fn converting_sentence(engine: &Converter) -> Session {
+        let mut s = session();
+        type_str(&mut s, SENTENCE, Some(engine));
+        key(&mut s, Key::Space, Some(engine));
+        s
+    }
+
+    /// いま選んでいる文節の読み(候補の一覧の、最後から 2 番目がひらがな)。
+    fn focused_reading(s: &Session) -> String {
+        let (list, _) = s.candidates().unwrap();
+        list[list.len() - 2].clone()
+    }
+
+    #[test]
+    fn conversion_is_split_into_clauses_of_content_word_plus_attached_words() {
+        let engine = mini();
+        let s = converting_sentence(&engine);
+        let p = s.preedit().unwrap();
+        // 今日は / いい / 天気ですね(助詞・助動詞は、前の語にくっつく)
+        assert_eq!(p.text, "今日はいい天気ですね");
+        assert_eq!(s.clauses(), Some((vec![3, 2, 5], 0)));
+        assert_eq!(p.cursor, 3);
+        assert_eq!(focused_reading(&s), "きょうは");
+    }
+
+    #[test]
+    fn left_and_right_move_between_clauses_and_stop_at_the_ends() {
+        let engine = mini();
+        let mut s = converting_sentence(&engine);
+        let focus = |s: &Session| s.clauses().unwrap().1;
+        let out = key(&mut s, Key::Left, Some(&engine));
+        assert_eq!(focus(&s), 0, "先頭で ← は、動かない");
+        assert!(out.committed.is_none());
+        let p = key(&mut s, Key::Right, Some(&engine)).preedit.unwrap();
+        assert_eq!((focus(&s), p.cursor), (1, 5));
+        assert_eq!(focused_reading(&s), "いい");
+        let p = key(&mut s, Key::Right, Some(&engine)).preedit.unwrap();
+        assert_eq!((focus(&s), p.cursor), (2, 10));
+        assert_eq!(focused_reading(&s), "てんきですね");
+        key(&mut s, Key::Right, Some(&engine));
+        assert_eq!(focus(&s), 2, "末尾で → は、動かない");
+        assert!(s.is_composing());
+        key(&mut s, Key::Left, Some(&engine));
+        assert_eq!(focus(&s), 1);
+    }
+
+    #[test]
+    fn candidates_are_chosen_per_clause_and_enter_commits_all() {
+        let engine = mini();
+        let mut s = converting_sentence(&engine);
+        key(&mut s, Key::Right, Some(&engine));
+        key(&mut s, Key::Right, Some(&engine)); // 天気ですね
+        let before = s.preedit().unwrap();
+        let lengths = s.clauses().unwrap().0;
+        let out = key(&mut s, Key::Space, Some(&engine));
+        let after = out.preedit.unwrap();
+        // 選んだ文節だけが変わる
+        assert_eq!(s.clauses().unwrap().0[..2], lengths[..2]);
+        assert!(after.text.starts_with("今日はいい"));
+        assert_ne!(after.text, before.text);
+        assert_eq!(s.candidates().unwrap().1, 1);
+        // 前の文節に移ると、そちらの候補の番号(0)
+        key(&mut s, Key::Left, Some(&engine));
+        assert_eq!(s.candidates().unwrap().1, 0);
+        // 確定は、全体
+        let out = key(&mut s, Key::Enter, Some(&engine));
+        assert_eq!(out.committed.as_deref(), Some(after.text.as_str()));
+        assert!(out.preedit.is_none() && !s.is_composing());
+    }
+
+    #[test]
+    fn shift_arrows_change_the_length_of_the_focused_clause() {
+        let engine = mini();
+        let mut s = converting_sentence(&engine);
+        let shift = Modifiers {
+            shift: true,
+            ..Modifiers::default()
+        };
+        // 今日は → 今日(1 文字短く)。縮めた「は」は、あとの文節に回る
+        let out = s.send_key(&KeyEvent::with(Key::Left, shift), Some(&engine));
+        assert!(out.committed.is_none());
+        assert_eq!(focused_reading(&s), "きょう");
+        let all = |s: &mut Session| {
+            let out = key(s, Key::Escape, Some(&engine));
+            out.preedit.unwrap().text
+        };
+        // 読みの全体は、変わらない
+        let mut check = converting_sentence(&engine);
+        check.send_key(&KeyEvent::with(Key::Left, shift), Some(&engine));
+        assert_eq!(all(&mut check), "きょうはいいてんきですね");
+        // 伸ばすと、あとの文節から 1 文字取る
+        let out = s.send_key(&KeyEvent::with(Key::Right, shift), Some(&engine));
+        assert_eq!(focused_reading(&s), "きょうは");
+        assert!(out.preedit.is_some() && s.clauses().unwrap().0.len() >= 2);
+        s.send_key(&KeyEvent::with(Key::Right, shift), Some(&engine));
+        assert_eq!(focused_reading(&s), "きょうはい");
+        assert_eq!(s.clauses().unwrap().1, 0);
+        assert_eq!(all(&mut s), "きょうはいいてんきですね");
+    }
+
+    #[test]
+    fn clause_length_stops_at_one_character_and_at_the_end_of_the_reading() {
+        let engine = mini();
+        let shift = Modifiers {
+            shift: true,
+            ..Modifiers::default()
+        };
+        let mut s = session();
+        type_str(&mut s, "ki", Some(&engine));
+        key(&mut s, Key::Space, Some(&engine));
+        assert_eq!(focused_reading(&s), "き");
+        // これ以上、縮められない・伸ばせない(確定もしない)
+        for event in [
+            KeyEvent::with(Key::Left, shift),
+            KeyEvent::with(Key::Right, shift),
+        ] {
+            let out = s.send_key(&event, Some(&engine));
+            assert!(out.consumed && out.committed.is_none());
+            assert_eq!(focused_reading(&s), "き");
+        }
+        assert!(s.is_composing());
+    }
+
+    #[test]
+    fn resizing_the_second_clause_keeps_the_first_one() {
+        let engine = mini();
+        let mut s = converting_sentence(&engine);
+        key(&mut s, Key::Space, Some(&engine)); // 1 つ目の文節の候補を変える
+        let first = s.preedit().unwrap().text[..]
+            .chars()
+            .take(3)
+            .collect::<String>();
+        key(&mut s, Key::Right, Some(&engine));
+        let shift = Modifiers {
+            shift: true,
+            ..Modifiers::default()
+        };
+        s.send_key(&KeyEvent::with(Key::Right, shift), Some(&engine));
+        let p = s.preedit().unwrap();
+        assert_eq!(s.clauses().unwrap().1, 1);
+        assert!(p.text.starts_with(&first), "{}", p.text);
+        assert_eq!(focused_reading(&s), "いいて");
+    }
+
+    #[test]
+    fn typing_while_converting_clauses_commits_everything() {
+        let engine = mini();
+        let mut s = converting_sentence(&engine);
+        let all = s.preedit().unwrap().text;
+        key(&mut s, Key::Right, Some(&engine));
+        let out = s.send_key(&KeyEvent::char('t'), Some(&engine));
+        assert_eq!(out.committed.as_deref(), Some(all.as_str()));
+        assert_eq!(out.preedit.unwrap().text, "ｔ");
+    }
+
+    #[test]
+    fn returning_from_clauses_keeps_letters_and_unknown_characters() {
+        let engine = mini();
+        // 辞書にない英字や、カタカナが混ざっても、読みは、そのまま戻る
+        for typed in ["Abc", "kyouhaabc", "kyouhaRust"] {
+            let mut s = session();
+            let shown = preedit_text(&type_str(&mut s, typed, Some(&engine)));
+            let mut other = session();
+            type_str(&mut other, typed, Some(&engine));
+            let reading = key(&mut other, Key::Enter, None).committed.unwrap();
+            key(&mut s, Key::Space, Some(&engine));
+            let out = key(&mut s, Key::Escape, Some(&engine));
+            assert_eq!(preedit_text(&out), reading, "{typed} ({shown})");
         }
     }
 
