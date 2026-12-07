@@ -26,3 +26,10 @@ pub const PROFILE_DESCRIPTION: &str = "KinaMoci";
 
 /// COM に登録するときの説明。
 pub const CLSID_DESCRIPTION: &str = "KinaMoci Text Service";
+
+/// 半角/全角キー(日本語キーボードでは、`VK_OEM_AUTO` と `VK_OEM_ENLW` が交互に来る)の、予約するキーの ID。
+pub const GUID_KEY_HANKAKU_AUTO: GUID = GUID::from_u128(0x686275BB_F77C_432A_ADDD_DFEC993DF9AC);
+pub const GUID_KEY_HANKAKU_ENLW: GUID = GUID::from_u128(0x8106082D_200F_430E_88AB_37C6990B4EDD);
+
+/// Alt+半角/全角(英語キーボードの Alt+`)。`VK_KANJI` が Alt つきで来る。
+pub const GUID_KEY_ALT_KANJI: GUID = GUID::from_u128(0x45E7C53E_5BEF_473F_B4D4_1BC509A9A023);

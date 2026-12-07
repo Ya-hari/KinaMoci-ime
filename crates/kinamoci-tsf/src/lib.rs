@@ -26,6 +26,8 @@ mod log;
 #[cfg(windows)]
 mod pipe_connector;
 #[cfg(windows)]
+mod preserved_keys;
+#[cfg(windows)]
 mod registration;
 #[cfg(windows)]
 mod text_service;
