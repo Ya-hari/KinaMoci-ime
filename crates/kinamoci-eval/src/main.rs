@@ -13,6 +13,7 @@
 //! テストセットの形式と指標は data/eval/README.md にある。
 
 mod coverage;
+mod memory;
 mod metrics;
 mod testset;
 mod timing;
@@ -123,6 +124,14 @@ struct Cli {
     /// `--timing` で、遅い順に出す件数
     #[arg(long, default_value_t = 10)]
     timing_slowest: usize,
+
+    /// メモリの内訳(ヒープ等・mmap したファイル)を、言語モデルを開く前後と、評価のあとに出す(Linux)
+    #[arg(long)]
+    memory: bool,
+
+    /// 言語モデルを、mmap でなく、ファイルを全部読んだメモリで持つ(mmap との比較用)
+    #[arg(long, requires = "lm")]
+    lm_no_mmap: bool,
 
     /// 語彙の穴を測る。正解を辞書の語だけで作れるかを調べて、足りない語の種類を数える(辞書パックを作る前の調査用)
     #[arg(long)]
@@ -281,12 +290,23 @@ fn main() -> Result<(), Box<dyn Error>> {
 
     let dictionary_load = load_start.elapsed();
     let model_start = std::time::Instant::now();
+    if cli.memory {
+        memory::print("言語モデルを開く前");
+    }
     let model = match &cli.lm {
-        Some(path) => Some(
-            NgramModel::open(path).map_err(|e| format!("{} を開けません: {e}", path.display()))?,
-        ),
+        Some(path) => Some(if cli.lm_no_mmap {
+            let bytes =
+                std::fs::read(path).map_err(|e| format!("{} を読めません: {e}", path.display()))?;
+            NgramModel::from_bytes(bytes)
+                .map_err(|e| format!("{} を開けません: {e}", path.display()))?
+        } else {
+            NgramModel::open(path).map_err(|e| format!("{} を開けません: {e}", path.display()))?
+        }),
         None => None,
     };
+    if cli.memory {
+        memory::print("言語モデルを開いた直後");
+    }
     if cli.timing {
         println!(
             "読み込み: 辞書と連接表 {:.0} ms、言語モデル {}",
@@ -381,6 +401,10 @@ fn main() -> Result<(), Box<dyn Error>> {
         elapsed.as_secs_f64(),
         elapsed.as_secs_f64() * 1000.0 / results.len().max(1) as f64
     );
+
+    if cli.memory {
+        memory::print("評価のあと");
+    }
 
     if cli.failures {
         print_failures(&results);
