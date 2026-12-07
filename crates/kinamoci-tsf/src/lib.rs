@@ -7,8 +7,11 @@
 //! - それ以外(COM のクラス・登録・下線・ログ)は、Windows でだけビルドする
 
 pub mod backend;
+pub mod candidate_layout;
 pub mod stop;
 
+#[cfg(windows)]
+mod candidate_window;
 #[cfg(windows)]
 mod com;
 #[cfg(windows)]

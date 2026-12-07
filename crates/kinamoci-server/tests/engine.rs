@@ -62,12 +62,11 @@ fn the_real_engine_loads_in_the_background_and_converts() {
     }
     let converted = session.send_key(&KeyEvent::new(Key::Space), Some(&engine));
     assert_eq!(converted.preedit.unwrap().text, "今日はいい天気ですね");
-    // 候補の最後は、読みのひらがなと、カタカナ
+    // 候補は、選んでいる文節(最初の文節)のもの。読みのひらがなと、カタカナが入る
     let (candidates, _) = session.candidates().unwrap();
-    assert_eq!(
-        &candidates[candidates.len() - 2..],
-        ["きょうはいいてんきですね", "キョウハイイテンキデスネ"]
-    );
+    for kana in ["きょうは", "キョウハ"] {
+        assert!(candidates.iter().any(|c| c == kana), "{candidates:?}");
+    }
 }
 
 #[test]

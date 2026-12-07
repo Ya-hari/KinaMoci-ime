@@ -103,6 +103,31 @@ fn to_core_event(params: &KeyParams) -> session::KeyEvent {
     )
 }
 
+/// `session` でキーを処理した結果を、IPC の形にする。変換中なら、候補の一覧も付ける(候補ウィンドウは、DLL が描く)。
+fn reply_of(session: &Session, output: session::Output) -> ime::Output {
+    let mut wire = to_wire(output);
+    wire.candidates =
+        session
+            .candidates()
+            .zip(session.clauses())
+            .map(|((items, selected), (lengths, focus))| {
+                let (clause_start, clause_len) = clause_span(&lengths, focus);
+                ime::Candidates {
+                    items: items.to_vec(),
+                    selected,
+                    clause_start,
+                    clause_len,
+                }
+            });
+    wire
+}
+
+/// 文節の長さの並びから、`focus` 番目の文節の始まりと長さ(文字の数)。
+fn clause_span(lengths: &[usize], focus: usize) -> (usize, usize) {
+    let start = lengths.iter().take(focus).sum();
+    (start, lengths.get(focus).copied().unwrap_or(0))
+}
+
 fn to_wire(output: session::Output) -> ime::Output {
     ime::Output {
         consumed: output.consumed,
@@ -119,6 +144,7 @@ fn to_wire(output: session::Output) -> ime::Output {
             session::Notice::EngineNotReady => ime::Notice::EngineNotReady,
         }),
         mode: output.mode.map(to_wire_mode),
+        candidates: None,
     }
 }
 
@@ -235,10 +261,10 @@ impl ImeConnection {
                 Some(s) => {
                     // 変換器は、呼び出しごとに、いま使えるものを渡す(読み込み中なら、None)
                     let engine = state.engine();
-                    ok(
-                        id,
-                        &to_wire(s.send_key(&to_core_event(&params), engine.as_deref())),
-                    )
+                    ok(id, &{
+                        let out = s.send_key(&to_core_event(&params), engine.as_deref());
+                        reply_of(s, out)
+                    })
                 }
                 None => unknown_session(id, params.session),
             },
@@ -250,7 +276,10 @@ impl ImeConnection {
                 None => unknown_session(id, session),
             },
             Request::Commit(SessionParams { session }) => match self.sessions.get_mut(&session) {
-                Some(s) => ok(id, &to_wire(s.commit())),
+                Some(s) => {
+                    let out = s.commit();
+                    ok(id, &reply_of(s, out))
+                }
                 None => unknown_session(id, session),
             },
         }
@@ -404,6 +433,37 @@ mod tests {
         assert_eq!(first_mode(&state, "exe:cursor"), Some(ime::Mode::Direct));
         assert_eq!(first_mode(&state, "exe:notepad"), Some(ime::Mode::Direct));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_selected_clause_is_found_from_the_lengths() {
+        assert_eq!(clause_span(&[3, 2, 4], 0), (0, 3));
+        assert_eq!(clause_span(&[3, 2, 4], 2), (5, 4));
+        assert_eq!(clause_span(&[], 0), (0, 0));
+    }
+
+    #[test]
+    fn the_candidates_are_sent_only_while_converting() {
+        let state = state_with_engine();
+        let mut requests = vec![hello(), Request::CreateSession];
+        requests.extend(chars(1, "kyou"));
+        let typed = requests.len() - 1;
+        requests.push(send(1, Key::Space));
+        requests.push(send(1, Key::Down));
+        requests.push(send(1, Key::Enter));
+        let responses = run(&state, &requests);
+        let n = responses.len();
+        assert_eq!(output(&responses[typed]).candidates, None);
+        let first = output(&responses[n - 3]).candidates.unwrap();
+        assert_eq!(first.selected, 0);
+        assert_eq!(first.clause_start, 0);
+        assert_eq!(first.clause_len, first.items[0].chars().count());
+        assert!(first.items.len() > 1);
+        let second = output(&responses[n - 2]);
+        assert_eq!(second.candidates.as_ref().unwrap().selected, 1);
+        // 画面の文字は、選んでいる候補
+        assert_eq!(second.preedit.unwrap().text, first.items[1]);
+        assert_eq!(output(&responses[n - 1]).candidates, None);
     }
 
     fn send(session: u64, key: Key) -> Request {

@@ -10,7 +10,7 @@
 //! キーの処理は、`backend.rs` の `Backend` に任せる(サーバーにつながっていればサーバー、つながらなければ DLL の中の簡単な動き)。
 //! ここは、返ってきた「確定した文字」と「入力中の文字」を、アプリの画面に反映するだけ。
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::mem::ManuallyDrop;
 use std::rc::Rc;
 use std::sync::atomic::Ordering;
@@ -18,7 +18,7 @@ use std::sync::{Arc, OnceLock};
 
 use kinamoci_core::romaji::RomajiTable;
 use kinamoci_core::session::{Key, KeyEvent, Output, PreeditState};
-use windows::Win32::Foundation::{LPARAM, WPARAM};
+use windows::Win32::Foundation::{HWND, LPARAM, RECT, WPARAM};
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
 use windows::Win32::System::Variant::VARIANT;
 use windows::Win32::UI::TextServices::{
@@ -34,11 +34,16 @@ use windows::Win32::UI::TextServices::{
 use windows::core::{BOOL, GUID, IUnknownImpl, Interface, Ref, Result, implement};
 
 use kinamoci_core::app_modes;
+use kinamoci_ipc::ime::Candidates;
 
 use crate::backend::Backend;
+use crate::candidate_layout::Rect;
+use crate::candidate_window::CandidateWindow;
 use crate::com::{OBJECT_COUNT, call, guarded};
 use crate::display_attribute;
-use crate::guids::{GUID_DISPLAY_ATTRIBUTE_CONVERTED, GUID_DISPLAY_ATTRIBUTE_INPUT};
+use crate::guids::{
+    GUID_DISPLAY_ATTRIBUTE_CONVERTED, GUID_DISPLAY_ATTRIBUTE_INPUT, GUID_DISPLAY_ATTRIBUTE_TARGET,
+};
 use crate::keys;
 use crate::log::log;
 use crate::pipe_connector::PipeConnector;
@@ -168,19 +173,101 @@ fn move_caret_to_end(context: &ITfContext, ec: u32, range: &ITfRange) -> Result<
     result
 }
 
-/// 入力中の文字列(`text`)を、コンポジションとして画面に出す。コンポジションがなければ、始める。
+/// 候補ウィンドウを出す場所。
+#[derive(Clone, Copy)]
+struct Anchor {
+    /// `range` の画面の上の位置
+    rect: Rect,
+    /// 文書を表示している窓(窓の持ち主にする)
+    owner: Option<HWND>,
+}
+
+/// `range` の文字の、画面の上の位置。アプリが教えられないとき(レイアウトがまだ、など)は `None`。
+fn text_position(context: &ITfContext, ec: u32, range: &ITfRange) -> Option<Anchor> {
+    let view = call!(context.GetActiveView()).ok()?;
+    let mut rect = RECT::default();
+    let mut clipped = BOOL::default();
+    call!(view.GetTextExt(ec, range, &mut rect, &mut clipped)).ok()?;
+    // 位置を知らないアプリは、全部 0 を返すことがある
+    if rect == RECT::default() {
+        return None;
+    }
+    let owner = call!(view.GetWnd()).ok().filter(|hwnd| !hwnd.is_invalid());
+    Some(Anchor {
+        rect: Rect {
+            left: rect.left,
+            top: rect.top,
+            right: rect.right,
+            bottom: rect.bottom,
+        },
+        owner,
+    })
+}
+
+/// 選んでいる文節。
+#[derive(Clone, Copy)]
+struct Clause {
+    /// 先頭からの、始まりと終わり(UTF-16 の単位)
+    start: i32,
+    end: i32,
+    /// 太い下線の見た目の ID
+    atom: u32,
+}
+
+/// `range` の中の、`start` から `end` までの範囲。
+fn sub_range(ec: u32, range: &ITfRange, start: i32, end: i32) -> Result<ITfRange> {
+    let part = call!(range.Clone())?;
+    call!(part.Collapse(ec, TF_ANCHOR_START))?;
+    let mut moved = 0i32;
+    // 空の範囲の終わりを先に進めてから、始まりを進める
+    call!(part.ShiftEnd(ec, end, &mut moved, std::ptr::null()))?;
+    call!(part.ShiftStart(ec, start, &mut moved, std::ptr::null()))?;
+    Ok(part)
+}
+
+/// 選んでいる文節に、見た目を付けて、その範囲を返す。
+fn mark_clause(
+    context: &ITfContext,
+    ec: u32,
+    range: &ITfRange,
+    clause: Clause,
+) -> Result<ITfRange> {
+    let part = sub_range(ec, range, clause.start, clause.end)?;
+    set_display_attribute(context, ec, &part, clause.atom)?;
+    Ok(part)
+}
+
+/// 画面に出す内容。
+struct Shown {
+    text: String,
+    /// カーソルの位置(文字の数)
+    cursor: usize,
+    /// 全体の見た目の ID
+    atom: u32,
+    /// 選んでいる文節(変換中だけ)
+    clause: Option<Clause>,
+    /// 候補ウィンドウを出すときは、ここに位置を入れる
+    anchor: Option<Rc<Cell<Option<Anchor>>>>,
+}
+
+/// 入力中の文字列を、コンポジションとして画面に出す。コンポジションがなければ、始める。
 fn show_preedit(
     context: ITfContext,
     client_id: u32,
     sink: ITfCompositionSink,
     composition: Rc<RefCell<Option<ITfComposition>>>,
-    text: String,
-    cursor: usize,
-    atom: u32,
+    shown: Shown,
 ) -> Result<()> {
     let session_context = context.clone();
     run_edit_session(&context, client_id, move |ec| {
         let context = session_context;
+        let Shown {
+            text,
+            cursor,
+            atom,
+            clause,
+            anchor,
+        } = shown;
         let existing = composition.borrow().clone();
         let range = match existing {
             Some(composition) => call!(composition.GetRange())?,
@@ -197,8 +284,15 @@ fn show_preedit(
         };
         call!(range.SetText(ec, 0, &wide(&text)))?;
         set_display_attribute(&context, ec, &range, atom)?;
+        // 選んでいる文節の見た目。付けられなくても、入力は続ける
+        let part = clause.and_then(|c| mark_clause(&context, ec, &range, c).ok());
         // サーバーが教えたカーソルの位置(読みの途中でも、そこに置く)
-        move_caret_to(&context, ec, &range, utf16_offset(&text, cursor))
+        move_caret_to(&context, ec, &range, utf16_offset(&text, cursor))?;
+        // 候補ウィンドウを出すときは、選んでいる文節の位置を調べる。分からなくても、入力は続ける
+        if let Some(anchor) = anchor {
+            anchor.set(text_position(&context, ec, part.as_ref().unwrap_or(&range)));
+        }
+        Ok(())
     })
 }
 
@@ -242,6 +336,8 @@ struct State {
     input_atom: u32,
     /// 「変換後」(候補を選んでいる)の見た目の ID
     converted_atom: u32,
+    /// 「選んでいる文節」の見た目の ID
+    target_atom: u32,
     /// キーの処理の担当(サーバー、またはローカル)
     backend: Backend<PipeConnector>,
 }
@@ -256,6 +352,8 @@ pub struct TextService {
     state: RefCell<State>,
     /// 画面に出ている、入力中の文字列(コンポジション)。編集セッションの中の処理と共有する
     composition: Rc<RefCell<Option<ITfComposition>>>,
+    /// 候補ウィンドウ。`state` を借りていない間に触る(窓の操作の中で、呼び戻されることがある)
+    candidate_window: RefCell<CandidateWindow>,
 }
 
 impl TextService {
@@ -267,6 +365,7 @@ impl TextService {
                 client_id: 0,
                 input_atom: 0,
                 converted_atom: 0,
+                target_atom: 0,
                 backend: Backend::new(
                     PipeConnector,
                     romaji_table(),
@@ -274,6 +373,7 @@ impl TextService {
                 ),
             }),
             composition: Rc::new(RefCell::new(None)),
+            candidate_window: RefCell::new(CandidateWindow::default()),
         }
     }
 
@@ -305,6 +405,9 @@ impl TextService {
             *composition = None;
         }
         self.with_state(|s| s.backend.reset());
+        if let Ok(mut window) = self.candidate_window.try_borrow_mut() {
+            window.hide();
+        }
     }
 }
 
@@ -344,6 +447,7 @@ impl ITfTextInputProcessor_Impl for TextService_Impl {
             if let Ok(mut composition) = self.composition.try_borrow_mut() {
                 *composition = None;
             }
+            self.with_candidate_window(CandidateWindow::destroy);
             if was_active {
                 log!("deactivated");
             }
@@ -368,6 +472,7 @@ impl ITfTextInputProcessorEx_Impl for TextService_Impl {
             ))?;
             let atom = call!(categories.RegisterGUID(&GUID_DISPLAY_ATTRIBUTE_INPUT))?;
             let converted_atom = call!(categories.RegisterGUID(&GUID_DISPLAY_ATTRIBUTE_CONVERTED))?;
+            let target_atom = call!(categories.RegisterGUID(&GUID_DISPLAY_ATTRIBUTE_TARGET))?;
 
             let sink: ITfKeyEventSink = self.to_interface();
             let keystroke: ITfKeystrokeMgr = thread_mgr.cast()?;
@@ -379,6 +484,7 @@ impl ITfTextInputProcessorEx_Impl for TextService_Impl {
                 s.client_id = tid;
                 s.input_atom = atom;
                 s.converted_atom = converted_atom;
+                s.target_atom = target_atom;
                 // つなぎ直しの記録を消す。サーバーには、最初のキーのときにつなぐ
                 s.backend.activate();
             });
@@ -397,6 +503,9 @@ impl ITfKeyEventSink_Impl for TextService_Impl {
                 .state
                 .try_borrow()
                 .is_ok_and(|s| s.backend.is_composing());
+            if !fforeground.as_bool() {
+                self.with_candidate_window(CandidateWindow::hide);
+            }
             if !fforeground.as_bool() && composing {
                 self.reset();
             }
@@ -465,12 +574,20 @@ impl TextService_Impl {
 
     /// `Backend` が返した内容を、画面に反映する。確定した文字を先に入れて、そのあと、入力中の文字を出す。
     fn apply(&self, context: ITfContext, out: Output) -> Result<()> {
-        let Some((client_id, input_atom, converted_atom)) =
-            self.with_state(|s| (s.client_id, s.input_atom, s.converted_atom))
+        let Some((client_id, input_atom, converted_atom, target_atom)) =
+            self.with_state(|s| (s.client_id, s.input_atom, s.converted_atom, s.target_atom))
         else {
             return Ok(());
         };
         let composition = Rc::clone(&self.composition);
+        let candidates = self
+            .with_state(|s| s.backend.candidates().cloned())
+            .flatten();
+        // 候補がなくなったら、文字を書き換える前に閉じる(書き換えに失敗しても、窓が残らないように)
+        if candidates.is_none() {
+            self.with_candidate_window(CandidateWindow::hide);
+        }
+        let anchor = Rc::new(Cell::new(None));
         let Some(preedit) = out.preedit else {
             // 入力中の文字がない: 確定する(または、あれば消す)
             return finish_composition(context, client_id, composition, out.committed);
@@ -487,16 +604,49 @@ impl TextService_Impl {
             PreeditState::Input => input_atom,
             PreeditState::Converting => converted_atom,
         };
+        let clause = candidates.as_ref().map(|c| Clause {
+            start: utf16_offset(&preedit.text, c.clause_start),
+            end: utf16_offset(&preedit.text, c.clause_start.saturating_add(c.clause_len)),
+            atom: target_atom,
+        });
         let sink: ITfCompositionSink = self.to_interface();
-        show_preedit(
-            context,
-            client_id,
-            sink,
-            composition,
-            preedit.text,
-            preedit.cursor,
+        let shown = Shown {
+            clause,
+            anchor: candidates.is_some().then(|| Rc::clone(&anchor)),
+            text: preedit.text,
+            cursor: preedit.cursor,
             atom,
-        )
+        };
+        show_preedit(context, client_id, sink, composition, shown)?;
+        if let Some(candidates) = candidates {
+            self.show_candidates(&candidates, anchor.get());
+        }
+        Ok(())
+    }
+
+    /// 候補ウィンドウを触る。**窓の失敗やパニックは、ここで止めて、キーの処理に影響させない。**
+    fn with_candidate_window(&self, f: impl FnOnce(&mut CandidateWindow)) {
+        let _ = guarded("the candidate window", || {
+            if let Ok(mut window) = self.candidate_window.try_borrow_mut() {
+                f(&mut window);
+            }
+            Ok(())
+        });
+    }
+
+    fn show_candidates(&self, candidates: &Candidates, anchor: Option<Anchor>) {
+        self.with_candidate_window(|window| {
+            let result = window.show(
+                &candidates.items,
+                candidates.selected,
+                anchor.map(|a| a.rect),
+                anchor.and_then(|a| a.owner),
+            );
+            if let Err(reason) = result {
+                log!("candidate window: {reason}");
+                window.hide();
+            }
+        });
     }
 }
 
