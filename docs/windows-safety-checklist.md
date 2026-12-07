@@ -2,6 +2,8 @@
 
 背景と記号(I1、U1 など)は [windows-safety.md](windows-safety.md)。
 
+3b(サーバー・自動起動・インストール)を通しで確かめる順番は、[windows-test-plan.md](windows-test-plan.md)。
+
 **試験は実機で行う。ただし、次を守る。**
 
 - 復旧の PR(`recover.ps1`)が入ってから始める
