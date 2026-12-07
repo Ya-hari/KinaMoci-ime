@@ -99,6 +99,8 @@ cargo run --release -p kinamoci-cli -- convert --dict build/mini.kmdic --connect
 
 ## Windows で使う(開発版)
 
+配布版(zip)の入れ方は [docs/install.md](docs/install.md)、リリースの作り方は [docs/release.md](docs/release.md) です。以下は、ソースから作って使う手順です。
+
 **開発中のものです。** 登録や解除の失敗で、日本語が入力できなくなるおそれがあります。先に [docs/recovery.md](docs/recovery.md)(戻し方)を読んでください。Microsoft IME が日本語の言語リストにないと、登録は止まります。
 
 上の「辞書を作る」で `build/` に辞書を作ってから、PowerShell で実行します。

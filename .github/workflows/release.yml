@@ -1,0 +1,103 @@
+name: Release
+
+# main への push で release-please がリリースの PR を作り、その PR をマージするとリリース(タグと変更履歴)ができる。
+# リリースができたら、同じワークフローで Windows の zip を作って、添付する。
+# 手で実行すると(workflow_dispatch)、zip を作るだけで、リリースには何もしない(下書きの確認用)。
+# 説明は docs/release.md。
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release-please:
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      issues: write
+      pull-requests: write
+    outputs:
+      release_created: ${{ steps.release.outputs.release_created }}
+      tag_name: ${{ steps.release.outputs.tag_name }}
+      version: ${{ steps.release.outputs.version }}
+    steps:
+      - uses: googleapis/release-please-action@45996ed1f6d02564a971a2fa1b5860e934307cf7 # v5.0.0
+        id: release
+        with:
+          # 既定のトークンで作った PR では CI が動かないので、あればこちらを使う
+          token: ${{ secrets.RELEASE_PLEASE_TOKEN || github.token }}
+
+  package:
+    needs: release-please
+    if: ${{ !cancelled() && (github.event_name == 'workflow_dispatch' || needs.release-please.outputs.release_created == 'true') }}
+    runs-on: windows-latest
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    # RUSTFLAGS は設定しない。設定すると .cargo/config.toml が効かなくなり、C ランタイムが静的に取り込まれない。
+    # 配るものなので、ビルドのキャッシュも使わない
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.release-please.outputs.tag_name || github.sha }}
+          persist-credentials: false
+      - name: Rust と cargo-about を用意する
+        run: |
+          rustup update stable --no-self-update
+          rustup default stable
+          cargo install cargo-about --version 0.9.3 --locked --features cli
+      - name: ビルドする
+        run: cargo build --release --locked -p kinamoci-tsf -p kinamoci-server -p kinamoci-settings -p kinamoci-dictool
+      - name: 辞書の元データを取得する
+        shell: bash
+        run: |
+          scripts/fetch/mozc.sh
+          scripts/fetch/sudachi.sh
+      - name: 辞書を作る
+        run: |
+          target/release/kinamoci-dictool.exe import-mozc
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          target/release/kinamoci-dictool.exe import-sudachi
+      - name: 依存している crate のライセンスの一覧を作る
+        run: cargo about generate --workspace --locked --fail -o THIRD-PARTY-LICENSES.html packaging/about.hbs
+      - name: zip を作る
+        shell: powershell
+        env:
+          VERSION: ${{ needs.release-please.outputs.version }}
+        # run の中身は、BOM なしの一時ファイルとして 5.1 に渡されるので、ASCII だけにする
+        run: |
+          $version = $env:VERSION
+          if (-not $version) {
+            $version = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"' | Select-Object -First 1).Matches[0].Groups[1].Value
+          }
+          packaging/package.ps1 -Version $version -ThirdPartyLicenses THIRD-PARTY-LICENSES.html
+      - name: zip がこのリポジトリのワークフローで作られた証明を付ける
+        if: needs.release-please.outputs.release_created == 'true'
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: dist/*.zip
+      - name: リリースに添付する
+        if: needs.release-please.outputs.release_created == 'true'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.release-please.outputs.tag_name }}
+        run: gh release upload "$TAG" dist/*.zip dist/SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --clobber
+      - name: 作った zip を残す(手で実行したとき)
+        if: github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: KinaMoci-windows-x64
+          path: |
+            dist/*.zip
+            dist/SHA256SUMS.txt
+          retention-days: 7
