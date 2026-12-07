@@ -373,11 +373,12 @@ impl Clause {
 /// 読みを、文節に分ける。文節ごとの候補は、変換器が選んだ表記が先頭、そのあとに、
 /// その文節だけを変換した候補の一覧([`candidate_list`])が続く。
 fn split_clauses(converter: &Converter, reading: &str) -> Vec<Clause> {
-    let conversion = converter.convert(reading);
-    bunsetsu::group(converter.connection(), &conversion.segments)
+    let segments = converter.convert(reading).segments;
+    let segments = bunsetsu::split_adjective_noun(converter, segments);
+    bunsetsu::group(converter.connection(), &segments)
         .into_iter()
         .map(|range| {
-            let words = &conversion.segments[range];
+            let words = &segments[range];
             let clause_reading: String = words.iter().map(|w| w.reading.as_str()).collect();
             let best: String = words.iter().map(|w| w.surface.as_str()).collect();
             let mut candidates = vec![best];
@@ -1500,6 +1501,19 @@ mod tests {
             let out = key(&mut s, Key::Escape, Some(&engine));
             assert_eq!(preedit_text(&out), reading, "{typed} ({shown})");
         }
+    }
+
+    #[test]
+    fn an_adjective_noun_word_in_the_dictionary_makes_two_clauses() {
+        // 「いい天気」が 1 語で入っていても、「いい」と「天気ですね」は別の文節
+        let engine = crate::testutil::mini_with(&[("いいてんき", 5, 1, 100, "いい天気")]);
+        let mut s = converting_sentence(&engine);
+        assert_eq!(s.preedit().unwrap().text, "今日はいい天気ですね");
+        assert_eq!(s.clauses(), Some((vec![3, 2, 5], 0)));
+        key(&mut s, Key::End, Some(&engine));
+        assert_eq!(focused_reading(&s), "てんきですね");
+        let out = key(&mut s, Key::Enter, Some(&engine));
+        assert_eq!(out.committed.as_deref(), Some("今日はいい天気ですね"));
     }
 
     #[test]

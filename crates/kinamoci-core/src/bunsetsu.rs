@@ -9,13 +9,18 @@
 //! - **数**: 数が続くときは、1 つにする(「一」「二」「三」)
 //! - それ以外は**自立語**で、新しい文節を始める
 //!
+//! 辞書には、「いい天気」のように、形容詞と名詞がまとめて 1 語になっているものがある(左の品詞は形容詞、
+//! 右の品詞は名詞)。語の中は区切れないので、文節に分ける前に、2 語に分ける([`split_adjective_noun`])。
+//!
 //! 品詞の名前が分からないとき(連接表に名前がないとき)は、どの語も自立語として扱うので、語ごとの区切りになる。
 
 use std::ops::Range;
 
 use kinamoci_dict::Connection;
 
+use crate::Converter;
 use crate::converter::Segment;
+use crate::lattice::{Node, Origin};
 
 /// 語の種類。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -60,6 +65,86 @@ fn kind_of_id(connection: &Connection, id: u16) -> Kind {
     connection.pos_name(id).map_or(Kind::Independent, kind_of)
 }
 
+/// 言い切り・名詞につながる形の、自立した形容詞(「いい」「高い」)。
+fn is_plain_adjective(name: &str) -> bool {
+    name.starts_with("形容詞,自立") && name.contains(",基本形")
+}
+
+/// 自立語の名詞(接尾・非自立・数などは除く)。
+fn is_independent_noun(name: &str) -> bool {
+    name.starts_with("名詞,") && kind_of(name) == Kind::Independent
+}
+
+/// 「形容詞 + 名詞」が 1 語になっているものを、辞書の 2 語に分ける。ほかの語は、そのまま。
+///
+/// 表記と読みは変えない(分けた 2 語をつなげると、もとの語になる)。辞書に、その区切り方の形容詞と名詞が
+/// ないときは、分けない。分けた語は、辞書の語の品詞とコストを持つ。
+pub fn split_adjective_noun(converter: &Converter, segments: Vec<Segment>) -> Vec<Segment> {
+    let connection = converter.connection();
+    let mut out = Vec::with_capacity(segments.len());
+    for segment in segments {
+        let compound = connection
+            .pos_name(segment.left_id)
+            .is_some_and(is_plain_adjective)
+            && connection
+                .pos_name(segment.right_id)
+                .is_some_and(is_independent_noun);
+        match compound.then(|| divide(converter, &segment)).flatten() {
+            Some(words) => out.extend(words),
+            None => out.push(segment),
+        }
+    }
+    out
+}
+
+/// 語を、形容詞と名詞の 2 語に分ける。分け方がいくつもあるときは、コストの合計が一番小さいもの。
+fn divide(converter: &Converter, segment: &Segment) -> Option<[Segment; 2]> {
+    let connection = converter.connection();
+    let lattice = converter.lattice(&segment.reading);
+    let from_dictionary = |node: &Node| node.origin != Origin::Unknown;
+    let word = |node: &Node| Segment {
+        reading: lattice.reading(node.start, node.end),
+        surface: node.surface.clone(),
+        left_id: node.left_id,
+        right_id: node.right_id,
+        word_cost: node.cost,
+        penalty: node.penalty,
+        origin: node.origin,
+    };
+    let mut best: Option<(i64, [Segment; 2])> = None;
+    for &head_id in lattice.starts_at(0) {
+        let head = lattice.node(head_id);
+        let Some(rest) = segment.surface.strip_prefix(head.surface.as_str()) else {
+            continue;
+        };
+        if head.end >= lattice.len()
+            || !from_dictionary(head)
+            || !connection
+                .pos_name(head.left_id)
+                .is_some_and(is_plain_adjective)
+        {
+            continue;
+        }
+        for &tail_id in lattice.starts_at(head.end) {
+            let tail = lattice.node(tail_id);
+            if tail.end != lattice.len()
+                || tail.surface != rest
+                || !from_dictionary(tail)
+                || !connection
+                    .pos_name(tail.left_id)
+                    .is_some_and(is_independent_noun)
+            {
+                continue;
+            }
+            let cost = i64::from(head.cost) + i64::from(tail.cost);
+            if best.as_ref().is_none_or(|(lowest, _)| cost < *lowest) {
+                best = Some((cost, [word(head), word(tail)]));
+            }
+        }
+    }
+    best.map(|(_, words)| words)
+}
+
 /// 語の並びを、文節に分ける。戻り値は、`segments` の添え字の範囲(隙間なく、順に並ぶ)。
 pub fn group(connection: &Connection, segments: &[Segment]) -> Vec<Range<usize>> {
     let mut groups: Vec<Range<usize>> = Vec::new();
@@ -86,6 +171,36 @@ pub fn group(connection: &Connection, segments: &[Segment]) -> Vec<Range<usize>>
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testutil::mini_with;
+
+    /// 「いい天気」が 1 語で入った辞書(左は形容詞 5、右は名詞 1)。
+    fn compound_words(engine: &Converter, reading: &str) -> Vec<String> {
+        let words = split_adjective_noun(engine, engine.convert(reading).segments);
+        words.into_iter().map(|w| w.surface).collect()
+    }
+
+    #[test]
+    fn an_adjective_noun_word_is_split_into_its_two_words() {
+        let engine = mini_with(&[("いいてんき", 5, 1, 100, "いい天気")]);
+        assert_eq!(engine.convert("いいてんき").segments.len(), 1);
+        assert_eq!(compound_words(&engine, "いいてんき"), ["いい", "天気"]);
+        let words = split_adjective_noun(&engine, engine.convert("いいてんき").segments);
+        assert_eq!(
+            (words[0].reading.as_str(), words[1].reading.as_str()),
+            ("いい", "てんき")
+        );
+        assert_eq!(group(engine.connection(), &words), [0..1, 1..2]);
+    }
+
+    #[test]
+    fn a_word_that_is_not_adjective_plus_noun_or_cannot_be_divided_stays() {
+        // 辞書に「良い」も「陽気」もないので、分けられない
+        let engine = mini_with(&[("いいようき", 5, 1, 100, "良い陽気")]);
+        assert_eq!(compound_words(&engine, "いいようき"), ["良い陽気"]);
+        // 左が形容詞でない語(名詞 + 名詞)は、分けない
+        let engine = mini_with(&[("てんきてん", 1, 1, 100, "天気点")]);
+        assert_eq!(compound_words(&engine, "てんきてん"), ["天気点"]);
+    }
 
     #[test]
     fn classifies_mozc_pos_names() {
