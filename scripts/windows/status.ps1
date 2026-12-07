@@ -169,15 +169,23 @@ if ($ctl) {
     $serverRunning = if ($st.Code -eq 0) { $true } elseif ($st.Code -eq 3) { $false } else { $null }
     Write-Host "  このユーザーのサーバー(kinamoci-ctl status): $($st.Output)"
 } else { Write-Host '  kinamoci-ctl が見つかりません(サーバーを入れていない、または、-NoServer で登録した)' }
+$task = Get-ServerTask
 $runValue = Get-ServerRun
-Write-Host "  ログオンのときの起動(HKCU の Run $RunValueName): $(if ($runValue) { $runValue } else { 'なし' })"
+Write-Host "  ログオンのときの起動(タスクスケジューラ): $(if ($task) { "$ServerTaskPath$($task.TaskName) 状態=$($task.State) 実行=$($task.Actions[0].Execute)" } else { 'なし' })"
+Write-Host "  ログオンのときの起動(HKCU の Run $RunValueName。タスクを登録できなかったときの代わり): $(if ($runValue) { $runValue } else { 'なし' })"
+if ($task) {
+    Write-Host '  ※ 自動起動を止めるには: Windows の「スタートアップ アプリ」には出ない。「タスク スケジューラ」(taskschd.msc)を開き、'
+    Write-Host "     「タスク スケジューラ ライブラリ > KinaMoci」の $($task.TaskName) を右クリックして「無効」(管理者の確認が要ることがある)。"
+    Write-Host '     止めても、KinaMoci で打ち始めると、DLL がサーバーを起動する。KinaMoci ごと止めるには、docs\recovery.md の緊急停止。'
+}
+$autoStart = ($task -and $task.State -ne 'Disabled') -or [bool]$runValue
 $dataDir = Join-Path $env:ProgramFiles 'KinaMoci\data'
 $missingData = @($DataFileNames | Where-Object { -not (Test-Path -LiteralPath (Join-Path $dataDir $_)) })
 Write-Host "  辞書($dataDir): $(if ($missingData.Count -eq 0) { 'そろっている' } else { '足りない: ' + ($missingData -join '、') })"
-Write-Host '  ※ サーバーがなくても、打てる(変換はできず、ひらがなで確定する)。止まっていると、DLL は、5 秒・30 秒・60 秒の間でつなぎ直す(DLL からの自動起動は、まだない。ログオンのときの起動か、手で起動する)'
+Write-Host '  ※ サーバーがなくても、打てる(変換はできず、ひらがなで確定する)。止まっていると、DLL は起動を試み(ストアアプリ・管理者のアプリを除く)、5 秒・30 秒・60 秒の間でつなぎ直す'
 Warn ($serverRunning -eq $true) 'このユーザーのサーバーが動いている(変換できる)'
 Warn ($missingData.Count -eq 0) '辞書が、そろっている'
-Warn ([bool]$runValue) 'ログオンのときに、サーバーが起動する(HKCU の Run)'
+Warn $autoStart 'ログオンのときに、サーバーが起動する(タスクスケジューラ、または HKCU の Run)'
 
 Write-Host ''
 Write-Host '== まとめ'

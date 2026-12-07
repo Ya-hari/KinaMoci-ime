@@ -348,7 +348,8 @@ fn a_server_that_is_not_running_does_not_slow_typing() {
 #[test]
 fn reconnect_waits_5_then_30_then_60_seconds_and_then_gives_up() {
     let world = new_world();
-    world.borrow_mut().reachable = false;
+    // パイプはあるが、使えない(版が違う)
+    world.borrow_mut().protocol = PROTOCOL_VERSION + 1;
     let mut b = backend(&world);
 
     let try_once = |b: &mut Backend<FakeConnector>| {
@@ -378,10 +379,39 @@ fn reconnect_waits_5_then_30_then_60_seconds_and_then_gives_up() {
     assert_eq!(world.borrow().connects, 4, "あきらめたあとは、つながない");
 
     // サーバーが戻っても、`activate` までは、Local のまま。`activate` で、また試す
-    world.borrow_mut().reachable = true;
+    world.borrow_mut().protocol = PROTOCOL_VERSION;
     try_once(&mut b);
     assert!(!b.is_remote());
     b.activate();
+    b.send_key(&key('a'));
+    assert!(b.is_remote());
+}
+
+#[test]
+fn a_missing_pipe_is_retried_every_60_seconds_without_giving_up() {
+    let world = new_world();
+    world.borrow_mut().reachable = false;
+    let mut b = backend(&world);
+    let type_once = |b: &mut Backend<FakeConnector>| {
+        b.send_key(&key('a'));
+        b.send_key(&KeyEvent::new(Key::Enter));
+    };
+    type_once(&mut b);
+    for (tries, wait) in (1..).zip([5, 30, 60, 60, 60, 60]) {
+        advance(&world, wait - 1);
+        type_once(&mut b);
+        assert_eq!(
+            world.borrow().connects,
+            tries,
+            "{wait} 秒たつまでは、試さない"
+        );
+        advance(&world, 1);
+        type_once(&mut b);
+        assert_eq!(world.borrow().connects, tries + 1);
+    }
+    // あとから起動したサーバーに、`activate` なしでつながる
+    world.borrow_mut().reachable = true;
+    advance(&world, 60);
     b.send_key(&key('a'));
     assert!(b.is_remote());
 }
