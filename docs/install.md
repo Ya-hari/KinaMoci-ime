@@ -10,7 +10,7 @@
 
 ## 1. 取得して、確かめる
 
-[リリースのページ](https://github.com/Ya-hari/KinaMoci-ime/releases)から、`KinaMoci-<版>-windows-x64.zip` と `SHA256SUMS.txt` を取得します。0.x は pre-release です。
+[リリースのページ](https://github.com/Ya-hari/KinaMoci-ime/releases)から、ウィザード(`KinaMoci-<版>-setup.exe`)か zip(`KinaMoci-<版>-windows-x64.zip`)のどちらかと、`SHA256SUMS.txt` を取得します。入るものは同じです。0.x は pre-release です。
 
 ```powershell
 Get-FileHash .\KinaMoci-<版>-windows-x64.zip -Algorithm SHA256   # SHA256SUMS.txt の値と同じことを確かめる
@@ -22,13 +22,13 @@ GitHub CLI があれば、このリポジトリのワークフローで作られ
 gh attestation verify .\KinaMoci-<版>-windows-x64.zip --repo Ya-hari/KinaMoci-ime
 ```
 
-## 2. 展開する
+## 2. 展開する(zip のとき)
 
 展開の前に、zip を右クリックして「プロパティ」を開き、「許可する」(ブロックの解除)にチェックがあれば入れます。それから「すべて展開」します。
 
 ## 3. 登録する
 
-展開したフォルダの `install.cmd` をダブルクリックします。管理者の確認のあと、結果が表示されます。
+ウィザードは、`setup.exe` をそのままダブルクリックします(「管理者として実行」にはしません)。zip は、展開したフォルダの `install.cmd` をダブルクリックします。どちらも、管理者の確認のあと、PowerShell の画面に結果が表示されます。
 
 登録しても、既定の入力方式は変わりません。**Win+Space** で「日本語 - KinaMoci」に切り替えます。
 
@@ -42,24 +42,24 @@ gh attestation verify .\KinaMoci-<版>-windows-x64.zip --repo Ya-hari/KinaMoci-i
 
 ## 設定
 
-`bin\kinamoci-settings.exe` を実行します。いまは、展開したフォルダから起動します。
+スタートメニューの「KinaMoci の設定」を開きます。
 
 ## 状態の確認・更新・解除
 
 | すること | 実行するもの |
 |---|---|
-| 状態を調べる | `status.cmd` |
-| 新しい版にする | 新しい zip を展開して、`install.cmd` |
-| 解除する | `uninstall.cmd`(登録、サーバーの自動起動、`%ProgramFiles%\KinaMoci` にコピーしたものを消す) |
+| 状態を調べる | zip の `status.cmd` |
+| 新しい版にする | 新しい版の `setup.exe` か `install.cmd` を実行する |
+| 解除する | 「設定 > アプリ > インストールされているアプリ」で、KinaMoci の「アンインストール」(zip の `uninstall.cmd` でも同じ) |
+
+解除すると、登録、サーバーの自動起動、`%ProgramFiles%\KinaMoci` にコピーしたもの、スタートメニューの項目が消えます。使用中で消せなかったフォルダは、サインアウトか再起動のあとで、手で消せます。
 
 解除しても、`%LOCALAPPDATA%\KinaMoci`(設定・学習・ログ)は残ります。不要なら、手で消してください。
 
-展開したフォルダは、解除に使うので、残しておいてください。
-
 ## 入力できなくなったら
 
-`docs\recovery.md` の順に試してください。`scripts\windows\recover.cmd` をダブルクリックすると、状態を表示します(表示だけでは、何も変更しません)。
+スタートメニューの「KinaMoci の復旧」を開くと、状態を表示します(表示だけでは、何も変更しません)。手順は `%ProgramFiles%\KinaMoci\docs\recovery.md`(zip では `docs\recovery.md`)にあります。
 
 ## ライセンス
 
-KinaMoci は MIT OR Apache-2.0、設定画面は GPL バージョン 3 です。辞書は元データごとのライセンスです。全文は `licenses` フォルダ、ソースコードの場所は `SOURCE.txt` にあります。
+KinaMoci は MIT OR Apache-2.0、設定画面は GPL バージョン 3 です。辞書は元データごとのライセンスです。全文は `%ProgramFiles%\KinaMoci\licenses`(zip では `licenses` フォルダ)、ソースコードの場所は `SOURCE.txt` にあります。

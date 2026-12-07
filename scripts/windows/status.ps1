@@ -33,39 +33,6 @@ function Check($ok, $label) {
     $script:summary += [pscustomobject]@{ 結果 = $(if ($ok) { 'OK' } else { 'NG' }); 項目 = $label }
 }
 
-# 日本語で「いま選択中」と記録されている入力メソッドが、このユーザーで使えるものを指しているか。
-# 使えないもの(登録が消えた、このユーザーが無効にした、または、このユーザーには有効になっていない)を指していると、
-# 解除のあとにどの入力メソッドも使えなくなった事例がある。ただし、指していても入力できる場合もあるので、NG ではなく「注意」にする。
-# 順番が大事: 登録が消えていれば、言語リストに残っていても、使えない(先に、登録の有無を見る)。
-function Test-SelectedProfile {
-    $asmKey = "HKCU:\Software\Microsoft\CTF\Assemblies\0x00000411\$KeyboardCategory"
-    $a = Get-ItemProperty $asmKey -ErrorAction SilentlyContinue
-    if (-not $a -or -not $a.Default) { Write-Host '  選択中の入力メソッドの記録: なし'; return $true }
-    $cur = "$($a.Default)"; $curProfile = "$($a.Profile)"
-    if ($cur -eq '{00000000-0000-0000-0000-000000000000}') { Write-Host '  選択中の入力メソッドの記録: キーボードレイアウト(入力メソッドではない)'; return $true }
-    $listed = $false
-    Get-ChildItem $UserProfileKey -ErrorAction SilentlyContinue | ForEach-Object {
-        if ($_.GetValueNames() -contains "0411:$cur$curProfile") { $listed = $true }
-    }
-    $profKey = "HKLM:\SOFTWARE\Microsoft\CTF\TIP\$cur\LanguageProfile\$LangId\$curProfile"
-    $prof = Get-ItemProperty $profKey -ErrorAction SilentlyContinue
-    $registered = Test-Path "HKLM:\SOFTWARE\Microsoft\CTF\TIP\$cur"
-    $name = if ($prof -and $prof.Description) { $prof.Description } else { '(名前不明)' }
-    Write-Host "  選択中の入力メソッドの記録: $cur $curProfile ($name)"
-    if (-not $registered) {
-        Write-Host '    → 注意: この入力メソッドは、もう登録されていない(言語リストに残っていても、使えない)'
-        return $false
-    }
-    $userProf = Get-ItemProperty "HKCU:\Software\Microsoft\CTF\TIP\$cur\LanguageProfile\$LangId\$curProfile" -ErrorAction SilentlyContinue
-    if ($userProf -and $userProf.Enable -eq 0) {
-        Write-Host '    → 注意: このユーザーが、この入力メソッドを無効にしている(HKCU の Enable = 0)'
-        return $false
-    }
-    if ($listed) { Write-Host '    → このユーザーの言語リストにある'; return $true }
-    if ($prof -and $prof.Enable -eq 1) { Write-Host '    → HKLM で既定で有効'; return $true }
-    Write-Host '    → 注意: 登録はあるが、このユーザーには有効になっていない(言語リストになく、HKLM でも既定で有効ではない)'
-    return $false
-}
 function Warn($ok, $label) {
     $script:summary += [pscustomobject]@{ 結果 = $(if ($ok) { 'OK' } else { '注意' }); 項目 = $label }
 }

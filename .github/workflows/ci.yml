@@ -72,6 +72,10 @@ jobs:
         if: matrix.os == 'windows-latest'
         shell: powershell
         run: scripts/windows/test-server.ps1
+      - name: 登録から「アプリと機能」での解除までを、偽の登録で通しで確かめる(何も登録しない)
+        if: matrix.os == 'windows-latest'
+        shell: powershell
+        run: scripts/windows/test-install.ps1
 
   msrv:
     # Cargo.toml の rust-version(1.95)でビルドできるかを確かめる
@@ -92,13 +96,7 @@ jobs:
       - uses: actions/checkout@v4
       - name: Inno Setup 6.7.4 を、一時フォルダに展開する
         shell: powershell
-        run: |
-          $ProgressPreference = 'SilentlyContinue'
-          $exe = "$env:RUNNER_TEMP\innosetup.exe"
-          Invoke-WebRequest -UseBasicParsing https://github.com/jrsoftware/issrc/releases/download/is-6_7_4/innosetup-6.7.4.exe -OutFile $exe
-          if ((Get-FileHash $exe -Algorithm SHA256).Hash -ne 'a549929319f9120716677c685535ca4671e4b937b5fdc87e2585f32d8eb30e8c') { throw 'hash mismatch' }
-          $p = Start-Process $exe -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/CURRENTUSER', '/PORTABLE=1', "/DIR=$env:RUNNER_TEMP\inno", '/NOICONS' -Wait -PassThru
-          if ($p.ExitCode -ne 0) { exit $p.ExitCode }
+        run: packaging/get-inno.ps1 -Dir "$env:RUNNER_TEMP\inno"
       - shell: powershell
         run: packaging/test-wizard.ps1 -Iscc "$env:RUNNER_TEMP\inno\ISCC.exe"
 
