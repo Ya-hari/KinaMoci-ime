@@ -20,7 +20,7 @@
 
 1. [ ] [チェックリストの「0. 準備」](windows-safety-checklist.md)が、すべて済んでいる(復元ポイント、設定の退避、Microsoft IME が日本語の言語リストにある、逃げ道、`recover.cmd` の「状態の表示だけ」)
 2. [ ] ビルド: `cargo build --release -p kinamoci-tsf -p kinamoci-server`(`kinamoci_tsf.dll`、`kinamoci-server.exe`、`kinamoci-ctl.exe` ができる)
-3. [ ] 辞書: `build\` に、`base-mozc.kmdic`・`sudachi.kmdic`・`mozc.kmcon` がある(ないと、`install.ps1` が、何も変更せずに止まる)
+3. [ ] 辞書: `build\` に、`base-mozc.kmdic`・`sudachi.kmdic`・`mozc.kmcon`・`lm.kmlm`([release.md](release.md))がある(ないと、`install.ps1` が、何も変更せずに止まる)
 4. [ ] `scripts\windows\test-server.ps1`: 「全部通りました」(一時のフォルダと一時のキーだけを使う)
 5. [ ] `scripts\windows\status.ps1` の結果を保存する(登録前。「登録されていません」と、サーバーが動いていないこと)
 6. [ ] 手で、サーバーの動作を確かめる(登録なし。[ime.md](ime.md) の「手で試す」): `cargo run -p kinamoci-server -- --data-dir build` と、`kinamoci-ctl status`・`stop`
