@@ -43,8 +43,19 @@ fn known_local_app_data() -> Option<PathBuf> {
     Some(path)
 }
 
+#[cfg(not(test))]
 fn log_path() -> Option<PathBuf> {
     app_dir().map(|dir| dir.join("log").join("tsf.log"))
+}
+
+/// テストでは、実機のログを汚さないように、一時フォルダに書く。
+#[cfg(test)]
+fn log_path() -> Option<PathBuf> {
+    Some(
+        std::env::temp_dir()
+            .join("kinamoci-tsf-test-log")
+            .join("tsf.log"),
+    )
 }
 
 /// `path` に1行足す。ディレクトリがなければ作る。`max_bytes` を超えていたら、`.old` に回してから書く。
@@ -139,6 +150,11 @@ mod tests {
         }
         // 実際に Windows に聞いて、絶対パスが返る
         assert!(known_local_app_data().is_some_and(|path| path.is_absolute()));
+    }
+
+    #[test]
+    fn tests_do_not_write_to_the_real_log() {
+        assert!(log_path().unwrap().starts_with(std::env::temp_dir()));
     }
 
     #[test]
