@@ -1,0 +1,31 @@
+name: Attribution
+
+# AI の道具を、コミットの作者や共同作者にしない。コミットと PR の本文に、その表記がないかを確かめる
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, edited]
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          ref: ${{ github.event.pull_request.head.sha }}
+      - name: コミットと PR の本文を確かめる
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+          TITLE: ${{ github.event.pull_request.title }}
+          BODY: ${{ github.event.pull_request.body }}
+        run: |
+          pattern='noreply@anthropic\.com|^[[:space:]]*co-authored-by:.*(claude|anthropic)|generated with \[claude code\]\(http'
+          text="$(git log "$BASE..$HEAD" --format='%an <%ae>%n%cn <%ce>%n%B')"
+          if printf '%s\n%s\n%s\n' "$text" "$TITLE" "$BODY" | grep -iE "$pattern"; then
+            echo "::error::コミットか PR の本文に、Claude の表記があります。取り除いてください"
+            exit 1
+          fi

@@ -1,0 +1,44 @@
+# 配る実行ファイルに含まれる crate の、著作権表示と許諾の一覧(THIRD-PARTY-LICENSES.html)を作る設定。
+# 使い方: cargo about generate --workspace --locked -o THIRD-PARTY-LICENSES.html packaging/about.hbs
+# 許可するライセンスは、deny.toml とそろえる。
+targets = ["x86_64-pc-windows-msvc"]
+ignore-build-dependencies = true
+ignore-dev-dependencies = true
+# KinaMoci 自身の crate は、一覧に入れない(LICENSE-MIT などを、別に同梱する)
+private = { ignore = true }
+accepted = [
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "MIT",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "Zlib",
+    "BSL-1.0",
+    "Unicode-3.0",
+    "Unlicense",
+    "0BSD",
+    "CC0-1.0",
+]
+
+# GPL は、Slint の crate だけ(設定画面に含まれる)
+[slint]
+accepted = ["GPL-3.0-only"]
+[slint-macros]
+accepted = ["GPL-3.0-only"]
+[i-slint-backend-selector]
+accepted = ["GPL-3.0-only"]
+[i-slint-backend-winit]
+accepted = ["GPL-3.0-only"]
+[i-slint-common]
+accepted = ["GPL-3.0-only"]
+[i-slint-compiler]
+accepted = ["GPL-3.0-only"]
+[i-slint-core]
+accepted = ["GPL-3.0-only"]
+[i-slint-core-macros]
+accepted = ["GPL-3.0-only"]
+[i-slint-renderer-femtovg]
+accepted = ["GPL-3.0-only"]
+[i-slint-renderer-software]
+accepted = ["GPL-3.0-only"]

@@ -1,0 +1,92 @@
+﻿; KinaMoci のインストールのウィザード(Inno Setup 6.7.4)。
+;
+; このウィザードは殻。中身の確認・昇格・コピー・登録・巻き戻しは、scripts\windows\install.ps1 が行う。
+; ここでは、zip と同じ中身を一時フォルダに展開して、install.ps1 を呼び、終了コードを画面に出すだけ。
+;   0 = 登録して、サーバーも動いた / 1 = 失敗(元に戻した)/ 2 = 登録したが、サーバーは動いていない
+;
+; 昇格しない(PrivilegesRequired=lowest)。install.ps1 は、昇格する前の、使っている本人のプロセスで確認をして、
+; 必要なところだけ昇格し直すため。ウィザード自身は、何も入れない(アンインストーラーも作らない)。
+; 「アプリと機能」の項目は、install.ps1 が書く(まだ。それまでは、このウィザードを配らない)。
+;
+; 使い方: ISCC /DAppVersion=0.1.0 /DPackageDir=<package.ps1 が作ったフォルダ> /O<出力先> packaging\kinamoci.iss
+#ifndef AppVersion
+  #error AppVersion を指定してください
+#endif
+#ifndef PackageDir
+  #error PackageDir を指定してください
+#endif
+
+[Setup]
+AppName=KinaMoci
+AppVersion={#AppVersion}
+AppPublisher=ya-hari
+AppPublisherURL=https://github.com/Ya-hari/KinaMoci-ime
+OutputBaseFilename=KinaMoci-{#AppVersion}-setup
+PrivilegesRequired=lowest
+CreateAppDir=no
+Uninstallable=no
+; 64 ビット版の PowerShell を使うために、64 ビットのモードで動かす。ARM64 の Windows は対象外
+ArchitecturesAllowed=x64os
+ArchitecturesInstallIn64BitMode=x64os
+MinVersion=10.0
+DisableWelcomePage=no
+InfoBeforeFile=wizard-info.txt
+SetupIconFile=..\assets\brand\kinamoci.ico
+WizardStyle=modern
+Compression=lzma2
+SolidCompression=yes
+
+[Languages]
+Name: "japanese"; MessagesFile: "compiler:Languages\Japanese.isl"
+
+[Files]
+Source: "{#PackageDir}\*"; DestDir: "{tmp}\pkg"; Flags: dontcopy recursesubdirs
+
+[Code]
+var
+  InstallCode: Integer;
+
+function InitializeSetup(): Boolean;
+begin
+  Result := True;
+  { 管理者として起動すると、install.ps1 の事前の確認が、使っている本人ではなく管理者の設定を見ることがある }
+  if IsAdmin() then
+    Result := SuppressibleMsgBox(
+      '管理者として起動されています。ふつうは、ダブルクリックでそのまま起動してください(必要なときに、昇格を求めます)。' + #13#10#13#10 +
+      'このまま続けますか?', mbConfirmation, MB_YESNO or MB_DEFBUTTON2, IDYES) = IDYES;
+end;
+
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+var
+  Package, Params: String;
+begin
+  Result := '';
+  ExtractTemporaryFiles('{tmp}\pkg\*');
+  Package := ExpandConstant('{tmp}\pkg');
+  Params := '-NoProfile -ExecutionPolicy Bypass -File ' + AddQuotes(Package + '\scripts\windows\install.ps1') +
+    ' -Dll ' + AddQuotes(Package + '\bin\kinamoci_tsf.dll') +
+    ' -Server ' + AddQuotes(Package + '\bin\kinamoci-server.exe') +
+    ' -Ctl ' + AddQuotes(Package + '\bin\kinamoci-ctl.exe') +
+    ' -DataDir ' + AddQuotes(Package + '\data');
+  { 作業フォルダは system32 にする(起動したサーバーが、一時フォルダを開いたままにしないように) }
+  if not Exec(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'), Params, ExpandConstant('{sys}'),
+    SW_SHOWNORMAL, ewWaitUntilTerminated, InstallCode) then
+    Result := 'PowerShell を起動できませんでした: ' + SysErrorMessage(InstallCode)
+  else if (InstallCode <> 0) and (InstallCode <> 2) then
+    Result := 'インストールできませんでした(終了コード ' + IntToStr(InstallCode) + ')。変更は元に戻しています。' +
+      '理由は、PowerShell の画面に出た内容を見てください。';
+end;
+
+procedure CurPageChanged(CurPageID: Integer);
+begin
+  if CurPageID <> wpFinished then
+    exit;
+  if InstallCode = 2 then
+    WizardForm.FinishedLabel.Caption :=
+      'KinaMoci を登録しましたが、サーバーが動いていません。ひらがなは打てますが、変換できません。' + #13#10#13#10 +
+      'ログ: %LOCALAPPDATA%\KinaMoci\log\server.log'
+  else
+    WizardForm.FinishedLabel.Caption :=
+      'KinaMoci を登録しました。Win+Space で「日本語 - KinaMoci」を選んで使います。' + #13#10#13#10 +
+      '既定の入力方式は、変えていません。';
+end;

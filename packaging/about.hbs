@@ -1,0 +1,26 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<title>KinaMoci: 依存している crate のライセンス</title>
+<style>body{font-family:sans-serif;max-width:60em;margin:2em auto;padding:0 1em}pre{white-space:pre-wrap;background:#f4f4f4;padding:1em}</style>
+</head>
+<body>
+<h1>依存している crate のライセンス</h1>
+<p>KinaMoci の実行ファイルに含まれる、Rust の crate の著作権表示と許諾の全文です。</p>
+<ul>
+{{#each overview}}
+<li>{{name}}({{count}})</li>
+{{/each}}
+</ul>
+{{#each licenses}}
+<h2>{{name}}</h2>
+<ul>
+{{#each used_by}}
+<li>{{crate.name}} {{crate.version}}{{#if crate.repository}} — <a href="{{crate.repository}}">{{crate.repository}}</a>{{/if}}</li>
+{{/each}}
+</ul>
+<pre>{{text}}</pre>
+{{/each}}
+</body>
+</html>
