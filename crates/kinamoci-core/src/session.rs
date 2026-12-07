@@ -356,6 +356,15 @@ pub fn candidate_list(converter: &Converter, reading: &str) -> Vec<String> {
     list
 }
 
+/// 候補を一度に出す数。数字キー(1〜9)で選べるのは、いまのページの候補(候補ウィンドウと共通)。
+pub const PAGE_SIZE: usize = 9;
+
+/// `selected` と同じページの、`position` 番目(0 から)の候補の番号。そこに候補がなければ `None`。
+fn candidate_on_page(selected: usize, position: usize, count: usize) -> Option<usize> {
+    let index = selected / PAGE_SIZE * PAGE_SIZE + position;
+    (index < count).then_some(index)
+}
+
 /// 変換中の、1 つの文節。
 struct Clause {
     /// この文節の読み
@@ -439,6 +448,8 @@ enum Action {
     Swallow,
     NextCandidate,
     PrevCandidate,
+    /// いまのページの、何番目(0 から)かの候補を選ぶ
+    SelectOnPage(usize),
     /// 前・次の文節へ移る
     PrevClause,
     NextClause,
@@ -593,6 +604,7 @@ impl Session {
                     Key::Up => Action::PrevCandidate,
                     Key::Enter => Action::CommitSelected,
                     Key::Escape | Key::Backspace => Action::BackToInput,
+                    Key::Char(c @ '1'..='9') => Action::SelectOnPage(c as usize - '1' as usize),
                     Key::Char(c) if !c.is_control() => Action::CommitSelectedThenAppend(c),
                     _ => Action::CommitSelectedSwallow,
                 }
@@ -681,6 +693,18 @@ impl Session {
                     } else {
                         (clause.selected + n - 1) % n
                     };
+                }
+                self.shown()
+            }
+            Action::SelectOnPage(position) => {
+                if let State::Converting { clauses, focus } = &mut self.state {
+                    let clause = &mut clauses[*focus];
+                    // その番号の候補がなければ、何も変えない(確定もしない)
+                    if let Some(index) =
+                        candidate_on_page(clause.selected, position, clause.candidates.len())
+                    {
+                        clause.selected = index;
+                    }
                 }
                 self.shown()
             }
@@ -1327,6 +1351,40 @@ mod tests {
     fn focused_reading(s: &Session) -> String {
         let (list, _) = s.candidates().unwrap();
         list[list.len() - 2].clone()
+    }
+
+    #[test]
+    fn a_number_picks_from_the_current_page() {
+        assert_eq!(candidate_on_page(0, 0, 12), Some(0));
+        assert_eq!(candidate_on_page(0, 8, 12), Some(8));
+        assert_eq!(candidate_on_page(10, 0, 12), Some(9));
+        assert_eq!(candidate_on_page(9, 2, 12), Some(11));
+        assert_eq!(candidate_on_page(9, 3, 12), None);
+        assert_eq!(candidate_on_page(0, 3, 3), None);
+    }
+
+    #[test]
+    fn number_keys_select_a_candidate_without_committing() {
+        let engine = mini();
+        let mut s = session();
+        type_str(&mut s, "kyou", Some(&engine));
+        key(&mut s, Key::Space, Some(&engine));
+        let list = s.candidates().unwrap().0.to_vec();
+        assert!((2..9).contains(&list.len()));
+
+        let out = type_str(&mut s, "2", Some(&engine));
+        assert!(out.consumed && out.committed.is_none());
+        assert_eq!(preedit_text(&out), list[1]);
+        assert_eq!(s.candidates().unwrap().1, 1);
+
+        // その番号の候補がないときは、何も変えない
+        let out = type_str(&mut s, "9", Some(&engine));
+        assert!(out.consumed && out.committed.is_none());
+        assert_eq!(preedit_text(&out), list[1]);
+
+        // 0 は、今までどおり、確定して続ける
+        let out = type_str(&mut s, "0", Some(&engine));
+        assert_eq!(out.committed.as_deref(), Some(list[1].as_str()));
     }
 
     #[test]

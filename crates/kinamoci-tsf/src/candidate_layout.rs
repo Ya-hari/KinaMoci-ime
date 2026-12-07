@@ -2,8 +2,8 @@
 
 use std::ops::Range;
 
-/// 一度に出す候補の数。
-pub const PAGE_SIZE: usize = 9;
+/// 一度に出す候補の数(数字キーで選ぶ範囲と同じ)。
+pub use kinamoci_core::session::PAGE_SIZE;
 
 /// 画面の上の四角(物理的な座標。`right`・`bottom` は、含まない端)。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
