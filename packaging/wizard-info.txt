@@ -16,4 +16,5 @@ Windows の警告が出ることがあります。
 KinaMoci: MIT OR Apache-2.0
 設定画面: GPL バージョン 3(Slint を使っているため)
 辞書: 元データごとのライセンス
+言語モデル: CC BY-SA 4.0(Wikipedia 日本語版から作った統計)
 全文は、インストール先(Program Files の KinaMoci)の licenses フォルダと、https://github.com/Ya-hari/KinaMoci-ime にあります。

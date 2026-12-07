@@ -33,6 +33,9 @@ DisableWelcomePage=no
 InfoBeforeFile=wizard-info.txt
 SetupIconFile=..\assets\brand\kinamoci.ico
 WizardStyle=modern
+; 絵は assets\brand から。左の大きい絵は make-wizard-images.ps1 で作る。画面の拡大率に合うものが選ばれる
+WizardImageFile=images\wizard-large-202.png,images\wizard-large-252.png,images\wizard-large-303.png,images\wizard-large-404.png
+WizardSmallImageFile=..\assets\brand\icons\kinamoci-64.png,..\assets\brand\icons\kinamoci-128.png,..\assets\brand\icons\kinamoci-256.png
 Compression=lzma2
 SolidCompression=yes
 
@@ -89,4 +92,6 @@ begin
     WizardForm.FinishedLabel.Caption :=
       'KinaMoci を登録しました。Win+Space で「日本語 - KinaMoci」を選んで使います。' + #13#10#13#10 +
       '既定の入力方式は、変えていません。解除は「設定 > アプリ > インストールされているアプリ」からできます。';
+  { ラベルの高さは、元の文に合わせてある。直さないと、長い文は下が切れる }
+  WizardForm.FinishedLabel.AdjustHeight;
 end;
