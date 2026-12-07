@@ -6,7 +6,7 @@
 ;
 ; 昇格しない(PrivilegesRequired=lowest)。install.ps1 は、昇格する前の、使っている本人のプロセスで確認をして、
 ; 必要なところだけ昇格し直すため。ウィザード自身は、何も入れない(アンインストーラーも作らない)。
-; 「アプリと機能」の項目は、install.ps1 が書く(まだ。それまでは、このウィザードを配らない)。
+; 「アプリと機能」の項目とスタートメニューは、install.ps1 が作る。解除は、インストール先の uninstall.ps1 が行う。
 ;
 ; 使い方: ISCC /DAppVersion=0.1.0 /DPackageDir=<package.ps1 が作ったフォルダ> /O<出力先> packaging\kinamoci.iss
 #ifndef AppVersion
@@ -88,5 +88,5 @@ begin
   else
     WizardForm.FinishedLabel.Caption :=
       'KinaMoci を登録しました。Win+Space で「日本語 - KinaMoci」を選んで使います。' + #13#10#13#10 +
-      '既定の入力方式は、変えていません。';
+      '既定の入力方式は、変えていません。解除は「設定 > アプリ > インストールされているアプリ」からできます。';
 end;

@@ -2,8 +2,10 @@
 #
 # 使い方:
 #   scripts\windows\uninstall.ps1          # 登録を消す
-#   scripts\windows\uninstall.ps1 -Clean   # さらに、コピーした DLL のフォルダも消す(使用中のものは消せずに残る)
+#   scripts\windows\uninstall.ps1 -Clean   # さらに、コピーしたもの・スタートメニュー・「アプリと機能」の項目も消す(使用中のものは残る)
 #   scripts\windows\uninstall.ps1 -Force   # KinaMoci 以外に使える日本語の入力メソッドがなくても、消す
+#   scripts\windows\uninstall.ps1 -Pause   # 終わったときに、Enter を待つ(「アプリと機能」から実行するとき)
+# 「アプリと機能」の「アンインストール」は、%ProgramFiles%\KinaMoci\scripts\ のこのスクリプトを、-Clean -Pause で実行する。
 #
 # 入力できなくならないための決まり:
 #  - 始める前に(昇格する前の、使っている本人のプロセスで)、KinaMoci 以外に使える日本語の入力メソッドがあるかを確かめる。
@@ -22,12 +24,15 @@ param(
     [switch]$Clean,
     # KinaMoci 以外に使える日本語の入力メソッドがなくても、消す
     [switch]$Force,
+    # 終わったときに、使っている本人のウィンドウで、Enter を待つ
+    [switch]$Pause,
     # 昇格し直した側のウィンドウで動いているとき(終わったときに、結果が読めるよう、Enter を待つ。事前の確認は、昇格の前に済んでいる)
     [switch]$Elevated
 )
 $ErrorActionPreference = 'Stop'
 . "$PSScriptRoot\common.ps1"
 . "$PSScriptRoot\server.ps1"
+. "$PSScriptRoot\appentry.ps1"
 
 # 本人のサーバーを止める(使っている本人のプロセスで。ほかのユーザーのサーバーは、そのユーザーが止める)。
 function Stop-ServerSide {
@@ -50,12 +55,18 @@ function Wait-Enter {
     if ($Elevated) { Read-Host '結果を読んだら、Enter を押すと閉じます' | Out-Null }
 }
 
+function Exit-Script([int]$code) {
+    if ($Pause -and -not $Elevated) { Read-Host '結果を読んだら、Enter を押すと閉じます' | Out-Null }
+    exit $code
+}
+
 # 解除のあとで、選択中の入力メソッドの記録が、使えないものを指していないかを確かめる(読むだけ)。0 = 問題なし、2 = 注意。
 function Invoke-PostCheck {
     Write-Host '--- 解除後の確認(選択中の入力メソッド)'
-    # 出力は画面に出すだけにする(戻り値が、出力と混ざらないように)
-    & "$PSScriptRoot\status.ps1" -OnlySelectedProfile | Out-Host
-    return [int]$LASTEXITCODE
+    # ファイル(status.ps1)は呼ばない。-Clean は、インストール先のスクリプトも消すため
+    if (Test-SelectedProfile) { return 0 }
+    Write-Host '  どの入力メソッドも使えなくなったときは、Win+Space で入力メソッドを選び直すか、Win+R で ctfmon を実行してください。'
+    return 2
 }
 
 # 登録を消す。消えなければ、例外にする。
@@ -104,9 +115,9 @@ try {
             Write-Host '止めました(何も変更していません): KinaMoci 以外に、使える日本語の入力メソッドがありません。' -ForegroundColor Red
             Write-Host '  解除すると、どの入力メソッドも使えなくなるおそれがあります。'
             Write-Host '  先に、Microsoft IME を足してください(「設定 > 時刻と言語 > 言語と地域 > 日本語 > 言語のオプション > キーボードの追加」、'
-            Write-Host '  または scripts\windows\recover.ps1 の段 2)。承知のうえで進めるときは、-Force を付けてください。'
+            Write-Host '  または、スタートメニューの「KinaMoci の復旧」の段 2)。承知のうえで進めるときは、-Force を付けてください。'
             Write-Host '  KinaMoci を止めるだけなら、%LOCALAPPDATA%\KinaMoci\disable というファイルを作ります(docs\recovery.md)。'
-            exit 1
+            Exit-Script 1
         }
     }
     if (-not (Test-Admin)) {
@@ -117,11 +128,11 @@ try {
         # -Clean は、サーバーの実行ファイルを消すので、先に止める(動いたままだと、消せない)
         if ($Clean) { Stop-ServerSide }
         $child = Start-Process powershell -Verb RunAs -ArgumentList $argList -Wait -PassThru
-        if ($child.ExitCode -ne 0) { exit $child.ExitCode }
+        if ($child.ExitCode -ne 0) { Exit-Script $child.ExitCode }
         Remove-ServerSide
         # 解除の後の確認は、昇格する前の、使っている本人のプロセスで行う
-        if ((Invoke-PostCheck) -ne 0) { Write-RecoveryHint; exit 2 }
-        exit 0
+        if ((Invoke-PostCheck) -ne 0) { Write-RecoveryHint; Exit-Script 2 }
+        Exit-Script 0
     }
 
     if (-not $Elevated -and $Clean) { Stop-ServerSide }
@@ -130,23 +141,23 @@ try {
     catch { Write-Host "ログオンのときの起動のタスクを消せませんでした: $_(タスクスケジューラの KinaMoci フォルダから消してください)" -ForegroundColor Yellow }
 
     if ($Clean) {
-        $root = Join-Path $env:ProgramFiles 'KinaMoci'
-        if (Test-Path $root) {
-            Get-ChildItem $root -Directory | ForEach-Object {
-                try { Remove-Item $_.FullName -Recurse -Force -ErrorAction Stop; Write-Host "削除: $($_.FullName)" }
-                catch { Write-Host "使用中のため残しました: $($_.FullName)(使っているアプリを閉じてから、もう一度 -Clean を付けて実行してください)" }
-            }
-        }
+        try { Remove-StartMenuShortcuts }
+        catch { Write-Host "スタートメニューのショートカットを消せませんでした: $_" -ForegroundColor Yellow }
+        $left = Remove-InstallFiles
+        try { if (Remove-UninstallEntry) { Write-Host '「アプリと機能」の項目を消しました。' } }
+        catch { Write-Host "「アプリと機能」の項目を消せませんでした: $_" -ForegroundColor Yellow }
+        foreach ($p in $left) { Write-Host "使用中のため残しました: $p(サインアウトか再起動のあとで、手で消せます)" -ForegroundColor Yellow }
     }
     if (-not $Elevated) {
         Remove-ServerSide
-        if ((Invoke-PostCheck) -ne 0) { Write-RecoveryHint; exit 2 }
+        if ((Invoke-PostCheck) -ne 0) { Write-RecoveryHint; Exit-Script 2 }
     }
     Wait-Enter
+    Exit-Script 0
 }
 catch {
     Write-Host "失敗しました: $_" -ForegroundColor Red
     Write-Host $_.ScriptStackTrace
     Wait-Enter
-    exit 1
+    Exit-Script 1
 }

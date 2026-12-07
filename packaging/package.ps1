@@ -45,11 +45,14 @@ foreach ($b in $binaries) {
 $data = 'base-mozc.kmdic', 'sudachi.kmdic', 'mozc.kmcon'
 foreach ($d in $data) { Add-File (Join-Path $DataDir $d) "data\$d" }
 
-foreach ($s in 'install.ps1', 'uninstall.ps1', 'status.ps1', 'recover.ps1', 'recover.cmd', 'common.ps1', 'server.ps1') {
+foreach ($s in 'install.ps1', 'uninstall.ps1', 'status.ps1', 'recover.ps1', 'recover.cmd', 'common.ps1', 'server.ps1', 'appentry.ps1') {
     Add-File (Join-Path $root "scripts\windows\$s") "scripts\windows\$s"
 }
 foreach ($s in 'install.cmd', 'uninstall.cmd', 'status.cmd') { Add-File (Join-Path $root "packaging\zip\$s") $s }
 Add-File (Join-Path $root 'docs\install.md') 'INSTALL.md'
+Add-File (Join-Path $root 'assets\brand\kinamoci.ico') 'kinamoci.ico'
+# install.ps1 が、「アプリと機能」の版に使う
+[IO.File]::WriteAllText((Join-Path $pkg 'VERSION'), "$Version`n")
 Add-File (Join-Path $root 'docs\recovery.md') 'docs\recovery.md'
 Add-File (Join-Path $root 'docs\windows-safety.md') 'docs\windows-safety.md'
 

@@ -1,0 +1,134 @@
+﻿# install.ps1・uninstall.ps1 が、dot-source(`. "$PSScriptRoot\appentry.ps1"`)で使う関数。
+# 「アプリと機能」の項目、解除と復旧のスクリプトなどのコピー、スタートメニューのショートカット。
+# 読み込むだけでは、何も変更しない。common.ps1 を、先に読み込むこと。
+#
+# 置き場所(登録のとき):
+#   %ProgramFiles%\KinaMoci\scripts\    uninstall.ps1 など(「アプリと機能」の「アンインストール」が使う)
+#   %ProgramFiles%\KinaMoci\recovery\   recover.cmd・recover.ps1(スタートメニューの「KinaMoci の復旧」)
+#   %ProgramFiles%\KinaMoci\docs\ ・ licenses\ ・ kinamoci.ico
+# 元の場所は、このスクリプトの 2 つ上(zip を展開したフォルダ、またはリポジトリ)。
+#
+# 注意: このファイルは「BOM 付きの UTF-8」で保存すること(install.ps1 の説明を参照)。
+
+$UninstallKeyPath = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\KinaMoci'
+# 解除に要るもの。recover.ps1 は、単独で動くので、別のフォルダに置く
+$InstalledScriptNames = @('uninstall.ps1', 'status.ps1', 'common.ps1', 'server.ps1', 'appentry.ps1')
+$RecoveryScriptNames = @('recover.ps1', 'recover.cmd')
+
+function Get-InstallRoot { return Join-Path $env:ProgramFiles 'KinaMoci' }
+
+# 全ユーザーのスタートメニューのフォルダ。
+function Get-StartMenuFolder { return Join-Path $env:ProgramData 'Microsoft\Windows\Start Menu\Programs\KinaMoci' }
+
+# 版。zip では VERSION のファイル、リポジトリでは Cargo.toml。分からなければ、空。
+function Get-KinaMociVersion([string]$packageRoot) {
+    $file = Join-Path $packageRoot 'VERSION'
+    if (Test-Path -LiteralPath $file) { return "$(Get-Content -LiteralPath $file -TotalCount 1)".Trim() }
+    $cargo = Join-Path $packageRoot 'Cargo.toml'
+    if (Test-Path -LiteralPath $cargo) {
+        $m = Select-String -LiteralPath $cargo -Pattern '^version = "(.+)"' | Select-Object -First 1
+        if ($m) { return $m.Matches[0].Groups[1].Value }
+    }
+    return ''
+}
+
+# 解除・状態・復旧のスクリプトと、文書・ライセンス・アイコンを、インストール先にコピーする。
+# $scriptDir は、いま動いているスクリプトのフォルダ。足りないスクリプトは例外、文書などは、あるものだけ。
+function Copy-InstalledFiles([string]$scriptDir, [string]$installRoot) {
+    $packageRoot = [IO.Path]::GetFullPath((Join-Path $scriptDir '..\..'))
+    function Copy-Into([string]$from, [string]$dir) {
+        New-Item -ItemType Directory -Force $dir | Out-Null
+        Copy-Item -LiteralPath $from -Destination (Join-Path $dir (Split-Path -Leaf $from)) -Force
+    }
+    foreach ($n in $InstalledScriptNames) { Copy-Into (Join-Path $scriptDir $n) (Join-Path $installRoot 'scripts') }
+    foreach ($n in $RecoveryScriptNames) { Copy-Into (Join-Path $scriptDir $n) (Join-Path $installRoot 'recovery') }
+    foreach ($n in 'docs\recovery.md', 'docs\windows-safety.md') {
+        $from = Join-Path $packageRoot $n
+        if (Test-Path -LiteralPath $from) { Copy-Into $from (Join-Path $installRoot 'docs') }
+    }
+    $licenses = Join-Path $installRoot 'licenses'
+    $packaged = Join-Path $packageRoot 'licenses'
+    if (Test-Path -LiteralPath $packaged) {
+        New-Item -ItemType Directory -Force $licenses | Out-Null
+        Get-ChildItem -LiteralPath $packaged | ForEach-Object { Copy-Item -LiteralPath $_.FullName -Destination $licenses -Recurse -Force }
+    }
+    foreach ($n in 'SOURCE.txt', 'LICENSE-MIT', 'LICENSE-APACHE', 'THIRD-PARTY-NOTICES.md') {
+        $from = Join-Path $packageRoot $n
+        if (Test-Path -LiteralPath $from) { Copy-Into $from $licenses }
+    }
+    foreach ($n in 'kinamoci.ico', 'assets\brand\kinamoci.ico') {
+        $from = Join-Path $packageRoot $n
+        if (Test-Path -LiteralPath $from) { Copy-Into $from $installRoot; break }
+    }
+}
+
+# 「アプリと機能」の項目を書く(管理者で呼ぶ)。
+function Set-UninstallEntry([string]$installRoot, [string]$version, [string]$key = $UninstallKeyPath) {
+    $powershell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+    $uninstall = Join-Path $installRoot 'scripts\uninstall.ps1'
+    $size = (Get-ChildItem -LiteralPath $installRoot -Recurse -File -ErrorAction SilentlyContinue | Measure-Object -Property Length -Sum).Sum
+    $strings = [ordered]@{
+        DisplayName     = 'KinaMoci'
+        DisplayVersion  = $version
+        Publisher       = 'ya-hari'
+        URLInfoAbout    = 'https://github.com/Ya-hari/KinaMoci-ime'
+        InstallLocation = $installRoot
+        InstallDate     = (Get-Date -Format 'yyyyMMdd')
+        # -Pause: 終わったときに、結果が読めるよう、Enter を待つ
+        UninstallString = "`"$powershell`" -NoProfile -ExecutionPolicy Bypass -File `"$uninstall`" -Clean -Pause"
+    }
+    $icon = Join-Path $installRoot 'kinamoci.ico'
+    if (Test-Path -LiteralPath $icon) { $strings.DisplayIcon = $icon }
+    if (-not (Test-Path $key)) { New-Item -Path $key -Force | Out-Null }
+    foreach ($n in $strings.Keys) { New-ItemProperty -Path $key -Name $n -Value $strings[$n] -PropertyType String -Force | Out-Null }
+    $numbers = @{ NoModify = 1; NoRepair = 1; EstimatedSize = [int]([math]::Ceiling([double]$size / 1KB)) }
+    foreach ($n in $numbers.Keys) { New-ItemProperty -Path $key -Name $n -Value $numbers[$n] -PropertyType DWord -Force | Out-Null }
+}
+
+# 項目を消す。消したら $true、なければ $false。
+function Remove-UninstallEntry([string]$key = $UninstallKeyPath) {
+    if (-not (Test-Path $key)) { return $false }
+    Remove-Item -Path $key -Recurse -Force -ErrorAction Stop
+    return $true
+}
+
+# スタートメニューのショートカット(管理者で呼ぶ)。設定画面がなければ、復旧だけ。
+function Set-StartMenuShortcuts([string]$installRoot, [string]$settingsExe, [string]$folder = (Get-StartMenuFolder)) {
+    New-Item -ItemType Directory -Force $folder | Out-Null
+    $shell = New-Object -ComObject WScript.Shell
+    $icon = Join-Path $installRoot 'kinamoci.ico'
+    # ファイル名は、WScript.Shell が日本語を扱えない環境があるので、英数字で作ってから、付け替える
+    function New-Shortcut([string]$name, [string]$target) {
+        $tmp = Join-Path $folder 'kinamoci-new.lnk'
+        $link = $shell.CreateShortcut($tmp)
+        $link.TargetPath = $target
+        $link.WorkingDirectory = Split-Path -Parent $target
+        if (Test-Path -LiteralPath $icon) { $link.IconLocation = "$icon,0" }
+        $link.Save()
+        Move-Item -LiteralPath $tmp -Destination (Join-Path $folder "$name.lnk") -Force
+    }
+    New-Shortcut 'KinaMoci の復旧' (Join-Path $installRoot 'recovery\recover.cmd')
+    $settingsLink = Join-Path $folder 'KinaMoci の設定.lnk'
+    if ($settingsExe -and (Test-Path -LiteralPath $settingsExe)) { New-Shortcut 'KinaMoci の設定' $settingsExe }
+    elseif (Test-Path -LiteralPath $settingsLink) { Remove-Item -LiteralPath $settingsLink -Force }
+}
+
+function Remove-StartMenuShortcuts([string]$folder = (Get-StartMenuFolder)) {
+    if (Test-Path -LiteralPath $folder) { Remove-Item -LiteralPath $folder -Recurse -Force -ErrorAction Stop }
+}
+
+# インストール先のフォルダを消す(管理者で呼ぶ)。使用中で消せなかったフォルダの一覧を返す。
+# 全員用の緊急停止のファイル(disable)などが直下に残っていれば、インストール先そのものは残す。
+function Remove-InstallFiles([string]$installRoot = (Get-InstallRoot)) {
+    $left = @()
+    if (-not (Test-Path -LiteralPath $installRoot)) { return , $left }
+    Get-ChildItem -LiteralPath $installRoot -Directory | ForEach-Object {
+        $path = $_.FullName
+        try { Remove-Item -LiteralPath $path -Recurse -Force -ErrorAction Stop; Write-Host "削除: $path" }
+        catch { $left += $path }
+    }
+    $icon = Join-Path $installRoot 'kinamoci.ico'
+    if (Test-Path -LiteralPath $icon) { Remove-Item -LiteralPath $icon -Force -ErrorAction SilentlyContinue }
+    if (-not (Get-ChildItem -LiteralPath $installRoot -Force)) { Remove-Item -LiteralPath $installRoot -Force -ErrorAction SilentlyContinue }
+    return , $left
+}

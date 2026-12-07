@@ -4,7 +4,7 @@
 
 1. `main` にマージすると、[release-please](https://github.com/googleapis/release-please) がリリースの PR を作る(または更新する)。版と `CHANGELOG.md` は、Conventional Commits の題から決まる
 2. その PR をマージすると、タグとリリース(0.x は pre-release)ができる
-3. 同じワークフロー([release.yml](../.github/workflows/release.yml))が、Windows でビルドして、zip・`SHA256SUMS.txt`・ビルドの証明を付ける
+3. 同じワークフロー([release.yml](../.github/workflows/release.yml))が、Windows でビルドして、zip・`setup.exe`・`SHA256SUMS.txt`・ビルドの証明を付ける
 
 3 が失敗したら、GitHub の画面で「Re-run failed jobs」を押す。
 
@@ -13,11 +13,20 @@
 ## 最初に必要な、リポジトリの設定
 
 - 「Settings > Actions > General」の「Allow GitHub Actions to create and approve pull requests」を有効にする
-- 任意: シークレット `RELEASE_PLEASE_TOKEN`(このリポジトリの Contents と Pull requests に書き込める fine-grained トークン)。ないと、リリースの PR では CI が動かない
+
+## リリースの PR の CI
+
+既定のトークン(`GITHUB_TOKEN`)で作った PR の CI は、承認待ちになる。PR の画面の「Approve workflows to run」を押すと動く(release-please が PR を更新するたび)。
+
+押すのをやめたいときは、fine-grained の個人アクセストークンを作り、シークレット `RELEASE_PLEASE_TOKEN` に入れる(ワークフローは、あれば使う)。
+
+- Repository access: このリポジトリだけ
+- Permissions: Contents・Pull requests・Issues を Read and write
+- 有効期限が切れると、release-please が失敗するので、作り直す
 
 ## 試す
 
-「Actions > Release > Run workflow」で実行すると、zip を作って、実行の画面に残すだけ(リリースには何もしない)。
+「Actions > Release > Run workflow」で実行すると、zip と `setup.exe` を作って、実行の画面に残すだけ(リリースには何もしない)。
 
 手元では、次のとおり(何も登録しない)。手元で作った実行ファイルには、手元のフォルダの名前が入るので、配らない。
 
@@ -32,4 +41,4 @@ packaging\package.ps1 -Version 0.1.0 -ThirdPartyLicenses THIRD-PARTY-LICENSES.ht
 
 [packaging/kinamoci.iss](../packaging/kinamoci.iss) は、zip と同じ中身を一時フォルダに展開して `install.ps1` を呼ぶだけの殻。`install.ps1` の呼び方と終了コードの扱いは、[packaging/test-wizard.ps1](../packaging/test-wizard.ps1) が、偽の中身で確かめる(CI でも動く)。
 
-**`setup.exe` は、まだリリースに付けない。** 「アプリと機能」から消せるようにする(`install.ps1`・`uninstall.ps1` の変更)のが先。
+「アプリと機能」の項目は、ウィザードではなく `install.ps1` が作る。登録から解除までの流れは、[scripts/windows/test-install.ps1](../scripts/windows/test-install.ps1) が、偽の登録で確かめる(CI でも動く)。

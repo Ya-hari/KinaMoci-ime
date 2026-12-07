@@ -1,8 +1,8 @@
 name: Release
 
 # main への push で release-please がリリースの PR を作り、その PR をマージするとリリース(タグと変更履歴)ができる。
-# リリースができたら、同じワークフローで Windows の zip を作って、添付する。
-# 手で実行すると(workflow_dispatch)、zip を作るだけで、リリースには何もしない(下書きの確認用)。
+# リリースができたら、同じワークフローで Windows の zip と setup.exe を作って、添付する。
+# 手で実行すると(workflow_dispatch)、作るだけで、リリースには何もしない(下書きの確認用)。
 # 説明は docs/release.md。
 on:
   push:
@@ -32,7 +32,7 @@ jobs:
       - uses: googleapis/release-please-action@45996ed1f6d02564a971a2fa1b5860e934307cf7 # v5.0.0
         id: release
         with:
-          # 既定のトークンで作った PR では CI が動かないので、あればこちらを使う
+          # 既定のトークンで作った PR の CI は承認待ちになる。個人のトークンがあれば、そのまま動く(docs/release.md)
           token: ${{ secrets.RELEASE_PLEASE_TOKEN || github.token }}
 
   package:
@@ -80,24 +80,39 @@ jobs:
             $version = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"' | Select-Object -First 1).Matches[0].Groups[1].Value
           }
           packaging/package.ps1 -Version $version -ThirdPartyLicenses THIRD-PARTY-LICENSES.html
-      - name: zip がこのリポジトリのワークフローで作られた証明を付ける
+      - name: ウィザード(setup.exe)を作る
+        shell: powershell
+        run: |
+          $zip = Get-ChildItem dist -Filter *.zip
+          $package = Join-Path $zip.DirectoryName $zip.BaseName
+          $version = (Get-Content (Join-Path $package 'VERSION') -TotalCount 1)
+          packaging/get-inno.ps1 -Dir "$env:RUNNER_TEMP\inno"
+          & "$env:RUNNER_TEMP\inno\ISCC.exe" /Q "/DAppVersion=$version" "/DPackageDir=$package" "/O$($zip.DirectoryName)" packaging\kinamoci.iss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $setup = Get-ChildItem dist -Filter *-setup.exe
+          $hash = (Get-FileHash $setup.FullName -Algorithm SHA256).Hash.ToLower()
+          Add-Content -Path dist/SHA256SUMS.txt -Value "$hash  $($setup.Name)" -Encoding ASCII
+      - name: このリポジトリのワークフローで作られた証明を付ける
         if: needs.release-please.outputs.release_created == 'true'
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
-          subject-path: dist/*.zip
+          subject-path: |
+            dist/*.zip
+            dist/*-setup.exe
       - name: リリースに添付する
         if: needs.release-please.outputs.release_created == 'true'
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.release-please.outputs.tag_name }}
-        run: gh release upload "$TAG" dist/*.zip dist/SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --clobber
-      - name: 作った zip を残す(手で実行したとき)
+        run: gh release upload "$TAG" dist/*.zip dist/*-setup.exe dist/SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --clobber
+      - name: 作ったものを残す(手で実行したとき)
         if: github.event_name == 'workflow_dispatch'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: KinaMoci-windows-x64
           path: |
             dist/*.zip
+            dist/*-setup.exe
             dist/SHA256SUMS.txt
           retention-days: 7

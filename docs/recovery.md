@@ -11,7 +11,7 @@ KinaMoci を入れたあと、日本語が打てなくなった(入力メソッ�
 
 ## 1. 復旧のスクリプト
 
-`scripts\windows\recover.cmd` をダブルクリックします(リポジトリがなくても、`recover.cmd` と `recover.ps1` の 2 つを同じフォルダに置けば動きます)。
+スタートメニューの「KinaMoci の復旧」を開くか、`scripts\windows\recover.cmd` をダブルクリックします(登録のとき、`%ProgramFiles%\KinaMoci\recovery\` にもコピーします。リポジトリがなくても、`recover.cmd` と `recover.ps1` の 2 つを同じフォルダに置けば動きます)。
 **最初は、状態を表示するだけで、何も変更しません。** 表示のあと、実行する段を尋ねます。何も入れずに Enter を押すと、何もせずに終わります。
 
 PowerShell からは、次のとおり。
@@ -53,7 +53,6 @@ scripts\windows\recover.ps1 -Step 1,2        # 指定した段を実行する(�
 
 ## 4. いま入っていないもの
 
-- `install.ps1` が、`recover.cmd`・`recover.ps1` を `%ProgramFiles%\KinaMoci\recovery\` にコピーし、スタートメニューにショートカットを置くこと(登録と解除の PR)
 - インストール前の設定を自動で退避し、解除のあとに戻すこと(退避と復元の PR)
 
 ## サーバーの自動起動を止める

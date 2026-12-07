@@ -11,6 +11,8 @@
 # DLL・サーバー(kinamoci-server.exe)・kinamoci-ctl.exe は、中身のハッシュ名のフォルダ(%ProgramFiles%\KinaMoci\<ハッシュ>\)にコピーしてから登録する。
 # 辞書は、共通のフォルダ(%ProgramFiles%\KinaMoci\data\)にコピーする(同じ内容なら、コピーしない。一時の名前に書いてから、付け替える)。
 # 使用中の DLL は上書きできないが、作り直すたびに別のフォルダになるので、アプリを閉じなくても登録し直せる。
+# サーバーの隣に設定画面(kinamoci-settings.exe)があれば、同じフォルダにコピーする。
+# 登録のあと、解除と復旧のスクリプト・文書・ライセンスをコピーし、「アプリと機能」とスタートメニューに出す(appentry.ps1)。
 # 登録すると、「キーボードの追加」の一覧と Win+Space に、「日本語 - KinaMoci」が出る。既定の入力メソッドは変えない。
 #
 # 入力できなくならないための決まり:
@@ -46,6 +48,7 @@ param(
 $ErrorActionPreference = 'Stop'
 . "$PSScriptRoot\common.ps1"
 . "$PSScriptRoot\server.ps1"
+. "$PSScriptRoot\appentry.ps1"
 
 function Wait-Enter {
     if ($Elevated) { Read-Host '結果を読んだら、Enter を押すと閉じます' | Out-Null }
@@ -102,6 +105,8 @@ try {
             Assert-ServerSources $Server $Ctl $DataDir
             $need = (Get-Item -LiteralPath $Dll).Length + (Get-Item -LiteralPath $Server).Length + (Get-Item -LiteralPath $Ctl).Length +
                 (Get-ServerDataSize $DataDir (Join-Path $env:ProgramFiles 'KinaMoci\data'))
+            $settingsSource = Join-Path (Split-Path -Parent $Server) 'kinamoci-settings.exe'
+            if (Test-Path -LiteralPath $settingsSource) { $need += (Get-Item -LiteralPath $settingsSource).Length }
             Assert-FreeSpace $env:ProgramFiles $need
         }
         if (-not $AllowNoMicrosoftIme -and -not (Test-MicrosoftImeAvailable)) {
@@ -127,7 +132,7 @@ try {
     }
     if (-not (Test-Admin)) {
         Write-Host '管理者権限が必要です。昇格して、もう一度実行します...'
-        # 引数は、空白を含むパス(例: C:\Users\SHO TAKAHASHI\...)で分かれないよう、引用符で囲む
+        # 引数は、空白を含むパス(ユーザー名に空白があるときの C:\Users\<ユーザー名> など)で分かれないよう、引用符で囲む
         $argList = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$PSCommandPath`"", '-Dll', "`"$((Resolve-Path $Dll).Path)`"", '-Elevated', '-UserSid', $UserSid)
         if ($AllowNoMicrosoftIme) { $argList += '-AllowNoMicrosoftIme' }
         if ($NoServer) { $argList += '-NoServer' } else {
@@ -138,13 +143,17 @@ try {
     }
 
     $Dll = (Resolve-Path $Dll).Path
+    $settings = $null
     if ($NoServer) {
         $hash = (Get-FileHash $Dll -Algorithm SHA256).Hash.Substring(0, 12).ToLower()
     } else {
         $Server = (Resolve-Path $Server).Path
         $Ctl = (Resolve-Path $Ctl).Path
         $DataDir = (Resolve-Path $DataDir).Path
-        $hash = Get-ReleaseHash @($Dll, $Server, $Ctl)
+        $parts = @($Dll, $Server, $Ctl)
+        $found = Join-Path (Split-Path -Parent $Server) 'kinamoci-settings.exe'
+        if (Test-Path -LiteralPath $found) { $settings = $found; $parts += $found }
+        $hash = Get-ReleaseHash $parts
     }
     $dataDest = Join-Path $env:ProgramFiles 'KinaMoci\data'
     $createdData = -not $NoServer -and -not (Test-Path $dataDest)
@@ -163,6 +172,8 @@ try {
         if (-not $NoServer) {
             Copy-Item $Server (Join-Path $dest 'kinamoci-server.exe') -Force
             Copy-Item $Ctl (Join-Path $dest 'kinamoci-ctl.exe') -Force
+            # 設定画面は、同じ版を入れ直すときに開いていることがあるので、同じ内容なら書かない
+            if ($settings) { [void](Copy-FileAtomic $settings (Join-Path $dest 'kinamoci-settings.exe')) }
             $copiedData = Sync-ServerData $DataDir $dataDest
         }
     } catch {
@@ -228,9 +239,18 @@ try {
         try { Register-ServerTask (Join-Path (Split-Path -Parent $target) 'kinamoci-server.exe') $UserSid }
         catch { Write-Host "ログオンのときの起動のタスクを、登録できませんでした: $_" -ForegroundColor Yellow }
     }
+    # ここから先は、失敗しても、登録はそのまま
+    $installRoot = Get-InstallRoot
+    try {
+        Copy-InstalledFiles $PSScriptRoot $installRoot
+        Set-UninstallEntry $installRoot (Get-KinaMociVersion (Join-Path $PSScriptRoot '..\..'))
+        Write-Host '「設定 > アプリ > インストールされているアプリ」から、解除できます。'
+    } catch { Write-Host "「アプリと機能」に出せませんでした: $_(解除は、uninstall.ps1 でできます)" -ForegroundColor Yellow }
+    try { Set-StartMenuShortcuts $installRoot (Join-Path $dest 'kinamoci-settings.exe') }
+    catch { Write-Host "スタートメニューのショートカットを作れませんでした: $_" -ForegroundColor Yellow }
     Write-Host '「設定 > 時刻と言語 > 言語と地域 > 日本語 > キーボードの追加」か、Win+Space で、「日本語 - KinaMoci」を選びます。'
     Write-Host '元に戻すには、Win+Space で元の入力メソッド(Microsoft IME など)を選ぶか、uninstall.ps1 を実行します。状態は status.ps1 で確かめられます。'
-    Write-Host '入力できなくなったときは、scripts\windows\recover.cmd(手順は docs\recovery.md)。'
+    Write-Host '入力できなくなったときは、スタートメニューの「KinaMoci の復旧」(手順は docs\recovery.md)。'
     Wait-Enter
     # 管理者のウィンドウから直接動かしたとき(昇格し直していないとき)は、ここで仕上げをする
     if (-not $Elevated) { Complete-Install 0 }

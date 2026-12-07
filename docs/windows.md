@@ -26,7 +26,7 @@ cargo build --release -p kinamoci-tsf -p kinamoci-server   # DLL・サーバー�
 scripts\windows\sandbox.ps1                      # (1) 最初は、サンドボックスの中で登録して試す
 scripts\windows\install.ps1                      # (2) 問題がなければ、本体に登録する(管理者権限。昇格を求められる)
 scripts\windows\status.ps1                       # 登録の状態を調べる(読むだけ。管理者権限は要らない)
-scripts\windows\uninstall.ps1                    # 登録を消す(-Clean で、コピーした DLL のフォルダも消す)
+scripts\windows\uninstall.ps1                    # 登録を消す(-Clean で、コピーしたもの・スタートメニュー・「アプリと機能」の項目も消す)
 scripts\windows\recover.cmd                      # 入力できなくなったとき(docs\recovery.md)
 ```
 
@@ -68,4 +68,4 @@ scripts\windows\recover.cmd                      # 入力できなくなった�
 
 ## まだないもの(あとの PR)
 
-候補ウィンドウ、学習、言語モデルでの並べ替え、設定画面のインストール、全角英数などのほかの入力モード、変換・無変換などのキー、32 ビットのアプリへの対応。
+学習、言語モデルでの並べ替え、全角英数などのほかの入力モード、変換・無変換などのキー、32 ビットのアプリへの対応。
