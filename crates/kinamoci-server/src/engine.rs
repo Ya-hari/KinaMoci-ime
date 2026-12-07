@@ -1,11 +1,15 @@
 //! 変換エンジン(辞書と連接表からの変換器)の読み込み。サーバーが起動したら、別のスレッドで行う。
 //!
-//! 辞書は mmap で開くので、読み込みは速い(辞書だけで、起動 0.06 秒・メモリ 74MB という測定がある)。言語モデルは、まだ使わない。
+//! 辞書は mmap で開くので、読み込みは速い(辞書だけで、起動 0.06 秒・メモリ 74MB という測定がある)。
+//! 言語モデルは、変換器を使えるようにしたあとで読んで、付ける(語彙の表を作るので、0.5 秒ほどかかる)。
+//! 言語モデルがなくても、読めなくても、辞書だけで変換できる。
 
 use std::path::Path;
 
 use kinamoci_core::Converter;
 use kinamoci_core::penalty::Penalties;
+use kinamoci_core::rerank::DEFAULT_WEIGHT;
+use kinamoci_dict::ngram::NgramModel;
 use kinamoci_dict::{Connection, Dictionary};
 use kinamoci_ipc::protocol::DictionaryInfo;
 
@@ -17,6 +21,9 @@ pub const DICTIONARY_FILES: &[(&str, &str, &str)] = &[
     ("base-mozc.kmdic", "mozc", "Mozc"),
     ("sudachi.kmdic", "sudachi", "Sudachi(名詞)"),
 ];
+
+/// 言語モデルのファイル名(なくてもよい)。
+pub const LANGUAGE_MODEL_FILE: &str = "lm.kmlm";
 
 /// 読み込んだエンジン。
 pub struct Loaded {
@@ -66,9 +73,43 @@ pub fn load(data_dir: &Path) -> Result<Loaded, String> {
     })
 }
 
+/// `data_dir` に言語モデルがあれば、読んで変換器に付ける。付けたら `true`、ファイルがなければ `false`。
+pub fn load_language_model(data_dir: &Path, converter: &Converter) -> Result<bool, String> {
+    let path = data_dir.join(LANGUAGE_MODEL_FILE);
+    if !path.exists() {
+        return Ok(false);
+    }
+    let model = NgramModel::open(&path)
+        .map_err(|e| format!("言語モデル {} を開けません: {e}", path.display()))?;
+    Ok(converter.attach_language_model(model, DEFAULT_WEIGHT))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_language_model_is_optional() {
+        use kinamoci_dict::ngram::NgramBuilder;
+
+        let dir = std::env::temp_dir().join(format!("kinamoci-server-lm-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let converter = kinamoci_core::testutil::mini();
+        // ファイルがない
+        assert_eq!(load_language_model(&dir, &converter), Ok(false));
+        // 壊れたファイル
+        std::fs::write(dir.join(LANGUAGE_MODEL_FILE), b"broken").unwrap();
+        let message = load_language_model(&dir, &converter).unwrap_err();
+        assert!(message.contains(LANGUAGE_MODEL_FILE), "{message}");
+        // 読めるファイル
+        let vocab = ["<unk>", "<s>", "</s>"].map(String::from).to_vec();
+        let bytes = NgramBuilder::new(vocab).unwrap().build().unwrap();
+        std::fs::write(dir.join(LANGUAGE_MODEL_FILE), bytes).unwrap();
+        assert_eq!(load_language_model(&dir, &converter), Ok(true));
+        drop(converter);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn missing_files_give_readable_errors() {

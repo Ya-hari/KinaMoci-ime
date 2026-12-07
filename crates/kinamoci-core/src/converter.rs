@@ -6,7 +6,9 @@
 //! 不自然な並び方には、ペナルティ([`crate::penalty`])も足す。
 
 use std::fmt;
+use std::sync::OnceLock;
 
+use kinamoci_dict::ngram::NgramModel;
 use kinamoci_dict::{Connection, Dictionary};
 
 use crate::lattice::{Lattice, Node, Origin, UnknownWord};
@@ -84,6 +86,8 @@ pub struct Converter {
     unknown: UnknownWord,
     penalties: Penalties,
     pos_kinds: PosKinds,
+    /// 並べ替えに使う言語モデルと重み。あとから 1 度だけ付ける(`crate::rerank`)
+    pub(crate) language_model: OnceLock<(NgramModel, f64)>,
 }
 
 impl Converter {
@@ -123,6 +127,7 @@ impl Converter {
             connection,
             unknown,
             penalties: Penalties::default(),
+            language_model: OnceLock::new(),
         })
     }
 

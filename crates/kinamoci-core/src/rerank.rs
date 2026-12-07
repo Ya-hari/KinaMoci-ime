@@ -14,6 +14,13 @@ use kinamoci_dict::ngram::NgramModel;
 
 use crate::converter::{Conversion, Converter};
 
+/// 対話の変換で使う重み。段階 4 の言語モデルで、自分のテストセットの 1 位が、言語モデルなしより
+/// 下がらない重みのうちで選んだ(`docs/corpus.md`)。
+pub const DEFAULT_WEIGHT: f64 = 0.5;
+
+/// 対話の変換で、並べ替える候補の数。
+pub const CANDIDATES: usize = 50;
+
 /// 並べ替えの設定。
 pub struct Rerank<'a> {
     pub model: &'a NgramModel,
@@ -74,14 +81,52 @@ impl Converter {
     }
 }
 
+impl Converter {
+    /// 言語モデルを付ける。そのあとの [`Converter::best`] と [`Converter::ranked`] は、並べ替えた順になる。
+    /// 付けられるのは 1 度だけ(2 度目は、何もせず `false`)。
+    ///
+    /// 辞書だけで先に変換を使えるように、変換器を共有したあとでも付けられる。
+    pub fn attach_language_model(&self, model: NgramModel, weight: f64) -> bool {
+        self.language_model.set((model, weight)).is_ok()
+    }
+
+    /// 上位 `n` 件。言語モデルが付いていれば、[`CANDIDATES`] 件を並べ替えた上位、なければ N-best。
+    pub fn ranked(&self, reading: &str, n: usize) -> Vec<Conversion> {
+        match self.language_model.get() {
+            Some((model, weight)) => {
+                let rerank = Rerank {
+                    model,
+                    weight: *weight,
+                    candidates: CANDIDATES,
+                };
+                self.nbest_reranked(reading, n, &rerank)
+                    .into_iter()
+                    .map(|r| r.conversion)
+                    .collect()
+            }
+            None => self.nbest(reading, n),
+        }
+    }
+
+    /// 1 位。言語モデルが付いていなければ、[`Converter::convert`] と同じ。
+    pub fn best(&self, reading: &str) -> Conversion {
+        if self.language_model.get().is_some()
+            && let Some(first) = self.ranked(reading, 1).into_iter().next()
+        {
+            return first;
+        }
+        self.convert(reading)
+    }
+}
+
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::testutil::mini;
     use kinamoci_dict::ngram::{BOS, EOS, NgramBuilder, UNK, vocab_key};
 
     /// 「箸」を出やすくする、小さな言語モデル。
-    fn model() -> NgramModel {
+    pub(crate) fn model() -> NgramModel {
         let vocab = vec![
             "<unk>".to_string(),
             "<s>".to_string(),
@@ -96,6 +141,20 @@ mod tests {
         b.set_unigram(3, 0.5, 1.0);
         b.set_unigram(4, 0.1, 1.0);
         NgramModel::from_bytes(b.build().unwrap()).unwrap()
+    }
+
+    #[test]
+    fn an_attached_model_changes_best_and_ranked_and_cannot_be_replaced() {
+        let converter = mini();
+        assert_eq!(converter.best("はし").text(), "橋");
+        assert_eq!(converter.ranked("はし", 3), converter.nbest("はし", 3));
+        assert!(converter.attach_language_model(model(), 1.0));
+        assert_eq!(converter.best("はし").text(), "箸");
+        assert_eq!(converter.ranked("はし", 3)[0].text(), "箸");
+        // 並べ替えのない変換は、変わらない
+        assert_eq!(converter.convert("はし").text(), "橋");
+        assert!(!converter.attach_language_model(model(), 0.0));
+        assert_eq!(converter.best("はし").text(), "箸");
     }
 
     #[test]
