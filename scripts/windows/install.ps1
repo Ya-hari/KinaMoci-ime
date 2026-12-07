@@ -168,11 +168,12 @@ try {
 
     New-Item -ItemType Directory -Force $dest | Out-Null
     try {
-        Copy-Item $Dll $target -Force
+        # 同じ版を入れ直すと、コピー先は同じフォルダになる。解除のあとでも、アプリが DLL を読み込んだままのことがあり、
+        # 使用中のファイルは上書きできないので、同じ内容なら書かない
+        [void](Copy-FileAtomic $Dll $target)
         if (-not $NoServer) {
-            Copy-Item $Server (Join-Path $dest 'kinamoci-server.exe') -Force
-            Copy-Item $Ctl (Join-Path $dest 'kinamoci-ctl.exe') -Force
-            # 設定画面は、同じ版を入れ直すときに開いていることがあるので、同じ内容なら書かない
+            [void](Copy-FileAtomic $Server (Join-Path $dest 'kinamoci-server.exe'))
+            [void](Copy-FileAtomic $Ctl (Join-Path $dest 'kinamoci-ctl.exe'))
             if ($settings) { [void](Copy-FileAtomic $settings (Join-Path $dest 'kinamoci-settings.exe')) }
             $copiedData = Sync-ServerData $DataDir $dataDest
         }
