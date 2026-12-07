@@ -21,7 +21,8 @@
 #  - 「成功」の判定は、COM のクラス・DLL のパス・TSF の入力メソッド・プロファイル・カテゴリが、全部そろっていること
 #  - サーバーが動いていれば、コピーの前に、本人のプロセスで止める(辞書は、動いているサーバーが開いたままなので、置き換えられない)。
 #    止められなければ、何も変更せずに止まる。登録が失敗したら、止めたサーバーを、元の場所から起動し直す
-#  - 登録が成功したら、本人のプロセスで、ログオンのときの起動(HKCU の Run)を登録し、サーバーを起動して、動いたかを確かめる。
+#  - 登録が成功したら、ログオンのときの起動(タスクスケジューラの \KinaMoci\。登録できなければ HKCU の Run)を登録し、
+#    本人のプロセスでサーバーを起動して、動いたかを確かめる。
 #    動かなくても、DLL は、変換なしで動く(終了コード 2 で知らせる)
 #
 # 終了コード: 0 = 登録して、サーバーも動いた / 1 = 失敗(元に戻した)/ 2 = 登録したが、サーバーは動いていない
@@ -38,7 +39,9 @@ param(
     [string]$Ctl = (Join-Path $PSScriptRoot '..\..\target\release\kinamoci-ctl.exe'),
     [string]$DataDir = (Join-Path $PSScriptRoot '..\..\build'),
     # 昇格し直した側のウィンドウで動いているとき(終わったときに、結果が読めるよう、Enter を待つ。事前の確認は、昇格の前に済んでいる)
-    [switch]$Elevated
+    [switch]$Elevated,
+    # ログオンのときの起動(タスク)を登録する相手。昇格し直すときに、使っている本人の SID を渡す
+    [string]$UserSid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
 )
 $ErrorActionPreference = 'Stop'
 . "$PSScriptRoot\common.ps1"
@@ -69,7 +72,19 @@ function Complete-Install([int]$code) {
         Write-Host '登録した DLL の隣に、サーバーが見つかりません。変換はできません(ひらがなで打てます)。' -ForegroundColor Yellow
         exit 2
     }
-    try { Set-ServerRun $installed.Server; Write-Host "ログオンのときの起動を登録しました(HKCU の Run: $RunValueName)" }
+    # ログオンのときの起動: 昇格した側が登録したタスクが、新しいサーバーを指していれば、前の Run は外す。
+    # タスクがなければ(登録に失敗した)、Run で起動する
+    try {
+        $task = Get-ServerTask
+        if ($task -and $task.Actions[0].Execute -eq $installed.Server) {
+            [void](Remove-ServerRun)
+            Write-Host "ログオンのときの起動を登録しました(タスクスケジューラの $ServerTaskPath$($task.TaskName))"
+            if ($task.State -eq 'Disabled') { Write-Host '  このタスクは、無効になっています(前の設定のまま)。ログオンのときには起動しません。' -ForegroundColor Yellow }
+        } else {
+            Set-ServerRun $installed.Server
+            Write-Host "タスクを登録できなかったので、ログオンのときの起動は、HKCU の Run($RunValueName)に登録しました。ログオンの数分後に起動することがあります。" -ForegroundColor Yellow
+        }
+    }
     catch { Write-Host "ログオンのときの起動を登録できませんでした: $_" -ForegroundColor Yellow }
     if (Start-KinaMociServer $installed.Server $installed.Ctl) {
         Write-Host "サーバーが動いています: $((Invoke-Ctl $installed.Ctl @('status')).Output)" -ForegroundColor Green
@@ -113,7 +128,7 @@ try {
     if (-not (Test-Admin)) {
         Write-Host '管理者権限が必要です。昇格して、もう一度実行します...'
         # 引数は、空白を含むパス(例: C:\Users\SHO TAKAHASHI\...)で分かれないよう、引用符で囲む
-        $argList = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$PSCommandPath`"", '-Dll', "`"$((Resolve-Path $Dll).Path)`"", '-Elevated')
+        $argList = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$PSCommandPath`"", '-Dll', "`"$((Resolve-Path $Dll).Path)`"", '-Elevated', '-UserSid', $UserSid)
         if ($AllowNoMicrosoftIme) { $argList += '-AllowNoMicrosoftIme' }
         if ($NoServer) { $argList += '-NoServer' } else {
             $argList += @('-Server', "`"$((Resolve-Path $Server).Path)`"", '-Ctl', "`"$((Resolve-Path $Ctl).Path)`"", '-DataDir', "`"$((Resolve-Path $DataDir).Path)`"")
@@ -208,6 +223,11 @@ try {
     }
 
     Write-Host "登録しました: $target" -ForegroundColor Green
+    if (-not $NoServer) {
+        # 失敗しても、登録はそのまま(本人のプロセスが、Run に登録する)
+        try { Register-ServerTask (Join-Path (Split-Path -Parent $target) 'kinamoci-server.exe') $UserSid }
+        catch { Write-Host "ログオンのときの起動のタスクを、登録できませんでした: $_" -ForegroundColor Yellow }
+    }
     Write-Host '「設定 > 時刻と言語 > 言語と地域 > 日本語 > キーボードの追加」か、Win+Space で、「日本語 - KinaMoci」を選びます。'
     Write-Host '元に戻すには、Win+Space で元の入力メソッド(Microsoft IME など)を選ぶか、uninstall.ps1 を実行します。状態は status.ps1 で確かめられます。'
     Write-Host '入力できなくなったときは、scripts\windows\recover.cmd(手順は docs\recovery.md)。'

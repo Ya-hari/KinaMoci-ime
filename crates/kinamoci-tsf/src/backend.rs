@@ -28,6 +28,7 @@ use kinamoci_ipc::protocol::PROTOCOL_VERSION;
 pub const REQUEST_TIMEOUT: Duration = Duration::from_millis(200);
 
 /// つなぎ直しに失敗したあと、次に試すまでの間(1 回目の失敗のあと、2 回目のあと、3 回目のあと)。4 回目の失敗で、あきらめる。
+/// パイプがない(サーバーがまだ動いていない)ときは、あきらめず、同じ間のあと 60 秒ごとに試し続ける。
 pub const RETRY_DELAYS: [Duration; 3] = [
     Duration::from_secs(5),
     Duration::from_secs(30),
@@ -87,6 +88,8 @@ pub struct Backend<C: Connector> {
     /// 逃げ道に落ちたとき、まだ確定していない文字(次のキー、または `commit` で確定する)
     pending: Option<String>,
     failures: u32,
+    /// パイプがなかった回数(次に試すまでの間を決める。あきらめる回数には数えない)
+    absences: u32,
     retry_at: Option<Instant>,
     gave_up: bool,
     /// サーバーを起動した回数と、最後に起動した時刻
@@ -112,6 +115,7 @@ impl<C: Connector> Backend<C> {
             shown: None,
             pending: None,
             failures: 0,
+            absences: 0,
             retry_at: None,
             gave_up: false,
             launches: 0,
@@ -150,6 +154,7 @@ impl<C: Connector> Backend<C> {
         self.shown = None;
         self.pending = None;
         self.failures = 0;
+        self.absences = 0;
         self.retry_at = None;
         self.gave_up = false;
         self.launches = 0;
@@ -327,6 +332,14 @@ impl<C: Connector> Backend<C> {
         }
     }
 
+    /// パイプがない。ログオンの直後や、起動できないアプリ(AppContainer)では、サーバーはあとから現れるので、あきらめない。
+    fn note_absent(&mut self) {
+        let last = RETRY_DELAYS.len() - 1;
+        let delay = RETRY_DELAYS[(self.absences as usize).min(last)];
+        self.absences = self.absences.saturating_add(1);
+        self.retry_at = Some(self.connector.now() + delay);
+    }
+
     /// 確定待ちの文字を、確定する。いま来たキーが、文字なら、その文字は、新しい入力として始める
     /// (確定のあとに文字を打つ、ふつうの流れを止めないため)。文字以外のキーは、捨てる(入力中のキーの、ふつうの意味を、再現できないため)。
     fn flush_pending(&mut self, text: String, event: &KeyEvent) -> Output {
@@ -375,6 +388,7 @@ impl<C: Connector> Backend<C> {
                 self.remote = Some(remote);
                 self.mode_synced = true;
                 self.failures = 0;
+                self.absences = 0;
                 self.retry_at = None;
             }
             Err(failure) => {
@@ -383,6 +397,8 @@ impl<C: Connector> Backend<C> {
                 if failure.not_found && self.try_launch() {
                     // 起動を始めた。待たずに、Local で続ける。少しあとに、つなぎ直す(失敗の回数には、数えない)
                     self.retry_at = Some(self.connector.now() + AFTER_LAUNCH_DELAY);
+                } else if failure.not_found {
+                    self.note_absent();
                 } else {
                     self.note_failure();
                 }

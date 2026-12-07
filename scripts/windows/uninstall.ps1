@@ -13,7 +13,7 @@
 #  - 終わったあとで、昇格する前の、本人のプロセスで、選択中の入力メソッドの記録を確かめる。使えないものを指していれば、
 #    注意(終了コード 2)にして、復旧の案内を出す
 #  - -Clean は、登録が消えたときだけ行う。サーバーの実行ファイルを消すので、先に、本人のサーバーを止める
-#  - 登録が消えたら、本人のプロセスで、ログオンのときの起動(HKCU の Run)を外して、サーバーを止める。設定(%APPDATA%\KinaMoci)は消さない
+#  - 登録が消えたら、ログオンのときの起動(タスクスケジューラの \KinaMoci\ と、HKCU の Run)を外して、サーバーを止める。設定(%APPDATA%\KinaMoci)は消さない
 #
 # 終了コード: 0 = 消えた / 1 = 失敗(登録が残った、など)/ 2 = 消えたが、選択中の入力メソッドの記録に注意がある
 #
@@ -40,6 +40,7 @@ function Stop-ServerSide {
 
 # 登録を消したあとの、本人側の後片付け: ログオンのときの起動を外して、サーバーを止める。
 function Remove-ServerSide {
+    # タスクは、昇格した側(Invoke-Unregister のあと)で消す。ここは、前の版の Run
     try { if (Remove-ServerRun) { Write-Host 'ログオンのときの起動を外しました(HKCU の Run)。' } }
     catch { Write-Host "ログオンのときの起動を外せませんでした: $_" -ForegroundColor Yellow }
     Stop-ServerSide
@@ -125,6 +126,8 @@ try {
 
     if (-not $Elevated -and $Clean) { Stop-ServerSide }
     Invoke-Unregister
+    try { if ((Remove-ServerTasks) -gt 0) { Write-Host 'ログオンのときの起動を外しました(タスクスケジューラの \KinaMoci\)。' } }
+    catch { Write-Host "ログオンのときの起動のタスクを消せませんでした: $_(タスクスケジューラの KinaMoci フォルダから消してください)" -ForegroundColor Yellow }
 
     if ($Clean) {
         $root = Join-Path $env:ProgramFiles 'KinaMoci'

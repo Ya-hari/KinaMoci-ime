@@ -141,6 +141,47 @@ function Get-ServerRun([string]$runKey = $RunKeyPath) {
     return $null
 }
 
+# ログオンのときの起動は、タスクスケジューラのタスク(フォルダ \KinaMoci\。ユーザーごとに 1 つ)。
+# HKCU の Run は、Windows が数分後回しにすることがあるので、タスクを登録できなかったときの代わりにだけ使う。
+$ServerTaskPath = '\KinaMoci\'
+
+function Get-ServerTaskName([string]$userSid) { return "Server-$userSid" }
+
+# タスクの中身を作る(登録はしない)。本人の権限で、ログオンのときに、時間の制限なしで動かす。
+function New-ServerTaskDefinition([string]$serverExe, [string]$account) {
+    $action = New-ScheduledTaskAction -Execute $serverExe
+    $trigger = New-ScheduledTaskTrigger -AtLogOn -User $account
+    $principal = New-ScheduledTaskPrincipal -UserId $account -LogonType Interactive -RunLevel Limited
+    $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries `
+        -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances IgnoreNew -Priority 6
+    return New-ScheduledTask -Action $action -Trigger $trigger -Principal $principal -Settings $settings `
+        -Description 'KinaMoci の変換サーバーを、ログオンのときに起動します。自動で起動したくないときは、このタスクを無効にします。'
+}
+
+# タスクを登録する(管理者で呼ぶ)。利用者が無効にしていたら、無効のままにする。
+function Register-ServerTask([string]$serverExe, [string]$userSid) {
+    $name = Get-ServerTaskName $userSid
+    $old = Get-ScheduledTask -TaskPath $ServerTaskPath -TaskName $name -ErrorAction SilentlyContinue
+    $account = ([Security.Principal.SecurityIdentifier]$userSid).Translate([Security.Principal.NTAccount]).Value
+    $task = New-ServerTaskDefinition $serverExe $account
+    Register-ScheduledTask -TaskPath $ServerTaskPath -TaskName $name -InputObject $task -Force | Out-Null
+    if ($old -and $old.State -eq 'Disabled') {
+        Disable-ScheduledTask -TaskPath $ServerTaskPath -TaskName $name | Out-Null
+    }
+}
+
+# このユーザーのタスク(なければ $null)。
+function Get-ServerTask([string]$userSid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value) {
+    return Get-ScheduledTask -TaskPath $ServerTaskPath -TaskName (Get-ServerTaskName $userSid) -ErrorAction SilentlyContinue
+}
+
+# 全ユーザーの KinaMoci のタスクを消す(管理者で呼ぶ。登録の解除は、全員に効くため)。消した数を返す。
+function Remove-ServerTasks {
+    $tasks = @(Get-ScheduledTask -TaskPath $ServerTaskPath -ErrorAction SilentlyContinue)
+    foreach ($t in $tasks) { Unregister-ScheduledTask -TaskPath $t.TaskPath -TaskName $t.TaskName -Confirm:$false }
+    return $tasks.Count
+}
+
 # サーバーを起動して、動き出す(パイプが開く)まで、待つ。動いたら $true。
 function Start-KinaMociServer([string]$serverExe, [string]$ctl, [int]$waitMs = 5000) {
     Start-Process -FilePath $serverExe -WindowStyle Hidden | Out-Null

@@ -116,6 +116,8 @@ function Show-Report {
     $runNames = @()
     if ($run) { $runNames = @($run.PSObject.Properties | Where-Object { $_.Name -notlike 'PS*' -and "$($_.Value)" -like '*kinamoci-server*' } | ForEach-Object { $_.Name }) }
     Write-Host "  サーバーの自動起動(HKCU の Run): $(if ($runNames.Count -gt 0) { $runNames -join '、' } else { 'なし' })"
+    $tasks = @(Get-ScheduledTask -TaskPath '\KinaMoci\' -ErrorAction SilentlyContinue)
+    Write-Host "  サーバーの自動起動(タスクスケジューラの \KinaMoci\): $(if ($tasks.Count -gt 0) { ($tasks | ForEach-Object { "$($_.TaskName)($($_.State))" }) -join '、' } else { 'なし' })"
     $ctf = @(Get-Process -Name ctfmon -ErrorAction SilentlyContinue | Where-Object { $_.SessionId -eq (Get-Process -Id $PID).SessionId })
     Write-Host "  ctfmon: $(if ($ctf.Count -gt 0) { '動いている' } else { '動いていない' })"
 
@@ -204,6 +206,14 @@ function Invoke-Step1 {
     }
 
     $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+    $task = Get-ScheduledTask -TaskPath '\KinaMoci\' -TaskName "Server-$sid" -ErrorAction SilentlyContinue
+    if ($task) {
+        try {
+            Disable-ScheduledTask -TaskPath '\KinaMoci\' -TaskName "Server-$sid" -ErrorAction Stop | Out-Null
+            Write-Host '  自動起動のタスクを、無効にしました(タスクスケジューラの \KinaMoci\。有効にすれば、元に戻ります)'
+        }
+        catch { Write-Host "  自動起動のタスクを、無効にできませんでした: $_(管理者で、もう一度実行してください)" -ForegroundColor Yellow }
+    }
     if (Send-ServerShutdown "kinamoci-$sid-control") { Write-Host '  サーバーに、終了を頼みました' }
     Start-Sleep -Seconds 2
     foreach ($p in @(Get-OurServers)) {

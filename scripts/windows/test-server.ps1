@@ -89,6 +89,17 @@ try {
     Check (Remove-ServerRun $runKey) '外す($true)'
     Check ($null -eq (Get-ServerRun $runKey)) '外したあとは、なし'
 
+    Write-Host '== ログオンのときのタスクの中身(登録はしない)'
+    $account = [Security.Principal.WindowsIdentity]::GetCurrent().Name
+    $def = New-ServerTaskDefinition $exe $account
+    Check ($def.Actions[0].Execute -eq $exe) '空白を含むパスが、そのまま入る'
+    Check ($def.Principal.RunLevel -eq 'Limited') '管理者の権限では動かさない'
+    Check ($def.Principal.LogonType -eq 'Interactive') 'ログオンしている本人として動く'
+    Check ($def.Settings.ExecutionTimeLimit -eq 'PT0S') '時間の制限なし(既定の 3 日で止められない)'
+    Check (-not $def.Settings.DisallowStartIfOnBatteries) '電池でも起動する'
+    Check (-not $def.Settings.StopIfGoingOnBatteries) '電池に切り替わっても止めない'
+    Check (-not $def.Settings.Hidden) 'タスク スケジューラに見える(利用者が無効にできる)'
+
     Write-Host '== ctl がないとき'
     Check ((Invoke-Ctl (Join-Path $tmp 'none.exe') @('status')).Code -eq -1) 'Invoke-Ctl は、コード -1'
     Check ($null -eq (Test-ServerRunning (Join-Path $tmp 'none.exe'))) '動いているかは、分からない($null)'

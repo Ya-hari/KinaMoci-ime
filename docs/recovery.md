@@ -24,7 +24,7 @@ scripts\windows\recover.ps1 -Step 1,2        # 指定した段を実行する(�
 
 | 段 | すること | 管理者権限 | 取り消し方 |
 |---|---|---|---|
-| 1 | 緊急停止のファイル(`%LOCALAPPDATA%\KinaMoci\disable`。管理者なら、`%ProgramFiles%\KinaMoci\disable` も)を作る。サーバーを止める。サーバーの自動起動(HKCU の Run)を外す | 不要 | `disable` を消す |
+| 1 | 緊急停止のファイル(`%LOCALAPPDATA%\KinaMoci\disable`。管理者なら、`%ProgramFiles%\KinaMoci\disable` も)を作る。サーバーを止める。サーバーの自動起動を外す(タスクスケジューラのタスクを無効にし、HKCU の Run を消す) | 不要 | `disable` を消す |
 | 2 | **変更の前に、いまの設定を退避する。** Microsoft IME を、日本語の言語リストに足し、既定の入力メソッドにする | 不要 | 退避のファイルから、手で戻す(下) |
 | 3 | `ctfmon` を起動し直す | 不要 | なし(起動し直すだけ) |
 | 4 | KinaMoci の登録を消す(`regsvr32 /u`。残ったキーは、直接消す。DLL がなくても動く) | 必要(足りなければ昇格する) | `install.ps1` で、もう一度登録する |
@@ -55,3 +55,17 @@ scripts\windows\recover.ps1 -Step 1,2        # 指定した段を実行する(�
 
 - `install.ps1` が、`recover.cmd`・`recover.ps1` を `%ProgramFiles%\KinaMoci\recovery\` にコピーし、スタートメニューにショートカットを置くこと(登録と解除の PR)
 - インストール前の設定を自動で退避し、解除のあとに戻すこと(退避と復元の PR)
+
+## サーバーの自動起動を止める
+
+変換サーバーは、ログオンのときに、タスクスケジューラのタスクで起動する(Windows の「スタートアップ アプリ」の一覧には、**出ない**)。
+
+1. 「タスク スケジューラ」(`taskschd.msc`)を開く
+2. 「タスク スケジューラ ライブラリ」の `KinaMoci` を選ぶ
+3. `Server-<自分の SID>` を右クリックして「無効」。管理者の確認が要ることがある。戻すときは「有効」
+
+- 無効にした設定は、`install.ps1` で更新しても、そのまま
+- **無効にしても、KinaMoci で打ち始めると、DLL がサーバーを起動する。** KinaMoci ごと止めたいときは、Win+Space で別の入力メソッドを選ぶか、上の緊急停止のファイルを使う
+- いまの状態は、`scripts\windows\status.ps1` の「6.」で確かめられる
+- タスクを登録できなかったときは、代わりに HKCU の Run(`KinaMociServer`)に登録する。こちらは「スタートアップ アプリ」に出る。Windows が、ログオンの数分後まで起動を遅らせることがある
+

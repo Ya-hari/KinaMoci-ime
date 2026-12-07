@@ -193,7 +193,7 @@ Windows の仮想キーコードには、依存しない形で送る(DLL が、`
   1. **TSF の登録に、`GUID_TFCAT_TIPCAP_IMMERSIVESUPPORT`(`{13A016DF-560B-46CD-947A-4C3AF1E0E35D}`)を足す(0.1.0 に入れた。実装済み)。** 入っていないと、TSF は、AppContainer のアプリに、DLL を読み込まない(スタートメニューの検索窓で、日本語が入らなかった原因)
   2. パイプに、AppContainer がつなげるアクセス権(上)
   3. DLL とサーバーを置くフォルダを、AppContainer が読めて、実行できるようにする。`%ProgramFiles%` の既定のアクセス権には、`ALL APPLICATION PACKAGES` の読み取りと実行が入っている(この PC で確認済み)ので、`%ProgramFiles%\KinaMoci\` に置けば、追加の設定は要らない
-  4. **AppContainer のアプリは、プロセスを起動できない。** DLL が、サーバーを自動起動する方法は、使えない。そこで、**ログオンのときにも、サーバーを起動する**(`HKCU\Software\Microsoft\Windows\CurrentVersion\Run`。`install.ps1` が登録し、`uninstall.ps1` が消す)。AppContainer のアプリは、そのサーバーに、つなぐだけにする
+  4. **AppContainer のアプリは、プロセスを起動できない。** DLL が、サーバーを自動起動する方法は、使えない。そこで、**ログオンのときにも、サーバーを起動する**(タスクスケジューラの `\KinaMoci\`。`install.ps1` が登録し、`uninstall.ps1` が消す。登録できなければ `HKCU` の `Run`)。`Run` だけだと、Windows が起動を数分後まで遅らせることがあった(実機で 4 分)。AppContainer のアプリは、そのサーバーに、つなぐだけにする。パイプがない間は、DLL はあきらめず、5 秒・30 秒のあと 60 秒ごとに試す(打鍵のとき)。自動起動の止め方は [recovery.md](recovery.md)
   - AppContainer のアプリでは、DLL が `%LOCALAPPDATA%\KinaMoci\` に書けない(アプリごとの別の場所を指す)。ログは、書けなくても、エラーにしない(いまの作りのまま)
   - **候補ウィンドウ(PR 4)が、ストアアプリで出るかは、PR 4 で確かめる。** サーバーが、自分の窓として描くので、デスクトップ表示のアプリでは出るはずだが、全画面のアプリでは、アプリ側に描かせる方式(`ITfUIElementMgr`)が要るかもしれない
 - **`install.ps1`:** サーバーと辞書もコピーする。置き場所は次のとおり。古いサーバーが動いたままだと、新しい DLL が、古いサーバーとつながるので、登録のときに、管理用パイプの `Shutdown` で止める
