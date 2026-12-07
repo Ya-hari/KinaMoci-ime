@@ -50,7 +50,7 @@ gh attestation verify .\KinaMoci-<版>-windows-x64.zip --repo Ya-hari/KinaMoci-i
 |---|---|
 | 状態を調べる | `status.cmd` |
 | 新しい版にする | 新しい zip を展開して、`install.cmd` |
-| 解除する | `uninstall.cmd`(登録と、`%ProgramFiles%\KinaMoci` にコピーしたものを消す) |
+| 解除する | `uninstall.cmd`(登録、サーバーの自動起動、`%ProgramFiles%\KinaMoci` にコピーしたものを消す) |
 
 解除しても、`%LOCALAPPDATA%\KinaMoci`(設定・学習・ログ)は残ります。不要なら、手で消してください。
 
