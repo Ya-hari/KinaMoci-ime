@@ -5,7 +5,7 @@
 //! 変換には、変換器(`Converter`)を、呼び出しごとに渡す(サーバーが、読み込み終わった変換器を渡す。まだなら `None`)。
 //!
 //! 変換は、文節ごとに行う。文全体の 1 位の並び方を、文節(自立語 + 付属語。[`crate::bunsetsu`])に分け、
-//! 文節ごとに候補を出す。←→ で文節を移り、Shift+←→ で、いまの文節の長さを変える。
+//! 文節ごとに候補を出す。←→・Home・End で文節を移り、Shift+←→ で、いまの文節の長さを変える。
 
 use std::sync::Arc;
 
@@ -440,6 +440,9 @@ enum Action {
     /// 前・次の文節へ移る
     PrevClause,
     NextClause,
+    /// 最初・最後の文節へ移る
+    FirstClause,
+    LastClause,
     /// いまの文節を、1 文字短く・長くする
     ShrinkClause,
     ExtendClause,
@@ -575,6 +578,8 @@ impl Session {
                     Key::Right if shift => Action::ExtendClause,
                     Key::Left => Action::PrevClause,
                     Key::Right => Action::NextClause,
+                    Key::Home if !shift => Action::FirstClause,
+                    Key::End if !shift => Action::LastClause,
                     Key::Space | Key::Tab if shift => Action::PrevCandidate,
                     Key::Space | Key::Tab | Key::Down => Action::NextCandidate,
                     Key::Up => Action::PrevCandidate,
@@ -670,13 +675,15 @@ impl Session {
                 }
                 self.shown()
             }
-            Action::PrevClause | Action::NextClause => {
+            Action::PrevClause | Action::NextClause | Action::FirstClause | Action::LastClause => {
                 if let State::Converting { clauses, focus } = &mut self.state {
-                    if action == Action::PrevClause {
-                        *focus = focus.saturating_sub(1);
-                    } else {
-                        *focus = (*focus + 1).min(clauses.len() - 1);
-                    }
+                    let last = clauses.len() - 1;
+                    *focus = match action {
+                        Action::PrevClause => focus.saturating_sub(1),
+                        Action::NextClause => (*focus + 1).min(last),
+                        Action::FirstClause => 0,
+                        _ => last,
+                    };
                 }
                 self.shown()
             }
@@ -1243,7 +1250,6 @@ mod tests {
         for event in [
             KeyEvent::new(Key::Delete),
             KeyEvent::new(Key::PageUp),
-            KeyEvent::new(Key::End),
             KeyEvent::with(
                 Key::Char('v'),
                 Modifiers {
@@ -1309,6 +1315,21 @@ mod tests {
         assert!(s.is_composing());
         key(&mut s, Key::Left, Some(&engine));
         assert_eq!(focus(&s), 1);
+    }
+
+    #[test]
+    fn home_and_end_jump_to_the_first_and_last_clause_without_committing() {
+        let engine = mini();
+        let mut s = converting_sentence(&engine);
+        let out = key(&mut s, Key::End, Some(&engine));
+        assert!(out.consumed && out.committed.is_none());
+        assert_eq!(s.clauses().unwrap().1, 2);
+        assert_eq!(out.preedit.unwrap().cursor, 10);
+        let out = key(&mut s, Key::Home, Some(&engine));
+        assert!(out.consumed && out.committed.is_none());
+        assert_eq!(s.clauses().unwrap().1, 0);
+        assert_eq!(out.preedit.unwrap().cursor, 3);
+        assert!(s.is_composing());
     }
 
     #[test]
