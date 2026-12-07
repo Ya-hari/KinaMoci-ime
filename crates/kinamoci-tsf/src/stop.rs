@@ -26,7 +26,10 @@ pub enum Probe {
 pub fn probe(path: &Path) -> Probe {
     match std::fs::metadata(path) {
         Ok(_) => Probe::Present,
-        Err(e) if e.kind() == ErrorKind::NotFound => Probe::Absent,
+        // 途中がファイルのとき(Linux では `NotADirectory`、Windows では `NotFound`)も、そのファイルは、ないと分かる
+        Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {
+            Probe::Absent
+        }
         Err(_) => Probe::Unknown,
     }
 }
@@ -187,7 +190,10 @@ mod tests {
         assert_eq!(probe(&file), Probe::Absent);
         std::fs::write(&file, "").unwrap();
         assert_eq!(probe(&file), Probe::Present);
-        // フォルダの中に、ファイルがあるつもりで調べる(「パスが解決できない」でも、「ない」と分かる)
+        // フォルダがない
+        assert_eq!(probe(&dir.join("no-such").join("disable")), Probe::Absent);
+        // ファイルを、フォルダのつもりでたどる(OS によって、エラーの種類が違う)
+        assert_eq!(probe(&file.join("disable")), Probe::Absent);
         assert_eq!(probe(&file.join("x").join("disable")), Probe::Absent);
         let _ = std::fs::remove_dir_all(&dir);
     }
