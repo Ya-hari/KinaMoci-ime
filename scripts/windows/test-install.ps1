@@ -93,7 +93,7 @@ try {
     # appentry.ps1 は、最後に読み込まれるので、ここに足すと、全部の置き換えが効く
     [IO.File]::AppendAllText((Join-Path $pkg 'scripts\windows\appentry.ps1'), $mocks, (New-Object Text.UTF8Encoding $false))
     foreach ($f in 'bin\kinamoci_tsf.dll', 'bin\kinamoci-server.exe', 'bin\kinamoci-ctl.exe', 'bin\kinamoci-settings.exe',
-        'data\base-mozc.kmdic', 'data\sudachi.kmdic', 'data\mozc.kmcon', 'docs\recovery.md', 'licenses\data\NOTICE', 'SOURCE.txt', 'kinamoci.ico') {
+        'data\base-mozc.kmdic', 'data\sudachi.kmdic', 'data\mozc.kmcon', 'data\lm.kmlm', 'docs\recovery.md', 'licenses\data\NOTICE', 'SOURCE.txt', 'kinamoci.ico') {
         Set-Content -LiteralPath (Join-Path $pkg $f) -Value $f -Encoding ASCII
     }
     Set-Content -LiteralPath (Join-Path $pkg 'VERSION') -Value '9.8.7' -Encoding ASCII
@@ -125,7 +125,7 @@ try {
     Check (($entry.NoModify -eq 1) -and ($entry.NoRepair -eq 1) -and ($entry.EstimatedSize -ge 1)) '変更と修復は出さない。大きさがある'
     Check ($entry.DisplayIcon -eq (Join-Path $installRoot 'kinamoci.ico')) 'アイコン'
     foreach ($f in 'scripts\uninstall.ps1', 'scripts\status.ps1', 'scripts\common.ps1', 'scripts\server.ps1', 'scripts\appentry.ps1',
-        'recovery\recover.cmd', 'recovery\recover.ps1', 'docs\recovery.md', 'licenses\data\NOTICE', 'licenses\SOURCE.txt', 'data\sudachi.kmdic') {
+        'recovery\recover.cmd', 'recovery\recover.ps1', 'docs\recovery.md', 'licenses\data\NOTICE', 'licenses\SOURCE.txt', 'data\sudachi.kmdic', 'data\lm.kmlm') {
         Check (Test-Path -LiteralPath (Join-Path $installRoot $f)) "コピーした: $f"
     }
     $dll = Get-Content -LiteralPath (Join-Path $tmp 'registered.txt') -TotalCount 1

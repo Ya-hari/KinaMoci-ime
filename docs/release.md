@@ -8,6 +8,8 @@
 
 3 が失敗したら、GitHub の画面で「Re-run failed jobs」を押す。
 
+言語モデル(`lm.kmlm`)は、ここでは作らない。モデル専用のリリース `lm-v1` から取得して、SHA-256 を照合してから入れる([corpus.md](corpus.md) の「配るモデル」。値は `release.yml` にもある)。
+
 版は、`Cargo.toml` の `workspace.package.version` と、`Cargo.lock` の KinaMoci の crate を、release-please が書き換える。
 
 ## 最初に必要な、リポジトリの設定
@@ -33,6 +35,7 @@
 ```powershell
 cargo build --release -p kinamoci-tsf -p kinamoci-server -p kinamoci-settings -p kinamoci-dictool
 # 辞書を build\ に作る(README の「辞書を作る」)
+gh release download lm-v1 --repo Ya-hari/KinaMoci-ime --pattern lm.kmlm --dir build   # 言語モデル
 cargo about generate --workspace --locked --fail -o THIRD-PARTY-LICENSES.html packaging/about.hbs   # cargo install cargo-about --version 0.9.3 --locked --features cli
 packaging\package.ps1 -Version 0.1.0 -ThirdPartyLicenses THIRD-PARTY-LICENSES.html          # dist\ にできる
 ```

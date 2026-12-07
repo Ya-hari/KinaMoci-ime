@@ -67,6 +67,16 @@ jobs:
           target/release/kinamoci-dictool.exe import-mozc
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           target/release/kinamoci-dictool.exe import-sudachi
+      - name: 言語モデルを取得して、照合する
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          # docs/corpus.md の「配るモデル」と同じ値。モデルを替えるときは、タグと一緒に直す
+          LM_TAG: lm-v1
+          LM_SHA256: e3e6e20bc6383570ce5224a0bef09da38211b698525f79fba142f5271694d3dc
+        run: |
+          gh release download "$LM_TAG" --repo "$GITHUB_REPOSITORY" --pattern lm.kmlm --dir build
+          echo "$LM_SHA256  build/lm.kmlm" | sha256sum --check --strict -
       - name: 依存している crate のライセンスの一覧を作る
         run: cargo about generate --workspace --locked --fail -o THIRD-PARTY-LICENSES.html packaging/about.hbs
       - name: zip を作る

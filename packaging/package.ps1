@@ -4,6 +4,7 @@
 # 使い方(リポジトリのルートで):
 #   cargo build --release -p kinamoci-tsf -p kinamoci-server -p kinamoci-settings -p kinamoci-dictool
 #   (build\ に辞書を作る。README の「辞書を作る」)
+#   gh release download lm-v1 --pattern lm.kmlm --dir build   (言語モデル。docs\corpus.md の「配るモデル」)
 #   cargo about generate --workspace --locked -o THIRD-PARTY-LICENSES.html packaging/about.hbs
 #   packaging\package.ps1 -Version 0.1.0 -ThirdPartyLicenses THIRD-PARTY-LICENSES.html
 param(
@@ -42,7 +43,7 @@ foreach ($b in $binaries) {
     if ($text -match '(?i)vcruntime140|msvcp140') { throw "$b が Visual C++ のランタイムに依存しています(RUSTFLAGS を設定せずにビルドしてください)" }
 }
 
-$data = 'base-mozc.kmdic', 'sudachi.kmdic', 'mozc.kmcon'
+$data = 'base-mozc.kmdic', 'sudachi.kmdic', 'mozc.kmcon', 'lm.kmlm'
 foreach ($d in $data) { Add-File (Join-Path $DataDir $d) "data\$d" }
 
 foreach ($s in 'install.ps1', 'uninstall.ps1', 'status.ps1', 'recover.ps1', 'recover.cmd', 'common.ps1', 'server.ps1', 'appentry.ps1') {
@@ -78,8 +79,8 @@ try {
     [Console]::OutputEncoding = $previous
 }
 $header = @(
-    '# 辞書のライセンス', '',
-    '`data\` の辞書と連接表の出典です。同梱が必要な文書は、`licenses\data\` にあります。', ''
+    '# 辞書と言語モデルのライセンス', '',
+    '`data\` の辞書・連接表・言語モデル(lm.kmlm)の出典です。同梱が必要な文書は、`licenses\data\` にあります。', ''
 )
 [IO.File]::WriteAllLines((Join-Path $pkg 'licenses\DATA-LICENSES.md'), [string[]]($header + $markdown))
 

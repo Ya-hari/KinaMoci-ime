@@ -67,7 +67,7 @@ try {
     $size = Get-ServerDataSize $src $data
     Check ($size -gt 0) '空の場所には、全部のコピーが要る'
     $copied = Sync-ServerData $src $data
-    Check ($copied.Count -eq 3) '3 つ、コピーする'
+    Check ($copied.Count -eq 4) '4 つ、コピーする'
     Check ((Get-ServerDataSize $src $data) -eq 0) 'そろえたあとは、コピーが要らない'
     Check ((Sync-ServerData $src $data).Count -eq 0) 'もう一度は、何もコピーしない'
     Set-Content -LiteralPath (Join-Path $src 'sudachi.kmdic') -Value 'new sudachi content' -Encoding ASCII

@@ -7,6 +7,7 @@
 - x64 の Windows(ARM64 は対象外)
 - 日本語の言語リストに Microsoft IME があること(なければ、何も変更せずに止まります)
 - 管理者の権限(登録のときに、確認が出ます)
+- 空き容量: 入れたあとで約 300 MB(辞書と言語モデルが約 260 MB)。入れる間は、展開したファイルの分も要ります(ウィザードは、一時フォルダに展開します)
 
 ## 1. 取得して、確かめる
 
@@ -62,4 +63,4 @@ gh attestation verify .\KinaMoci-<版>-windows-x64.zip --repo Ya-hari/KinaMoci-i
 
 ## ライセンス
 
-KinaMoci は MIT OR Apache-2.0、設定画面は GPL バージョン 3 です。辞書は元データごとのライセンスです。全文は `%ProgramFiles%\KinaMoci\licenses`(zip では `licenses` フォルダ)、ソースコードの場所は `SOURCE.txt` にあります。
+KinaMoci は MIT OR Apache-2.0、設定画面は GPL バージョン 3 です。辞書は元データごとのライセンスです。言語モデル(`data\lm.kmlm`。Wikipedia から作った統計)は CC BY-SA 4.0 です。全文は `%ProgramFiles%\KinaMoci\licenses`(zip では `licenses` フォルダ)、ソースコードの場所は `SOURCE.txt` にあります。

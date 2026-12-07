@@ -22,7 +22,7 @@ KinaMoci を Windows で使うための、入力メソッド(TSF のテキスト
 ## ビルドと登録
 
 ```powershell
-cargo build --release -p kinamoci-tsf -p kinamoci-server   # DLL・サーバー・kinamoci-ctl(辞書は、先に build\ に作る)
+cargo build --release -p kinamoci-tsf -p kinamoci-server   # DLL・サーバー・kinamoci-ctl(辞書は、先に build\ に作る。言語モデル lm.kmlm も build\ に置く: docs\release.md)
 scripts\windows\sandbox.ps1                      # (1) 最初は、サンドボックスの中で登録して試す
 scripts\windows\install.ps1                      # (2) 問題がなければ、本体に登録する(管理者権限。昇格を求められる)
 scripts\windows\status.ps1                       # 登録の状態を調べる(読むだけ。管理者権限は要らない)
