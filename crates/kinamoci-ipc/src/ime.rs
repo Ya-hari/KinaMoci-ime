@@ -37,8 +37,26 @@ pub enum Key {
     End,
     PageUp,
     PageDown,
+    /// 入力モードの切り替え(半角/全角キー)
+    ToggleMode,
     /// 上のどれでもない、文字の出ないキー(ファンクションキーなど)
     Other,
+    /// このクレートが知らないキー(新しい DLL が、古いサーバーに、新しいキーを送ったとき)。`Other` と同じに扱う
+    #[serde(other)]
+    Unknown,
+}
+
+/// 入力モード。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Mode {
+    /// 直接入力(IME は何もしない)
+    Direct,
+    /// ひらがな入力
+    Hiragana,
+    /// このクレートが知らないモード
+    #[serde(other)]
+    Unknown,
 }
 
 /// 修飾キー(どれも、省略すると `false`)。
@@ -76,6 +94,9 @@ pub struct HelloResult {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CreateSessionResult {
     pub session: u64,
+    /// この Session の、最初の入力モード。省略されたら(古いサーバー)、分からない
+    #[serde(default)]
+    pub mode: Option<Mode>,
 }
 
 /// Session だけを指す引数(`DeleteSession`・`Reset`・`Commit`)。
@@ -143,6 +164,9 @@ pub struct Output {
     pub preedit: Option<Preedit>,
     #[serde(default)]
     pub notice: Option<Notice>,
+    /// キーを処理したあとの、入力モード。省略されたら(古いサーバー)、分からない
+    #[serde(default)]
+    pub mode: Option<Mode>,
 }
 
 /// 要求(`method` と `params`)。
@@ -256,8 +280,12 @@ impl<T: Read + Write> ImeClient<T> {
 
     /// Session を作る。上限(16)を超えると、`too_many_sessions`。
     pub fn create_session(&mut self) -> Result<u64, ClientError> {
-        let result: CreateSessionResult = self.call_typed(&Request::CreateSession)?;
-        Ok(result.session)
+        self.create_session_info().map(|r| r.session)
+    }
+
+    /// Session を作って、最初の入力モードも受け取る。
+    pub fn create_session_info(&mut self) -> Result<CreateSessionResult, ClientError> {
+        self.call_typed(&Request::CreateSession)
     }
 
     pub fn delete_session(&mut self, session: u64) -> Result<(), ClientError> {
@@ -436,12 +464,26 @@ mod tests {
         let bad_key = RequestMessage {
             id: 1,
             method: "SendKey".into(),
-            params: json!({"session": 1, "key": {"kind": "teleport"}}),
+            // 形が違う(`kind` がない)
+            params: json!({"session": 1, "key": {"char": "a"}}),
         };
         assert_eq!(
             Request::from_message(&bad_key).unwrap_err().code,
             ErrorCode::InvalidRequest
         );
+        // 知らない種類のキーは、エラーにせず `Unknown` として読む(新しい DLL と古いサーバーの組み合わせ)
+        let new_key = RequestMessage {
+            id: 1,
+            method: "SendKey".into(),
+            params: json!({"session": 1, "key": {"kind": "teleport"}}),
+        };
+        assert!(matches!(
+            Request::from_message(&new_key).unwrap(),
+            Request::SendKey(KeyParams {
+                key: Key::Unknown,
+                ..
+            })
+        ));
         let no_session = RequestMessage {
             id: 1,
             method: "Reset".into(),
@@ -474,11 +516,12 @@ mod tests {
                 state: PreeditState::Input,
             }),
             notice: None,
+            mode: Some(Mode::Hiragana),
         };
         let value = serde_json::to_value(&output).unwrap();
         assert_eq!(
             value,
-            json!({"consumed": true, "committed": "きょうは", "preedit": {"text": "あ", "cursor": 1, "state": "input"}, "notice": null})
+            json!({"consumed": true, "committed": "きょうは", "preedit": {"text": "あ", "cursor": 1, "state": "input"}, "notice": null, "mode": "hiragana"})
         );
         assert_eq!(serde_json::from_value::<Output>(value).unwrap(), output);
         // 項目が足りなくても読める(null と同じ)

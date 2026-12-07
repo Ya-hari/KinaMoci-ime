@@ -28,7 +28,8 @@ use windows::Win32::UI::TextServices::{
     ITfEditSession, ITfEditSession_Impl, ITfInsertAtSelection, ITfKeyEventSink,
     ITfKeyEventSink_Impl, ITfKeystrokeMgr, ITfRange, ITfTextInputProcessor_Impl,
     ITfTextInputProcessorEx, ITfTextInputProcessorEx_Impl, ITfThreadMgr, TF_AE_NONE, TF_ANCHOR_END,
-    TF_ES_READWRITE, TF_ES_SYNC, TF_IAS_NOQUERY, TF_IAS_QUERYONLY, TF_SELECTION, TF_SELECTIONSTYLE,
+    TF_ANCHOR_START, TF_ES_READWRITE, TF_ES_SYNC, TF_IAS_NOQUERY, TF_IAS_QUERYONLY, TF_SELECTION,
+    TF_SELECTIONSTYLE,
 };
 use windows::core::{BOOL, GUID, IUnknownImpl, Interface, Ref, Result, implement};
 
@@ -115,6 +116,38 @@ fn clear_display_attribute(context: &ITfContext, ec: u32, range: &ITfRange) -> R
     call!(property.Clear(ec, range))
 }
 
+/// `text` の先頭から `cursor` 文字(Unicode のコードポイント)までの、UTF-16 の長さ。TSF の位置は、UTF-16 の単位で数える。
+/// `cursor` が長さを超えていたら、文字列の終わりまで。
+fn utf16_offset(text: &str, cursor: usize) -> i32 {
+    text.chars()
+        .take(cursor)
+        .map(|c| c.len_utf16() as i32)
+        .sum()
+}
+
+/// カーソルを、範囲の先頭から `offset`(UTF-16 の単位)の位置に置く。範囲の長さを超えるときは、終わりに置く。
+fn move_caret_to(context: &ITfContext, ec: u32, range: &ITfRange, offset: i32) -> Result<()> {
+    let caret = call!(range.Clone())?;
+    call!(caret.Collapse(ec, TF_ANCHOR_START))?;
+    if offset > 0 {
+        let mut moved = 0i32;
+        // 空になった範囲の終わりを進めて、そこに畳む(`offset` が長さを超えても、範囲の終わりで止まる)
+        call!(caret.ShiftEnd(ec, offset, &mut moved, std::ptr::null()))?;
+        call!(caret.Collapse(ec, TF_ANCHOR_END))?;
+    }
+    let selection = TF_SELECTION {
+        range: ManuallyDrop::new(Some(caret)),
+        style: TF_SELECTIONSTYLE {
+            ase: TF_AE_NONE,
+            fInterimChar: false.into(),
+        },
+    };
+    let result = call!(context.SetSelection(ec, std::slice::from_ref(&selection)));
+    // `TF_SELECTION` の `range` は、自動では解放されない(`ManuallyDrop`)ので、ここで手放す
+    drop(ManuallyDrop::into_inner(selection.range));
+    result
+}
+
 /// カーソルを、範囲の終わりに置く。
 fn move_caret_to_end(context: &ITfContext, ec: u32, range: &ITfRange) -> Result<()> {
     let end = call!(range.Clone())?;
@@ -127,7 +160,6 @@ fn move_caret_to_end(context: &ITfContext, ec: u32, range: &ITfRange) -> Result<
         },
     };
     let result = call!(context.SetSelection(ec, std::slice::from_ref(&selection)));
-    // `TF_SELECTION` の `range` は、自動では解放されない(`ManuallyDrop`)ので、ここで手放す
     drop(ManuallyDrop::into_inner(selection.range));
     result
 }
@@ -139,6 +171,7 @@ fn show_preedit(
     sink: ITfCompositionSink,
     composition: Rc<RefCell<Option<ITfComposition>>>,
     text: String,
+    cursor: usize,
     atom: u32,
 ) -> Result<()> {
     let session_context = context.clone();
@@ -160,7 +193,8 @@ fn show_preedit(
         };
         call!(range.SetText(ec, 0, &wide(&text)))?;
         set_display_attribute(&context, ec, &range, atom)?;
-        move_caret_to_end(&context, ec, &range)
+        // サーバーが教えたカーソルの位置(読みの途中でも、そこに置く)
+        move_caret_to(&context, ec, &range, utf16_offset(&text, cursor))
     })
 }
 
@@ -436,7 +470,15 @@ impl TextService_Impl {
             PreeditState::Converting => converted_atom,
         };
         let sink: ITfCompositionSink = self.to_interface();
-        show_preedit(context, client_id, sink, composition, preedit.text, atom)
+        show_preedit(
+            context,
+            client_id,
+            sink,
+            composition,
+            preedit.text,
+            preedit.cursor,
+            atom,
+        )
     }
 }
 
@@ -462,5 +504,22 @@ impl ITfDisplayAttributeProvider_Impl for TextService_Impl {
 
     fn GetDisplayAttributeInfo(&self, guid: *const GUID) -> Result<ITfDisplayAttributeInfo> {
         display_attribute::find(guid)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::utf16_offset;
+
+    #[test]
+    fn the_caret_offset_counts_utf16_units() {
+        assert_eq!(utf16_offset("きょうは", 0), 0);
+        assert_eq!(utf16_offset("きょうは", 2), 2);
+        // 範囲を超えたら、終わりまで
+        assert_eq!(utf16_offset("きょうは", 99), 4);
+        // サロゲートペアの文字は、UTF-16 で 2 つ(「𠮷」は U+20BB7)
+        assert_eq!(utf16_offset("𠮷野家", 1), 2);
+        assert_eq!(utf16_offset("𠮷野家", 2), 3);
+        assert_eq!(utf16_offset("", 3), 0);
     }
 }

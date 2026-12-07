@@ -35,8 +35,20 @@ pub enum Key {
     End,
     PageUp,
     PageDown,
+    /// 入力モードの切り替え(半角/全角キー)。どのモードでも、どの状態でも、IME が受け取る
+    ToggleMode,
     /// 上のどれでもない、文字の出ないキー(ファンクションキーなど)。入力中なら、読みのまま確定して捨てる
     Other,
+}
+
+/// 入力モード。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Mode {
+    /// 直接入力。IME は、何もしない(すべてのキーを、アプリに渡す。切り替えのキーだけ、受け取る)
+    Direct,
+    /// ひらがな入力(ローマ字をひらがなにして、Space で変換する)
+    #[default]
+    Hiragana,
 }
 
 /// 修飾キー。`Char` の Shift は、文字に反映済みなので、`shift` が意味を持つのは、Shift+Space などだけ。
@@ -113,6 +125,8 @@ pub struct Output {
     /// 入力中の文字列。`None` なら、入力中ではない(あれば消す)
     pub preedit: Option<Preedit>,
     pub notice: Option<Notice>,
+    /// キーを処理したあとの、入力モード。`Session` は、いつも入れる。`None` は、「分からない」(古いサーバー)
+    pub mode: Option<Mode>,
 }
 
 impl Output {
@@ -289,12 +303,15 @@ enum Action {
     CommitSelectedThenAppend(char),
     /// 選んでいる候補で確定して、そのキーは捨てる
     CommitSelectedSwallow,
+    /// 入力モードを切り替える(入力中なら、画面に出ているとおりに確定してから)
+    ToggleMode,
 }
 
 /// 入力中の状態。1 つの入力の窓口(スレッド)につき 1 つ。
 pub struct Session {
     table: Arc<RomajiTable>,
     state: State,
+    mode: Mode,
 }
 
 impl Session {
@@ -302,7 +319,19 @@ impl Session {
         Session {
             table,
             state: State::Direct,
+            mode: Mode::default(),
         }
+    }
+
+    /// いまの入力モード。
+    pub fn mode(&self) -> Mode {
+        self.mode
+    }
+
+    /// 入力モードを決める(アプリごとの最初のモード、つなぎ直したときの合わせ直し)。入力中の状態は、そのまま。
+    /// 入力中に変えるときは、先に `commit` か `reset` を呼ぶこと。
+    pub fn set_mode(&mut self, mode: Mode) {
+        self.mode = mode;
     }
 
     /// 入力中(入力か変換)か。
@@ -351,6 +380,14 @@ impl Session {
 
     fn action(&self, event: &KeyEvent) -> Action {
         let shift = event.modifiers.shift;
+        // 切り替えのキーは、どのモード・どの状態でも受け取る
+        if event.key == Key::ToggleMode {
+            return Action::ToggleMode;
+        }
+        // 直接入力では、IME は何もしない(入力中の状態は、ない)
+        if self.mode == Mode::Direct {
+            return Action::Pass;
+        }
         match &self.state {
             State::Direct => match event.key {
                 Key::Char(c) if !event.ctrl_or_alt() && starts_input(c) => Action::Append(c),
@@ -394,8 +431,23 @@ impl Session {
 
     /// キーを処理する。`engine` は、変換に使う変換器(まだ使えなければ `None`)。
     pub fn send_key(&mut self, event: &KeyEvent, engine: Option<&Converter>) -> Output {
+        let mut out = self.process_key(event, engine);
+        out.mode = Some(self.mode);
+        out
+    }
+
+    fn process_key(&mut self, event: &KeyEvent, engine: Option<&Converter>) -> Output {
         let action = self.action(event);
         match action {
+            Action::ToggleMode => {
+                // 入力中なら、画面に出ているとおりに確定する。そのあと、モードを切り替える
+                let out = self.commit_now();
+                self.mode = match self.mode {
+                    Mode::Direct => Mode::Hiragana,
+                    Mode::Hiragana => Mode::Direct,
+                };
+                out
+            }
             Action::Pass => Output::passed(),
             Action::Append(c) => {
                 match &mut self.state {
@@ -482,6 +534,7 @@ impl Session {
                     committed: Some(reading),
                     preedit: None,
                     notice: Some(Notice::EngineNotReady),
+                    mode: None,
                 }
             }
         }
@@ -509,6 +562,7 @@ impl Session {
             committed,
             preedit: None,
             notice: None,
+            mode: None,
         }
     }
 
@@ -519,6 +573,7 @@ impl Session {
             committed: None,
             preedit: self.preedit(),
             notice: None,
+            mode: None,
         }
     }
 
@@ -529,7 +584,9 @@ impl Session {
 
     /// いま画面に出ている内容で確定する(フォーカスの移動などで、DLL が確定させたいとき)。
     pub fn commit(&mut self) -> Output {
-        self.commit_now()
+        let mut out = self.commit_now();
+        out.mode = Some(self.mode);
+        out
     }
 }
 
@@ -587,7 +644,13 @@ mod tests {
         }
         let mut s = session();
         let out = key(&mut s, Key::Space, None);
-        assert_eq!(out, Output::default());
+        assert_eq!(
+            out,
+            Output {
+                mode: Some(Mode::Hiragana),
+                ..Output::default()
+            }
+        );
         assert!(!s.is_composing());
     }
 
@@ -910,5 +973,82 @@ mod tests {
         type_str(&mut s, "abc", None);
         let out = key(&mut s, Key::Space, None);
         assert_eq!(out.committed.as_deref(), Some("あｂｃ"));
+    }
+
+    // ---- 入力モード --------------------------------------------------------------
+
+    #[test]
+    fn a_new_session_starts_in_hiragana_mode() {
+        let s = session();
+        assert_eq!(s.mode(), Mode::Hiragana);
+    }
+
+    #[test]
+    fn direct_mode_passes_every_key_except_the_toggle() {
+        let mut s = session();
+        s.set_mode(Mode::Direct);
+        for event in [
+            KeyEvent::char('k'),
+            KeyEvent::char('1'),
+            KeyEvent::new(Key::Space),
+            KeyEvent::new(Key::Enter),
+            KeyEvent::new(Key::Backspace),
+            KeyEvent::new(Key::Left),
+            KeyEvent::new(Key::Other),
+        ] {
+            assert!(!s.test_key(&event), "{event:?}");
+            let out = s.send_key(&event, None);
+            assert!(!out.consumed, "{event:?}");
+            assert_eq!(out.mode, Some(Mode::Direct));
+            assert!(!s.is_composing());
+        }
+        assert!(s.test_key(&KeyEvent::new(Key::ToggleMode)));
+    }
+
+    #[test]
+    fn the_toggle_switches_between_the_modes_in_any_state() {
+        let mut s = session();
+        let out = key(&mut s, Key::ToggleMode, None);
+        assert!(out.consumed);
+        assert_eq!(out.mode, Some(Mode::Direct));
+        assert_eq!(s.mode(), Mode::Direct);
+        let out = key(&mut s, Key::ToggleMode, None);
+        assert!(out.consumed);
+        assert_eq!(out.mode, Some(Mode::Hiragana));
+        // ひらがなに戻ると、また入力できる
+        let out = type_str(&mut s, "ka", None);
+        assert_eq!(out.preedit.unwrap().text, "か");
+    }
+
+    #[test]
+    fn toggling_while_typing_commits_what_is_shown_first() {
+        let mut s = session();
+        type_str(&mut s, "kyouh", None);
+        let out = key(&mut s, Key::ToggleMode, None);
+        assert!(out.consumed);
+        assert_eq!(out.committed.as_deref(), Some("きょうｈ"));
+        assert!(out.preedit.is_none());
+        assert_eq!(out.mode, Some(Mode::Direct));
+        assert!(!s.is_composing());
+    }
+
+    #[test]
+    fn toggling_while_converting_commits_the_selected_candidate() {
+        let engine = mini();
+        let mut s = session();
+        type_str(&mut s, "kyouha", Some(&engine));
+        let shown = key(&mut s, Key::Space, Some(&engine));
+        let text = shown.preedit.unwrap().text;
+        let out = key(&mut s, Key::ToggleMode, Some(&engine));
+        assert_eq!(out.committed.as_deref(), Some(text.as_str()));
+        assert_eq!(s.mode(), Mode::Direct);
+        assert!(!s.is_composing());
+    }
+
+    #[test]
+    fn commit_reports_the_mode() {
+        let mut s = session();
+        s.set_mode(Mode::Direct);
+        assert_eq!(s.commit().mode, Some(Mode::Direct));
     }
 }

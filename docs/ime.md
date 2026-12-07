@@ -46,12 +46,13 @@ result: { "protocol": 1, "server_version": "0.1.0", "engine": "running" }
 ### `CreateSession` / `DeleteSession`
 
 ```text
-CreateSession   params: {}                  result: { "session": 1 }
+CreateSession   params: {}                  result: { "session": 1, "mode": "hiragana" }
 DeleteSession   params: { "session": 1 }    result: {}
 ```
 
 - Session は、1 つの接続の中で、いくつでも作れる(上限 16)。DLL は、アプリのスレッドごとに 1 つ作り、文書(TSF のコンテキスト)が変わるときは、`Reset` する
 - 知らない `session` は `unknown_session`
+- `mode` は、その Session の最初の入力モード(`"hiragana"` か `"direct"`。「入力モード」を参照)。省略されたら(古いサーバー)、DLL は、ひらがなと見なす
 
 ### `TestKey`
 
@@ -72,10 +73,11 @@ result: {
   "committed": "きょうは",          // 確定した文字列。なければ null
   "preedit": {                      // 入力中(下線つき)の文字列。入力中でなければ null
     "text": "きょうは",
-    "cursor": 4,                    // text の中の位置(文字の数。Unicode のコードポイント単位)
+    "cursor": 4,                    // text の中のカーソルの位置(文字の数。Unicode のコードポイント単位)。DLL は、画面のカーソルを、ここに置く
     "state": "input"                // "input"(読みの入力中。点線)| "converting"(変換後を選んでいる。実線)
   },
-  "notice": null                    // "engine_not_ready" など、知らせたいこと。なければ null
+  "notice": null,                   // "engine_not_ready" など、知らせたいこと。なければ null
+  "mode": "hiragana"                // キーを処理したあとの入力モード。省略されたら(古いサーバー)、分からない
 }
 ```
 
@@ -103,7 +105,21 @@ params: { "session": 1 }    result: <SendKey と同じ形>
 ### これから足すもの(予約。protocol は上げない)
 
 - `SetCaret { session, rect }`: 候補ウィンドウを出す位置(PR 4)
-- IME のオン・オフ、入力モード(ひらがな・全角英数など)の切り替え
+- 入力モードの種類を増やすこと(全角英数・カタカナなど)
+
+## 入力モード
+
+`Session` は、入力モードを持つ。
+
+| モード | 動き |
+|---|---|
+| `hiragana`(既定) | ローマ字をひらがなにして、Space で変換する(いままでの動き) |
+| `direct` | IME は何もしない。すべてのキーを、アプリに渡す(`consumed: false`、`TestKey` は `eaten: false`)。切り替えのキーだけ、受け取る |
+
+- 切り替えは、`toggle_mode`(半角/全角キー)。**入力中に押したら、画面に出ているとおりに確定して(変換中なら、選んでいる候補)、そのあと切り替える。**
+- どの `SendKey`・`Commit` の結果にも、処理したあとの `mode` が入る。DLL は、これを写して持ち、**直接入力のときは、サーバーに聞かずに「受け取らない」と答える**(打鍵ごとの通信がない)
+- サーバーが落ちて、つなぎ直すとき、利用者が切り替えていれば、DLL は、新しい Session に `toggle_mode` を送って、**利用者のモードに合わせさせる**(ターミナルで直接入力にしていて、サーバーの再起動のあとに、ひらがなに戻らないように)。利用者が切り替えていなければ、サーバーの最初のモードに従う(アプリごとの最初のモードは、別の PR)
+- DLL だけで動く逃げ道(サーバーなし)でも、同じ切り替えができる
 
 ## キーの形
 
@@ -114,11 +130,12 @@ Windows の仮想キーコードには、依存しない形で送る(DLL が、`
 { "kind": "space" }  { "kind": "enter" }  { "kind": "backspace" }  { "kind": "delete" }  { "kind": "escape" }  { "kind": "tab" }
 { "kind": "left" }  { "kind": "right" }  { "kind": "up" }  { "kind": "down" }
 { "kind": "home" }  { "kind": "end" }  { "kind": "page_up" }  { "kind": "page_down" }
+{ "kind": "toggle_mode" }             // 入力モードの切り替え(半角/全角キー)。どのモードでも、どの状態でも、受け取る
 { "kind": "other" }                   // 上のどれでもない、文字の出ないキー(F1 など)。入力中なら、読みのまま確定して、そのキーは捨てる
 ```
 
 - `modifiers` は、`ctrl`・`alt`・`shift`(どれも、省略すると `false`)。`char` に Shift は反映済みなので、`shift` が意味を持つのは、Shift+Space(前の候補)などだけ
-- **送らないキー**: Shift・Ctrl・Alt・CapsLock などの単独のキー(DLL が、そのままアプリに渡す)。IME 用のキー(半角/全角・変換・無変換)は、IME のオン・オフを作るときに足す
+- **送らないキー**: Shift・Ctrl・Alt・CapsLock などの単独のキー(DLL が、そのままアプリに渡す)。半角/全角キーは `toggle_mode`。そのほかの IME 用のキー(変換・無変換・かななど)は、まだ送らない(DLL が、何もしない)。サーバーは、知らない `kind` を `other` として扱う(新しい DLL が、古いサーバーにつないでも、エラーにならない)
 
 ## Session の動き
 

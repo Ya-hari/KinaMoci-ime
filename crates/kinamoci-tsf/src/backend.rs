@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 
 use kinamoci_core::romaji::RomajiTable;
 use kinamoci_core::session::{
-    Key, KeyEvent, Modifiers, Notice, Output, Preedit, PreeditState, Session,
+    Key, KeyEvent, Mode, Modifiers, Notice, Output, Preedit, PreeditState, Session,
 };
 use kinamoci_ipc::client::ClientError;
 use kinamoci_ipc::ime::{self, ImeClient};
@@ -91,6 +91,10 @@ pub struct Backend<C: Connector> {
     /// サーバーを起動した回数と、最後に起動した時刻
     launches: u32,
     last_launch: Option<Instant>,
+    /// いまの入力モード(`local` にも、同じ値を入れておく。入力中でないとき、サーバーに聞かずに答えるため)
+    mode: Mode,
+    /// 利用者が、この `Activate` の間に、モードを切り替えたか(つなぎ直したとき、サーバーを、利用者のモードに合わせるため)
+    user_toggled: bool,
 }
 
 impl<C: Connector> Backend<C> {
@@ -108,13 +112,24 @@ impl<C: Connector> Backend<C> {
             gave_up: false,
             launches: 0,
             last_launch: None,
+            mode: Mode::default(),
+            user_toggled: false,
         }
+    }
+
+    /// 何もない状態の `Session`(いまの入力モードつき)。
+    fn fresh_local(&self) -> Session {
+        let mut session = Session::new(Arc::clone(&self.table));
+        session.set_mode(self.mode);
+        session
     }
 
     /// 使い始め(`Activate`)。つなぎ直しの記録を、すべて消す。つなぐのは、最初の入力のとき。
     pub fn activate(&mut self) {
         self.drop_remote();
-        self.local = Session::new(Arc::clone(&self.table));
+        self.mode = Mode::default();
+        self.user_toggled = false;
+        self.local = self.fresh_local();
         self.shown = None;
         self.pending = None;
         self.failures = 0;
@@ -148,6 +163,10 @@ impl<C: Connector> Backend<C> {
                 return false;
             }
             self.ensure_connected();
+            // つないだら、サーバーの最初のモードに変わっていることがある(直接入力なら、聞かずに「受け取らない」)
+            if !self.local.test_key(event) {
+                return false;
+            }
         }
         let Some(remote) = self.remote.as_mut() else {
             return self.local.test_key(event);
@@ -168,6 +187,14 @@ impl<C: Connector> Backend<C> {
 
     /// キーを処理して、画面に反映する内容を返す。
     pub fn send_key(&mut self, event: &KeyEvent) -> Output {
+        let out = self.send_key_inner(event);
+        if event.key == Key::ToggleMode && out.consumed {
+            self.user_toggled = true;
+        }
+        out
+    }
+
+    fn send_key_inner(&mut self, event: &KeyEvent) -> Output {
         if let Some(text) = self.pending.take() {
             return self.flush_pending(text, event);
         }
@@ -242,6 +269,10 @@ impl<C: Connector> Backend<C> {
 
     fn apply(&mut self, out: Output) -> Output {
         self.shown = out.preedit.clone();
+        if let Some(mode) = out.mode {
+            self.mode = mode;
+            self.local.set_mode(mode);
+        }
         out
     }
 
@@ -257,7 +288,7 @@ impl<C: Connector> Backend<C> {
         ));
         self.drop_remote();
         self.pending = self.shown.take().map(|p| p.text);
-        self.local = Session::new(Arc::clone(&self.table));
+        self.local = self.fresh_local();
         self.note_failure();
     }
 
@@ -278,6 +309,15 @@ impl<C: Connector> Backend<C> {
     /// (確定のあとに文字を打つ、ふつうの流れを止めないため)。文字以外のキーは、捨てる(入力中のキーの、ふつうの意味を、再現できないため)。
     fn flush_pending(&mut self, text: String, event: &KeyEvent) -> Output {
         let mut out = committed(text);
+        if event.key == Key::ToggleMode {
+            // 切り替えのキーは、確定のあと、モードを切り替える(サーバーがなくても、モードは、こちらで持つ)
+            self.mode = match self.mode {
+                Mode::Direct => Mode::Hiragana,
+                Mode::Hiragana => Mode::Direct,
+            };
+            self.local.set_mode(self.mode);
+            out.mode = Some(self.mode);
+        }
         if let Key::Char(c) = event.key
             && !event.modifiers.ctrl
             && !event.modifiers.alt
@@ -367,7 +407,26 @@ impl<C: Connector> Backend<C> {
                 hello.protocol
             )));
         }
-        let session = client.create_session().map_err(|e| other(e.to_string()))?;
+        let info = client
+            .create_session_info()
+            .map_err(|e| other(e.to_string()))?;
+        let session = info.session;
+        let server_mode = match info.mode {
+            Some(ime::Mode::Direct) => Some(Mode::Direct),
+            Some(ime::Mode::Hiragana) => Some(Mode::Hiragana),
+            Some(ime::Mode::Unknown) | None => None,
+        };
+        if let Some(server_mode) = server_mode {
+            if self.user_toggled && server_mode != self.mode {
+                // 利用者が切り替えたモードを、サーバーに合わせさせる(サーバーが、別のモードで始まったとき)
+                client
+                    .send_key(session, ime::Key::ToggleMode, ime::Modifiers::default())
+                    .map_err(|e| other(e.to_string()))?;
+            } else {
+                self.mode = server_mode;
+                self.local.set_mode(server_mode);
+            }
+        }
         Ok(Remote { client, session })
     }
 }
@@ -378,6 +437,7 @@ fn committed(text: String) -> Output {
         committed: Some(text),
         preedit: None,
         notice: None,
+        mode: None,
     }
 }
 
@@ -400,6 +460,7 @@ fn to_ipc_key(key: Key) -> ime::Key {
         Key::End => ime::Key::End,
         Key::PageUp => ime::Key::PageUp,
         Key::PageDown => ime::Key::PageDown,
+        Key::ToggleMode => ime::Key::ToggleMode,
         Key::Other => ime::Key::Other,
     }
 }
@@ -424,6 +485,11 @@ fn from_ipc_output(out: ime::Output) -> Output {
         notice: match out.notice {
             Some(ime::Notice::EngineNotReady) => Some(Notice::EngineNotReady),
             Some(ime::Notice::Unknown) | None => None,
+        },
+        mode: match out.mode {
+            Some(ime::Mode::Direct) => Some(Mode::Direct),
+            Some(ime::Mode::Hiragana) => Some(Mode::Hiragana),
+            Some(ime::Mode::Unknown) | None => None,
         },
     }
 }

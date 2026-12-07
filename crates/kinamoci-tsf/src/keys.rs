@@ -23,6 +23,8 @@ pub fn to_key(vk: u32, scancode: u32) -> Option<Key> {
         0x27 => Key::Right,
         0x28 => Key::Down,
         0x2E => Key::Delete,
+        // 半角/全角キー(VK_KANJI)。入力モードの切り替え
+        0x19 => Key::ToggleMode,
         // Shift・Ctrl・Alt(と、左右)・CapsLock・NumLock・ScrollLock・Windows キー、
         // IME 用のキー(かな・半角/全角・変換・無変換など)、IME が処理中のキー、SendInput で送った文字
         0x10
@@ -34,7 +36,8 @@ pub fn to_key(vk: u32, scancode: u32) -> Option<Key> {
         | 0x5B
         | 0x5C
         | 0xA0..=0xA5
-        | 0x15..=0x1A
+        | 0x15..=0x18
+        | 0x1A
         | 0x1C..=0x1F
         | 0xE5
         | 0xE7
@@ -114,8 +117,17 @@ mod tests {
     #[test]
     fn modifier_and_ime_keys_are_left_alone() {
         for vk in [
-            0x10, 0x11, 0x12, 0xA0, 0xA3, 0x14, 0x5B, 0x19, 0x1C, 0x1D, 0xE5,
+            0x10, 0x11, 0x12, 0xA0, 0xA3, 0x14, 0x5B, 0x1A, 0x1C, 0x1D, 0xE5,
         ] {
+            assert_eq!(to_key(vk, 0), None, "vk = {vk:#x}");
+        }
+    }
+
+    #[test]
+    fn the_half_width_full_width_key_toggles_the_mode() {
+        assert_eq!(to_key(0x19, 0), Some(Key::ToggleMode));
+        // 隣の IME 用のキー(かな・変換・無変換など)は、これまでどおり、何もしない
+        for vk in [0x15, 0x16, 0x17, 0x18, 0x1A, 0x1C, 0x1D] {
             assert_eq!(to_key(vk, 0), None, "vk = {vk:#x}");
         }
     }
