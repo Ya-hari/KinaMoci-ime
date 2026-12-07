@@ -97,6 +97,19 @@ impl ServerState {
                         data_dir.display()
                     );
                     state.set_engine(loaded.converter, loaded.dictionaries);
+                    // 変換はもう使える。言語モデルは、そのあとで付ける
+                    if let Some(converter) = state.engine() {
+                        let started = Instant::now();
+                        match crate::engine::load_language_model(&data_dir, &converter) {
+                            Ok(true) => {
+                                crate::log!("language model loaded in {:?}", started.elapsed())
+                            }
+                            Ok(false) => crate::log!("no language model"),
+                            Err(message) => {
+                                crate::log!("language model failed to load: {message}")
+                            }
+                        }
+                    }
                 }
                 Err(message) => {
                     crate::log!("engine failed to load: {message}");

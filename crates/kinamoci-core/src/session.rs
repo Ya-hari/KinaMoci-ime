@@ -11,9 +11,9 @@ use std::sync::Arc;
 
 use kinamoci_dict::kana;
 
-use crate::Converter;
 use crate::bunsetsu;
 use crate::romaji::{Composer, RomajiTable};
+use crate::{Conversion, Converter};
 
 /// 変換の候補として、変換器に求める件数(N-best)。
 pub const NBEST: usize = 10;
@@ -342,13 +342,18 @@ fn starts_input(c: char) -> bool {
 
 /// 変換の候補の一覧: 変換器の N-best(同じ表記は 1 つ)→ 読みのひらがな → カタカナ(まだ入っていないもの)。
 pub fn candidate_list(converter: &Converter, reading: &str) -> Vec<String> {
+    with_kana(converter.nbest(reading, NBEST), reading)
+}
+
+/// 変換の結果の表記(同じ表記は 1 つ)のあとに、読みのひらがなとカタカナを足す。
+fn with_kana(conversions: Vec<Conversion>, reading: &str) -> Vec<String> {
     let mut list: Vec<String> = Vec::new();
     let mut push = |text: String| {
         if !text.is_empty() && !list.contains(&text) {
             list.push(text);
         }
     };
-    for conversion in converter.nbest(reading, NBEST) {
+    for conversion in conversions {
         push(conversion.text());
     }
     push(reading.to_string());
@@ -381,17 +386,27 @@ impl Clause {
 
 /// 読みを、文節に分ける。文節ごとの候補は、変換器が選んだ表記が先頭、そのあとに、
 /// その文節だけを変換した候補の一覧([`candidate_list`])が続く。
-fn split_clauses(converter: &Converter, reading: &str) -> Vec<Clause> {
-    let segments = converter.convert(reading).segments;
+///
+/// 言語モデルがあれば、1 位は並べ替えた 1 位([`Converter::best`])。`whole_input`(読みが入力の全体)で
+/// 文節が 1 つだけなら、候補の一覧も並べ替えた順にする(文の一部だけを見るときは、文脈が足りないので、辞書の順)。
+fn split_clauses(converter: &Converter, reading: &str, whole_input: bool) -> Vec<Clause> {
+    let segments = converter.best(reading).segments;
     let segments = bunsetsu::split_adjective_noun(converter, segments);
-    bunsetsu::group(converter.connection(), &segments)
+    let groups = bunsetsu::group(converter.connection(), &segments);
+    let ranked_list = whole_input && groups.len() == 1;
+    groups
         .into_iter()
         .map(|range| {
             let words = &segments[range];
             let clause_reading: String = words.iter().map(|w| w.reading.as_str()).collect();
             let best: String = words.iter().map(|w| w.surface.as_str()).collect();
             let mut candidates = vec![best];
-            for candidate in candidate_list(converter, &clause_reading) {
+            let others = if ranked_list {
+                with_kana(converter.ranked(&clause_reading, NBEST), &clause_reading)
+            } else {
+                candidate_list(converter, &clause_reading)
+            };
+            for candidate in others {
                 if !candidates.contains(&candidate) {
                     candidates.push(candidate);
                 }
@@ -754,7 +769,7 @@ impl Session {
         let reading = buffer.reading();
         match engine {
             Some(converter) => {
-                let clauses = split_clauses(converter, &reading);
+                let clauses = split_clauses(converter, &reading, true);
                 self.state = State::Converting { clauses, focus: 0 };
                 self.shown()
             }
@@ -798,7 +813,8 @@ impl Session {
         clauses.truncate(*focus + 1);
         clauses[*focus] = single_clause(converter, &own.iter().collect::<String>());
         if !rest.is_empty() {
-            clauses.extend(split_clauses(converter, &rest.iter().collect::<String>()));
+            let rest: String = rest.iter().collect();
+            clauses.extend(split_clauses(converter, &rest, false));
         }
     }
 
@@ -1572,6 +1588,51 @@ mod tests {
         assert_eq!(focused_reading(&s), "てんきですね");
         let out = key(&mut s, Key::Enter, Some(&engine));
         assert_eq!(out.committed.as_deref(), Some("今日はいい天気ですね"));
+    }
+
+    #[test]
+    fn a_language_model_chooses_the_first_result_and_orders_a_single_clause() {
+        let engine = mini();
+        let mut s = session();
+        type_str(&mut s, "hasi", Some(&engine));
+        let out = key(&mut s, Key::Space, Some(&engine));
+        assert_eq!(preedit_text(&out), "橋");
+        s.reset();
+
+        assert!(engine.attach_language_model(crate::rerank::tests::model(), 1.0));
+        type_str(&mut s, "hasi", Some(&engine));
+        let out = key(&mut s, Key::Space, Some(&engine));
+        assert_eq!(preedit_text(&out), "箸");
+        // 文節が 1 つなので、一覧の全体が、並べ替えた順(そのあとに、まだないかな)
+        let expected: Vec<String> = engine
+            .ranked("はし", NBEST)
+            .iter()
+            .map(Conversion::text)
+            .collect();
+        let (list, _) = s.candidates().unwrap();
+        assert_eq!(list[..expected.len()], expected[..]);
+        assert!(list.contains(&"はし".to_string()));
+        assert_eq!(list.last().map(String::as_str), Some("ハシ"));
+    }
+
+    #[test]
+    fn a_language_model_keeps_the_dictionary_order_after_the_first_in_a_longer_input() {
+        let engine = mini();
+        assert!(engine.attach_language_model(crate::rerank::tests::model(), 1.0));
+        let mut s = session();
+        type_str(&mut s, "kyouhahasi", Some(&engine));
+        key(&mut s, Key::Space, Some(&engine));
+        assert!(s.clauses().unwrap().0.len() >= 2);
+        key(&mut s, Key::End, Some(&engine));
+        let (list, _) = s.candidates().unwrap();
+        // 1 番目は文全体で選んだ表記、そのあとは、この文節だけの辞書の順
+        let mut expected = vec![list[0].clone()];
+        for candidate in candidate_list(&engine, "はし") {
+            if !expected.contains(&candidate) {
+                expected.push(candidate);
+            }
+        }
+        assert_eq!(list, expected);
     }
 
     #[test]

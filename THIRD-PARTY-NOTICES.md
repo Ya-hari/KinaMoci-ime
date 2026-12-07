@@ -4,8 +4,18 @@ KinaMoci のリポジトリと実行ファイルに含まれる、第三者の�
 
 ここに書かないもの:
 
-- 辞書パックと言語モデルの元データ: [sources.toml](sources.toml) と、各ファイルの中の表示(`kinamoci-dictool licenses` で一覧を出せます)
+- 辞書パックの元データ: [sources.toml](sources.toml) と、各ファイルの中の表示(`kinamoci-dictool licenses` で一覧を出せます)
 - 依存している Rust の crate: 許可するライセンスは [deny.toml](deny.toml)
+
+## 言語モデル(`lm.kmlm`)
+
+**このファイルは、KinaMoci のコード(MIT OR Apache-2.0)とは別のライセンスです。**
+
+- 対象: 配布するパッケージの `data\lm.kmlm`(リポジトリには入っていません)
+- 中身: Wikipedia 日本語版の文章から数えた、単語の 3-gram の統計。文章を語に区切り直して、出現の回数から確率を求め、少ないものを間引いています(元の文章は含みません)
+- 出典: Wikipedia 日本語版の執筆者(<https://ja.wikipedia.org/>)。2025-12-29 の CirrusSearch のダンプ(content)
+- ライセンス: Creative Commons 表示-継承 4.0 国際(CC BY-SA 4.0)。<https://creativecommons.org/licenses/by-sa/4.0/deed.ja>
+- 無保証です。条件は、上のライセンスのとおりです
 
 ## Mozc のローマ字表
 
