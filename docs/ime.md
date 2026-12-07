@@ -143,7 +143,7 @@ Windows の仮想キーコードには、依存しない形で送る(DLL が、`
 ```
 
 - `modifiers` は、`ctrl`・`alt`・`shift`(どれも、省略すると `false`)。`char` に Shift は反映済みなので、`shift` が意味を持つのは、Shift+Space(前の候補)などだけ
-- **送らないキー**: Shift・Ctrl・Alt・CapsLock などの単独のキー(DLL が、そのままアプリに渡す)。半角/全角キーは `toggle_mode`。そのほかの IME 用のキー(変換・無変換・かななど)は、まだ送らない(DLL が、何もしない)。サーバーは、知らない `kind` を `other` として扱う(新しい DLL が、古いサーバーにつないでも、エラーにならない)
+- **送らないキー**: Shift・Ctrl・Alt・CapsLock などの単独のキー(DLL が、そのままアプリに渡す)。半角/全角キーは `toggle_mode`(日本語キーボードの `VK_OEM_AUTO`・`VK_OEM_ENLW` と、Alt+`VK_KANJI` は、TSF の予約キーで受け取る。修飾なしの `VK_KANJI` は、ふつうのキーとして受け取る)。そのほかの IME 用のキー(変換・無変換・かななど)は、まだ送らない(DLL が、何もしない)。サーバーは、知らない `kind` を `other` として扱う(新しい DLL が、古いサーバーにつないでも、エラーにならない)
 
 ## Session の動き
 

@@ -17,7 +17,7 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, OnceLock};
 
 use kinamoci_core::romaji::RomajiTable;
-use kinamoci_core::session::{Output, PreeditState};
+use kinamoci_core::session::{Key, KeyEvent, Output, PreeditState};
 use windows::Win32::Foundation::{LPARAM, WPARAM};
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
 use windows::Win32::System::Variant::VARIANT;
@@ -42,6 +42,7 @@ use crate::guids::{GUID_DISPLAY_ATTRIBUTE_CONVERTED, GUID_DISPLAY_ATTRIBUTE_INPU
 use crate::keys;
 use crate::log::log;
 use crate::pipe_connector::PipeConnector;
+use crate::preserved_keys;
 use crate::stop;
 
 /// ローマ字の表は、どのアプリでも同じなので、1度だけ作る(`Arc` で共有する)。
@@ -289,11 +290,7 @@ impl TextService {
     }
 
     /// このキーの、IME への入力。動いていないとき、IME が何もしないキー(Shift など)のときは `None`。
-    fn key_event(
-        &self,
-        wparam: WPARAM,
-        lparam: LPARAM,
-    ) -> Option<kinamoci_core::session::KeyEvent> {
+    fn key_event(&self, wparam: WPARAM, lparam: LPARAM) -> Option<KeyEvent> {
         if !self.is_active() {
             return None;
         }
@@ -341,6 +338,7 @@ impl ITfTextInputProcessor_Impl for TextService_Impl {
             if let Some((Some(thread_mgr), client_id)) = taken
                 && let Ok(keystroke) = thread_mgr.cast::<ITfKeystrokeMgr>()
             {
+                preserved_keys::unpreserve(&keystroke);
                 let _ = call!(keystroke.UnadviseKeyEventSink(client_id));
             }
             if let Ok(mut composition) = self.composition.try_borrow_mut() {
@@ -374,6 +372,7 @@ impl ITfTextInputProcessorEx_Impl for TextService_Impl {
             let sink: ITfKeyEventSink = self.to_interface();
             let keystroke: ITfKeystrokeMgr = thread_mgr.cast()?;
             call!(keystroke.AdviseKeyEventSink(tid, &sink, true))?;
+            preserved_keys::preserve(&keystroke, tid);
 
             self.with_state(|s| {
                 s.thread_mgr = Some(thread_mgr);
@@ -426,19 +425,7 @@ impl ITfKeyEventSink_Impl for TextService_Impl {
             let Some(event) = self.key_event(wparam, lparam) else {
                 return Ok(BOOL::from(false));
             };
-            let Some(out) = self.with_state(|s| s.backend.send_key(&event)) else {
-                return Ok(BOOL::from(false));
-            };
-            if !out.consumed {
-                return Ok(BOOL::from(false));
-            }
-            let context = pic.ok()?.clone();
-            if let Err(e) = self.apply(context, out) {
-                // 失敗したときは、入力中の状態を捨てて、次のキーからやり直せるようにする
-                log!("OnKeyDown failed ({:?}): {e}", event.key);
-                self.reset();
-            }
-            Ok(BOOL::from(true))
+            self.handle_key(pic, &event)
         })
     }
 
@@ -446,12 +433,36 @@ impl ITfKeyEventSink_Impl for TextService_Impl {
         Ok(BOOL::from(false))
     }
 
-    fn OnPreservedKey(&self, _pic: Ref<ITfContext>, _rguid: *const GUID) -> Result<BOOL> {
-        Ok(BOOL::from(false))
+    fn OnPreservedKey(&self, pic: Ref<ITfContext>, rguid: *const GUID) -> Result<BOOL> {
+        guarded("OnPreservedKey", || {
+            // SAFETY: TSF が渡す GUID のポインタ。null なら `None`
+            let guid = unsafe { rguid.as_ref() };
+            if !self.is_active() || !guid.is_some_and(preserved_keys::is_toggle) {
+                return Ok(BOOL::from(false));
+            }
+            self.handle_key(pic, &KeyEvent::new(Key::ToggleMode))
+        })
     }
 }
 
 impl TextService_Impl {
+    /// キーを処理して、画面に反映する。受け取ったら `true`。
+    fn handle_key(&self, pic: Ref<ITfContext>, event: &KeyEvent) -> Result<BOOL> {
+        let Some(out) = self.with_state(|s| s.backend.send_key(event)) else {
+            return Ok(BOOL::from(false));
+        };
+        if !out.consumed {
+            return Ok(BOOL::from(false));
+        }
+        let context = pic.ok()?.clone();
+        if let Err(e) = self.apply(context, out) {
+            // 失敗したときは、入力中の状態を捨てて、次のキーからやり直せるようにする
+            log!("handling a key failed ({:?}): {e}", event.key);
+            self.reset();
+        }
+        Ok(BOOL::from(true))
+    }
+
     /// `Backend` が返した内容を、画面に反映する。確定した文字を先に入れて、そのあと、入力中の文字を出す。
     fn apply(&self, context: ITfContext, out: Output) -> Result<()> {
         let Some((client_id, input_atom, converted_atom)) =
