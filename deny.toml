@@ -1,5 +1,5 @@
 # 依存 crate の検査(cargo deny check)の設定。CI の deny ジョブが使う。
-# KinaMoci は GPL-3.0-or-later で配るので、GPL-3.0 と一緒に配れるライセンスだけを許可する。
+# KinaMoci のコードは MIT OR Apache-2.0 なので、コピーレフトでないライセンスだけを許可する。
 
 [graph]
 # 配る対象(Windows)と、CI で検査する Linux の依存を調べる
@@ -7,7 +7,6 @@ targets = ["x86_64-pc-windows-msvc", "x86_64-unknown-linux-gnu"]
 
 [licenses]
 allow = [
-    "GPL-3.0-or-later",
     "Apache-2.0",
     "Apache-2.0 WITH LLVM-exception",
     "MIT",
@@ -23,9 +22,10 @@ allow = [
 ]
 # 一覧にあるのに使っていないライセンスは、警告にしない(依存の更新で、出たり消えたりするため)
 unused-allowed-license = "allow"
-# GPL-3.0-only(バージョン 3 だけ)は、Slint の crate にだけ許可する。
-# Slint を含む実行ファイル(設定画面)は、GPL バージョン 3 の条件で配ることになるので、ほかの依存では増やさない。
+# GPL は、Slint の crate と、それを使う kinamoci-settings にだけ許可する。ほかの crate には、入れない。
+# (Slint を含む設定画面の実行ファイルは、GPL バージョン 3 の条件で配る。GPUI に乗り換えて Slint を外したら、この例外は全部消す)
 exceptions = [
+    { crate = "kinamoci-settings", allow = ["GPL-3.0-or-later"] },
     { crate = "slint", allow = ["GPL-3.0-only"] },
     { crate = "slint-build", allow = ["GPL-3.0-only"] },
     { crate = "slint-macros", allow = ["GPL-3.0-only"] },

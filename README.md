@@ -128,22 +128,19 @@ Wikipedia の文章は CC BY-SA 4.0 なので、作ったもの(`work/corpus/`)�
 
 ## 貢献
 
-Issue は歓迎します。外部からの Pull Request は、貢献者ライセンス同意書(CLA)が決まるまで、マージしません。詳しくは [CONTRIBUTING.md](CONTRIBUTING.md) です。
+Issue と Pull Request を歓迎します。貢献は、MIT OR Apache-2.0 で受け取ります。詳しくは [CONTRIBUTING.md](CONTRIBUTING.md) です。
 
 ## ライセンス
 
-コードは **GPL-3.0-or-later**(GNU General Public License のバージョン 3、または、それ以降のバージョン)です。全文は [LICENSE](LICENSE) にあります。著作権は ya-hari にあります。
+コードは **MIT OR Apache-2.0** です。[LICENSE-MIT](LICENSE-MIT) と [LICENSE-APACHE](LICENSE-APACHE) の、どちらか好きな方の条件で使えます。著作権は ya-hari にあります。
 
-ざっくりした意味です(正確な条件は、LICENSE の文面で決まります)。
+**設定画面(`crates/kinamoci-settings`)だけは、GPL-3.0-or-later です**(全文は [crates/kinamoci-settings/LICENSE](crates/kinamoci-settings/LICENSE))。GUI ライブラリの Slint を GPL 版の条件で使っているためです。Slint の GPL 版はバージョン 3 だけ(GPL-3.0-only)なので、Slint を含めてビルドした設定画面の実行ファイルは、GPL バージョン 3 の条件で配ります。設定画面は、あとで GPUI に乗り換えて、ほかと同じライセンスにする予定です。
 
-- **自分で使うだけ**なら、改造しても、公開する義務はありません
-- **KinaMoci を、そのまま、または改造して配る**ときは、そのソースを、GPL-3.0 以降の条件で、受け取った人に渡してください
-- **KinaMoci のコードを組み込んだ(リンクした)アプリやシステムを配る**ときも、そのアプリやシステム全体が、GPL-3.0 以降の対象になり、ソースの公開が必要です
-- **辞書やデータのパック**(辞書パック・n-gram など)には、コードのライセンスは及びません。それぞれの元データのライセンスに従います(下の表)
+第三者の著作物の表示は [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md) にあります。組み込みのローマ字表(`data/romaji/default.tsv`)は、Mozc の表(BSD-3-Clause)をもとにしています。
 
-設定画面は、GUI ライブラリの Slint を GPLv3 版の条件で使います。設定画面のソースは GPL-3.0-or-later ですが、Slint の GPL 版はバージョン 3 だけ(GPL-3.0-only)なので、Slint を含めてビルドした設定画面の実行ファイルは、GPL バージョン 3 の条件で配ります(Slint のロイヤリティフリー版の、AboutSlint を表示する義務は、ありません)。
+**辞書やデータのパック**(辞書パック・n-gram など)には、コードのライセンスは及びません。それぞれの元データのライセンスに従います(下の表)。
 
-リポジトリに入れている自作のテストデータ(`data/eval/sample.tsv`、`data/romaji/`、`data/testdict/` など)も、コードと同じ GPL-3.0-or-later です。ただし、`data/eval/sudachi-sample.tsv`(SudachiDict の語)と、その語を含む `data/eval/baseline/` の評価結果は、元データである SudachiDict(Apache-2.0)のライセンスに従います([data/eval/README.md](data/eval/README.md))。
+リポジトリに入れている自作のテストデータ(`data/eval/sample.tsv`、`data/testdict/` など)も、コードと同じ MIT OR Apache-2.0 です。ただし、`data/eval/sudachi-sample.tsv`(SudachiDict の語)と、その語を含む `data/eval/baseline/` の評価結果は、元データである SudachiDict(Apache-2.0)のライセンスに従います([data/eval/README.md](data/eval/README.md))。
 
 辞書データには、それぞれの出典のライセンスが適用されます。出典とライセンスは [sources.toml](sources.toml) にまとめてあり、辞書ファイルの META にも同梱が必要な文書ごと入ります。パックごとのライセンスの一覧は、`kinamoci-dictool licenses <ファイル>` で出せます(使い方は [docs/packs.md](docs/packs.md))。
 
