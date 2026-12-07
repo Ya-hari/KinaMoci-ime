@@ -161,6 +161,20 @@ try {
         Check (-not (Test-Path "$testKey\Uninstall")) '項目は消える'
         Check (Test-Path -LiteralPath $dll) '使用中のファイルは残る'
     } finally { $stream.Dispose() }
+
+    # 読み込まれている DLL や実行中の exe と同じで、読めるが、書き換えられない状態にする
+    foreach ($case in @(
+            @{ Label = '解除のあと、DLL が使用中のまま、同じ版を入れ直す'; Held = @('kinamoci_tsf.dll') },
+            @{ Label = '入っていて使用中のまま、同じ版をもう一度入れる'; Held = @('kinamoci_tsf.dll', 'kinamoci-server.exe', 'kinamoci-ctl.exe') })) {
+        Write-Host "== $($case.Label)"
+        $streams = @($case.Held | ForEach-Object { [IO.File]::Open((Join-Path (Split-Path -Parent $dll) $_), 'Open', 'Read', 'Read') })
+        try {
+            $code = Install-Package
+            Check ($code -eq 0) "終了コード 0($code)"
+            if ($code -ne 0) { Write-Host $script:output }
+            Check (Test-Path -LiteralPath (Join-Path $tmp 'registered.txt')) '登録した'
+        } finally { $streams | ForEach-Object { $_.Dispose() } }
+    }
 }
 finally {
     Remove-Item Env:KINAMOCI_TEST_ROOT, Env:KINAMOCI_TEST_KEY, Env:KINAMOCI_TEST_REGSVR_FAILS, Env:KINAMOCI_TEST_NO_OTHER_IME -ErrorAction SilentlyContinue
