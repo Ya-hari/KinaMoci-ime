@@ -32,6 +32,12 @@ struct World {
     outputs: VecDeque<Value>,
     eat: bool,
     log: Vec<String>,
+    /// `start_server` を呼ばれた回数
+    start_calls: u32,
+    /// `start_server` が、起動を始められるか
+    can_start: bool,
+    /// 起動を始めたら、サーバーが動き出す(つなげるようになる)か
+    start_makes_reachable: bool,
 }
 
 type Shared = Rc<RefCell<World>>;
@@ -47,6 +53,9 @@ fn new_world() -> Shared {
         outputs: VecDeque::new(),
         eat: true,
         log: Vec::new(),
+        start_calls: 0,
+        can_start: false,
+        start_makes_reachable: false,
     }))
 }
 
@@ -129,6 +138,15 @@ impl Connector for FakeConnector {
 
     fn now(&self) -> Instant {
         self.0.borrow().now
+    }
+
+    fn start_server(&mut self) -> bool {
+        let mut world = self.0.borrow_mut();
+        world.start_calls += 1;
+        if world.can_start && world.start_makes_reachable {
+            world.reachable = true;
+        }
+        world.can_start
     }
 
     fn log(&self, message: &str) {
@@ -498,4 +516,109 @@ fn unknown_notices_are_dropped() {
         notice: Some(ime::Notice::EngineNotReady),
     });
     assert_eq!(out.notice, Some(Notice::EngineNotReady));
+}
+
+#[test]
+fn it_starts_the_server_when_the_pipe_is_missing_and_connects_a_second_later() {
+    let world = new_world();
+    {
+        let mut w = world.borrow_mut();
+        w.reachable = false;
+        w.can_start = true;
+        w.start_makes_reachable = true;
+    }
+    let mut b = backend(&world);
+    // 最初のキーは、待たずに、Local で処理する
+    let out = b.send_key(&key('a'));
+    assert!(!b.is_remote());
+    assert_eq!(out.preedit.unwrap().text, "あ");
+    assert_eq!(world.borrow().start_calls, 1);
+    b.send_key(&KeyEvent::new(Key::Enter));
+
+    // 1 秒たたないうちは、つなぎ直さない
+    advance_ms(&world, 900);
+    b.send_key(&key('a'));
+    assert!(!b.is_remote());
+    b.send_key(&KeyEvent::new(Key::Enter));
+    advance_ms(&world, 200);
+    world
+        .borrow_mut()
+        .outputs
+        .push_back(preedit_out("あ", "input"));
+    let out = b.send_key(&key('a'));
+    assert!(b.is_remote());
+    assert_eq!(out.preedit.unwrap().text, "あ");
+    // つながったので、もう起動しない
+    assert_eq!(world.borrow().start_calls, 1);
+}
+
+#[test]
+fn it_does_not_start_the_server_for_errors_other_than_a_missing_pipe() {
+    let world = new_world();
+    {
+        let mut w = world.borrow_mut();
+        w.can_start = true;
+        w.protocol = PROTOCOL_VERSION + 1;
+    }
+    let mut b = backend(&world);
+    b.send_key(&key('a'));
+    assert_eq!(world.borrow().start_calls, 0);
+}
+
+#[test]
+fn launches_are_limited_in_rate_and_count() {
+    let world = new_world();
+    {
+        let mut w = world.borrow_mut();
+        w.reachable = false;
+        w.can_start = true; // 起動は始められるが、サーバーは動き出さない(すぐ落ちる)
+    }
+    let mut b = backend(&world);
+    let type_once = |b: &mut Backend<FakeConnector>| {
+        b.send_key(&key('a'));
+        b.send_key(&KeyEvent::new(Key::Enter));
+    };
+    type_once(&mut b);
+    assert_eq!(world.borrow().start_calls, 1);
+    // 1 秒あとに、つなぎ直して失敗しても、30 秒たつまでは、起動しない
+    advance_ms(&world, 1_000);
+    type_once(&mut b);
+    assert_eq!(world.borrow().start_calls, 1);
+    advance(&world, 29);
+    type_once(&mut b);
+    assert_eq!(world.borrow().start_calls, 2);
+    advance(&world, 60);
+    type_once(&mut b);
+    advance(&world, 60);
+    type_once(&mut b);
+    advance(&world, 600);
+    type_once(&mut b);
+    // 3 回で打ち止め
+    assert_eq!(world.borrow().start_calls, 3);
+    // `activate` で、数え直す
+    b.activate();
+    type_once(&mut b);
+    assert_eq!(world.borrow().start_calls, 4);
+}
+
+#[test]
+fn when_the_server_may_not_be_started_it_falls_back_to_the_backoff() {
+    let world = new_world();
+    world.borrow_mut().reachable = false; // can_start は false
+    let mut b = backend(&world);
+    b.send_key(&key('a'));
+    b.send_key(&KeyEvent::new(Key::Enter));
+    // 起動できないときは、いつもの、5 秒の間
+    advance_ms(&world, 1_000);
+    b.send_key(&key('a'));
+    b.send_key(&KeyEvent::new(Key::Enter));
+    assert_eq!(world.borrow().connects, 1);
+    advance(&world, 4);
+    b.send_key(&key('a'));
+    assert_eq!(world.borrow().connects, 2);
+}
+
+fn advance_ms(world: &Shared, ms: u64) {
+    let mut w = world.borrow_mut();
+    w.now += Duration::from_millis(ms);
 }

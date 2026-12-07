@@ -6,7 +6,8 @@
 //! 逃げ道(`docs/ime.md`、`docs/ime-3b-plan.md`):
 //! - 時間切れ・切断・読めない応答のとき、**画面に出ているとおりに確定**して(変換中なら、選んでいる候補のまま)、Local に切り替える
 //! - つなぎ直しは、入力中でないときだけ。失敗が続くと、間を 5 秒 → 30 秒 → 60 秒と空け、そのあとは、`activate` まで Local のまま
-//! - サーバーを起動することは、ここではしない(つなげなければ Local)
+//! - パイプがなくてつなげないときは、`Connector::start_server` でサーバーを起動する(待たない。Local で続けて、1 秒後につなぎ直す)。
+//!   起動は、1 回の `Activate` で 3 回まで、30 秒以上の間隔で。起動してよいかの条件は、`launcher.rs`
 //!
 //! Windows に依存しないので、偽の通信路で、どの OS でもテストできる。
 
@@ -42,8 +43,30 @@ pub trait Connector {
     /// いまの時刻(つなぎ直しの間の判断に使う)。
     fn now(&self) -> Instant;
 
+    /// サーバーを起動する(待たない)。起動を始めたら `true`。条件を満たさないとき・失敗したときは `false`。
+    /// 既定では、何もしない(テスト用の通信路は、起動しない)。
+    fn start_server(&mut self) -> bool {
+        false
+    }
+
     /// ログに書く(何もしなくてよい)。
     fn log(&self, _message: &str) {}
+}
+
+/// 1 回の `Activate` の間に、サーバーを起動する回数の上限。
+pub const MAX_LAUNCHES: u32 = 3;
+
+/// 起動の、最小の間隔。サーバーが起動できずに落ちるとき、起動を繰り返さない。
+pub const MIN_LAUNCH_INTERVAL: Duration = Duration::from_secs(30);
+
+/// 起動したあと、つなぎ直すまでの間。サーバーは、パイプを開くのが速い(辞書は、別のスレッドで読む)。
+pub const AFTER_LAUNCH_DELAY: Duration = Duration::from_secs(1);
+
+/// つなげなかった理由。
+struct ConnectFailure {
+    message: String,
+    /// パイプがない(サーバーが動いていない)
+    not_found: bool,
 }
 
 struct Remote<S: Read + Write> {
@@ -65,6 +88,9 @@ pub struct Backend<C: Connector> {
     failures: u32,
     retry_at: Option<Instant>,
     gave_up: bool,
+    /// サーバーを起動した回数と、最後に起動した時刻
+    launches: u32,
+    last_launch: Option<Instant>,
 }
 
 impl<C: Connector> Backend<C> {
@@ -80,6 +106,8 @@ impl<C: Connector> Backend<C> {
             failures: 0,
             retry_at: None,
             gave_up: false,
+            launches: 0,
+            last_launch: None,
         }
     }
 
@@ -92,6 +120,8 @@ impl<C: Connector> Backend<C> {
         self.failures = 0;
         self.retry_at = None;
         self.gave_up = false;
+        self.launches = 0;
+        self.last_launch = None;
     }
 
     /// 入力中か(画面に、下線つきの文字が出ているか)。
@@ -284,30 +314,60 @@ impl<C: Connector> Backend<C> {
                 self.failures = 0;
                 self.retry_at = None;
             }
-            Err(message) => {
+            Err(failure) => {
                 self.connector
-                    .log(&format!("cannot use the server: {message}"));
-                self.note_failure();
+                    .log(&format!("cannot use the server: {}", failure.message));
+                if failure.not_found && self.try_launch() {
+                    // 起動を始めた。待たずに、Local で続ける。少しあとに、つなぎ直す(失敗の回数には、数えない)
+                    self.retry_at = Some(self.connector.now() + AFTER_LAUNCH_DELAY);
+                } else {
+                    self.note_failure();
+                }
             }
         }
     }
 
-    fn try_connect(&mut self) -> Result<Remote<C::Stream>, String> {
-        let mut client = self.connector.connect().map_err(|e| e.to_string())?;
+    /// サーバーを起動する。回数と間隔の決まりの中でだけ。起動を始めたら `true`。
+    fn try_launch(&mut self) -> bool {
+        let now = self.connector.now();
+        if self.launches >= MAX_LAUNCHES
+            || self
+                .last_launch
+                .is_some_and(|at| now < at + MIN_LAUNCH_INTERVAL)
+        {
+            return false;
+        }
+        if !self.connector.start_server() {
+            return false;
+        }
+        self.launches += 1;
+        self.last_launch = Some(now);
+        true
+    }
+
+    fn try_connect(&mut self) -> Result<Remote<C::Stream>, ConnectFailure> {
+        let other = |message: String| ConnectFailure {
+            message,
+            not_found: false,
+        };
+        let mut client = self.connector.connect().map_err(|e| ConnectFailure {
+            message: e.to_string(),
+            not_found: e.kind() == io::ErrorKind::NotFound,
+        })?;
         let hello = client
             .hello(
                 "kinamoci-tsf",
                 env!("CARGO_PKG_VERSION"),
                 self.app.as_deref(),
             )
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| other(e.to_string()))?;
         if hello.protocol != PROTOCOL_VERSION {
-            return Err(format!(
+            return Err(other(format!(
                 "protocol mismatch (server {}, dll {PROTOCOL_VERSION})",
                 hello.protocol
-            ));
+            )));
         }
-        let session = client.create_session().map_err(|e| e.to_string())?;
+        let session = client.create_session().map_err(|e| other(e.to_string()))?;
         Ok(Remote { client, session })
     }
 }

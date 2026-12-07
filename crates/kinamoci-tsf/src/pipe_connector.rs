@@ -9,7 +9,7 @@ use kinamoci_ipc::pipe_stream::PipeStream;
 use crate::backend::{Connector, REQUEST_TIMEOUT};
 use crate::log;
 
-/// このユーザーのサーバーに、名前付きパイプでつなぐ。サーバーを起動することは、しない(自動起動は、あとの PR)。
+/// このユーザーのサーバーに、名前付きパイプでつなぐ。サーバーがなければ、`launcher` の条件を満たすときだけ、起動する(待たない)。
 pub struct PipeConnector;
 
 impl Connector for PipeConnector {
@@ -18,6 +18,10 @@ impl Connector for PipeConnector {
     fn connect(&mut self) -> io::Result<ImeClient<PipeStream>> {
         // 読み書き 1 回ごとの時間切れも、同じ長さにする(`connect` の引数が、そうなる)
         ImeClient::connect(REQUEST_TIMEOUT)
+    }
+
+    fn start_server(&mut self) -> bool {
+        crate::launcher::launch()
     }
 
     fn now(&self) -> Instant {
