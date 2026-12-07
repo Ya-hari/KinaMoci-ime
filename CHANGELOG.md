@@ -1,0 +1,58 @@
+# Changelog
+
+## 0.1.0 (2026-12-07)
+
+
+### 追加
+
+* 『アプリと機能』から解除できるようにし、setup.exe もリリースに付ける ([#59](https://github.com/Ya-hari/KinaMoci-ime/issues/59)) ([c8c2564](https://github.com/Ya-hari/KinaMoci-ime/commit/c8c25647abeb70069fef599182ee60aed8d3f94e))
+* **core,ipc,server:** IME 用パイプ・Session・変換エンジンの組み込み(PR 3a) ([#18](https://github.com/Ya-hari/KinaMoci-ime/issues/18)) ([ebd5472](https://github.com/Ya-hari/KinaMoci-ime/commit/ebd5472ddc9b48dec6eafff2bff9bc74f3c577d6))
+* **core:** Backspace で、かなになった文字は、かな 1 文字ずつ消す ([#42](https://github.com/Ya-hari/KinaMoci-ime/issues/42)) ([d9d17cd](https://github.com/Ya-hari/KinaMoci-ime/commit/d9d17cdc1d5eb6f1c5f0e552c937f3ba8bcb5077))
+* **core:** N-best と対話型 CLI を追加 ([#7](https://github.com/Ya-hari/KinaMoci-ime/issues/7)) ([d7b6398](https://github.com/Ya-hari/KinaMoci-ime/commit/d7b6398f95a4ee0a7bd80df18042cfa9c3f4d73d))
+* **core:** ラティスとビタビ探索で1位の変換を追加 ([3616100](https://github.com/Ya-hari/KinaMoci-ime/commit/361610040db88aebe2afa2696256f90797bceda7))
+* **core:** 不自然な候補を出にくくするペナルティを追加 ([#9](https://github.com/Ya-hari/KinaMoci-ime/issues/9)) ([caf8cef](https://github.com/Ya-hari/KinaMoci-ime/commit/caf8cef5e2cbcc77d288234ab7b40a1f8d09c41a))
+* **core:** 入力中に ← →・Home・End・Delete で、読みの中を動かす ([#47](https://github.com/Ya-hari/KinaMoci-ime/issues/47)) ([70901ef](https://github.com/Ya-hari/KinaMoci-ime/commit/70901ef93898f6c300fcc5e225ebf5921a59d2a9))
+* **core:** 単語の 3-gram の言語モデルで N-best を並べ替える ([#12](https://github.com/Ya-hari/KinaMoci-ime/issues/12)) ([75b9fd7](https://github.com/Ya-hari/KinaMoci-ime/commit/75b9fd76bd71830f17c46bf6d8f7dd43414e47c7))
+* **core:** 変換を文節ごとにする(← → で移動、Shift+← → で長さを変える) ([#48](https://github.com/Ya-hari/KinaMoci-ime/issues/48)) ([22922d2](https://github.com/Ya-hari/KinaMoci-ime/commit/22922d26e3abf078af9a722d946d3ab478b4165b))
+* **corpus:** Wikipedia から語の単位に区切り直したコーパスと評価セットを作る ([#11](https://github.com/Ya-hari/KinaMoci-ime/issues/11)) ([468f053](https://github.com/Ya-hari/KinaMoci-ime/commit/468f053f32cefcfb788443a44b846d8dc2acc8ab))
+* **corpus:** 辞書に偏らない評価セット(make-eval-open) ([#22](https://github.com/Ya-hari/KinaMoci-ime/issues/22)) ([f7f086c](https://github.com/Ya-hari/KinaMoci-ime/commit/f7f086c9e3d507fd34c5ccbcb67fe50ab5f4b2bb))
+* **dictool,eval:** 辞書パックの共通の基盤と、語彙の穴の測定(フェーズ4 の最初) ([#20](https://github.com/Ya-hari/KinaMoci-ime/issues/20)) ([88d2421](https://github.com/Ya-hari/KinaMoci-ime/commit/88d242137c5dc87461ab3883a662806a744d1a6a))
+* **dictool:** Mozc の辞書の取り込みと連接表を追加 ([37d6a79](https://github.com/Ya-hari/KinaMoci-ime/commit/37d6a798faa5b5656a4a2c4f4244f83c5f36ff99))
+* **dictool:** Mozc の辞書の取り込みを追加 ([bf6ba0a](https://github.com/Ya-hari/KinaMoci-ime/commit/bf6ba0a5cb34110a7d891febc069a62bc4ddfd61))
+* **dictool:** SudachiDict の名詞を辞書パックとして取り込む ([#10](https://github.com/Ya-hari/KinaMoci-ime/issues/10)) ([d720c2e](https://github.com/Ya-hari/KinaMoci-ime/commit/d720c2eee06e585a170b701ca78316ac1e2983cb))
+* **dictool:** TSV から辞書を作る build・lookup・info コマンドを追加 ([0014ffb](https://github.com/Ya-hari/KinaMoci-ime/commit/0014ffbbcb558b2efd55ec7823a214a9f46de56d))
+* **dict:** 辞書形式 v0(ダブル配列トライ・mmap)を追加 ([ed5e57c](https://github.com/Ya-hari/KinaMoci-ime/commit/ed5e57cc5f644e329ad13d051997b215d59920f6))
+* **dict:** 辞書形式 v0(ダブル配列トライ・mmap)を追加 ([625b067](https://github.com/Ya-hari/KinaMoci-ime/commit/625b067eb6459f0a8a8e3355813717c4df94cbec))
+* **dict:** 連接表(.kmcon)を追加 ([cfd144c](https://github.com/Ya-hari/KinaMoci-ime/commit/cfd144c1ad6f5409368c6b4e64049a2fecbdea47))
+* **eval:** 入力ごとの変換時間の測定(--timing)を追加する ([#28](https://github.com/Ya-hari/KinaMoci-ime/issues/28)) ([b4aa226](https://github.com/Ya-hari/KinaMoci-ime/commit/b4aa226c41fee4787e6fc437f4e9dbaaaf6b9178))
+* **eval:** 言語モデルのメモリの内訳を測る。3-gram の枝刈りの測定結果を記録 ([#45](https://github.com/Ya-hari/KinaMoci-ime/issues/45)) ([f80f2f4](https://github.com/Ya-hari/KinaMoci-ime/commit/f80f2f456c2fb7f502c61b9ea5fef797a97e3c71))
+* **eval:** 評価ツールと基準値を追加 ([#8](https://github.com/Ya-hari/KinaMoci-ime/issues/8)) ([dc61802](https://github.com/Ya-hari/KinaMoci-ime/commit/dc61802454de6efe509498fc36b8d3550e025568))
+* **experiments:** Zenz で変換候補を扱う実験と、その結果 ([#32](https://github.com/Ya-hari/KinaMoci-ime/issues/32)) ([8305a72](https://github.com/Ya-hari/KinaMoci-ime/commit/8305a725541aa2d4b8027eec0f377b81597b888b))
+* **ipc,server:** 設定画面とサーバーの約束(設定ファイル・管理用パイプ)と、kinamoci-ipc・kinamoci-server を追加する ([#15](https://github.com/Ya-hari/KinaMoci-ime/issues/15)) ([eb63ff9](https://github.com/Ya-hari/KinaMoci-ime/commit/eb63ff987020f19d2e2ad0bd7dad0e0a039e5d23))
+* **scripts:** インストールで、サーバーと辞書もコピーして、起動する (3b-3) ([#38](https://github.com/Ya-hari/KinaMoci-ime/issues/38)) ([9cc01ef](https://github.com/Ya-hari/KinaMoci-ime/commit/9cc01ef752c786be26769ab03956fb46a9ef181f))
+* **server:** 変換の候補を 3-gram の言語モデルで並べ替える (3b-5) ([#60](https://github.com/Ya-hari/KinaMoci-ime/issues/60)) ([0f98d82](https://github.com/Ya-hari/KinaMoci-ime/commit/0f98d82c7915efbe5ea2663ba2f121cda4ca41e9))
+* **server:** 起動したらミューテックスで 1 つに絞り、状態の表示と停止の kinamoci-ctl を足す ([#36](https://github.com/Ya-hari/KinaMoci-ime/issues/36)) ([0cc3e39](https://github.com/Ya-hari/KinaMoci-ime/commit/0cc3e39e7ecae41d58f6c0bf08a09040f9e5837f))
+* **settings:** Slint の設定画面を追加する(全ページ・ダークテーマ・管理用パイプ) ([#21](https://github.com/Ya-hari/KinaMoci-ime/issues/21)) ([890655b](https://github.com/Ya-hari/KinaMoci-ime/commit/890655be55d2f1221639eec9e50b5d8275bb6a29))
+* **tsf:** DLL をサーバーにつなぐ。つながらないときは、ひらがなで打てる (3b-2) ([#37](https://github.com/Ya-hari/KinaMoci-ime/issues/37)) ([755b78f](https://github.com/Ya-hari/KinaMoci-ime/commit/755b78f3577c507483bf8b3f6ff284f092069083))
+* **tsf:** サーバーが動いていなければ、条件つきで DLL から起動する (3b-4) ([#39](https://github.com/Ya-hari/KinaMoci-ime/issues/39)) ([5e299f6](https://github.com/Ya-hari/KinaMoci-ime/commit/5e299f6800ecc2e15c0e84d39b4d903738ca3cbe))
+* **tsf:** スタートメニューの検索窓(AppContainer)でも使えるようにする ([#41](https://github.com/Ya-hari/KinaMoci-ime/issues/41)) ([60f4c16](https://github.com/Ya-hari/KinaMoci-ime/commit/60f4c16affcb948c643db89f80665d6f6b7103ef))
+* **windows:** 入力できなくなったときの復旧スクリプトと手順を足す ([#33](https://github.com/Ya-hari/KinaMoci-ime/issues/33)) ([a035ad7](https://github.com/Ya-hari/KinaMoci-ime/commit/a035ad7199f6ccededa2f5c0b5ffe5a971e289fa))
+* アプリごとの最初の入力モード (M-2) ([#46](https://github.com/Ya-hari/KinaMoci-ime/issues/46)) ([149897c](https://github.com/Ya-hari/KinaMoci-ime/commit/149897cb4be32f8030927ceb71fc3f8afe094a83))
+* ローマ字からひらがなへの変換を追加 ([4e24106](https://github.com/Ya-hari/KinaMoci-ime/commit/4e24106062e629024c03b32513f2b59648b0c090))
+* ローマ字からひらがなへの変換を追加 ([4190f2d](https://github.com/Ya-hari/KinaMoci-ime/commit/4190f2d5664d9ec8af7a63865668860ce79e7b94))
+* 候補ウィンドウと、選んでいる文節の表示 ([#53](https://github.com/Ya-hari/KinaMoci-ime/issues/53)) ([756489b](https://github.com/Ya-hari/KinaMoci-ime/commit/756489b4b95e9427cdbf4e63040583f159b36bd1))
+* 入力モード(ひらがな / 直接入力)と、半角/全角キーでの切り替え (M-1) ([#44](https://github.com/Ya-hari/KinaMoci-ime/issues/44)) ([9a5fff8](https://github.com/Ya-hari/KinaMoci-ime/commit/9a5fff83bc1a90c0ac8803164ba708390258a2d5))
+* 数字キー(1〜9)で候補を選ぶ ([#57](https://github.com/Ya-hari/KinaMoci-ime/issues/57)) ([67e318e](https://github.com/Ya-hari/KinaMoci-ime/commit/67e318ea9e2a11e77703e7878aa36f93f8887bf6))
+* 配布物に言語モデル(lm-v1 の lm.kmlm)を入れる ([#61](https://github.com/Ya-hari/KinaMoci-ime/issues/61)) ([4bd1850](https://github.com/Ya-hari/KinaMoci-ime/commit/4bd1850dab10a8a0fe32873517cbf035ea5bcaf4))
+
+
+### 修正
+
+* **core:** 入力中の Shift+矢印・Shift+Home・Shift+End は、確定せず、何もしない ([#51](https://github.com/Ya-hari/KinaMoci-ime/issues/51)) ([2617d10](https://github.com/Ya-hari/KinaMoci-ime/commit/2617d10cc8b3f460fbb306a0396efc389fb3913f))
+* **core:** 言語モデルの既定の重みを 5 から 1 にし、自分のテストセットの数字を 146 問にする ([#13](https://github.com/Ya-hari/KinaMoci-ime/issues/13)) ([fb8532e](https://github.com/Ya-hari/KinaMoci-ime/commit/fb8532ee96bd42d0e8039fc2501e18cfa3f56f14))
+* **core:** 辞書で 1 語の「形容詞 + 名詞」(いい天気)も、2 つの文節にする ([#56](https://github.com/Ya-hari/KinaMoci-ime/issues/56)) ([277447f](https://github.com/Ya-hari/KinaMoci-ime/commit/277447fc9bceab0513e8632367609ac72e04d212))
+* **tsf:** 日本語キーボードの半角/全角キーで、入力モードを切り替えられるようにする ([#49](https://github.com/Ya-hari/KinaMoci-ime/issues/49)) ([b5c72a1](https://github.com/Ya-hari/KinaMoci-ime/commit/b5c72a15a893b7fdad92bf973f65d5ccab820219))
+* **windows:** 更新・解除が失敗しても、入力できなくならないようにする ([#34](https://github.com/Ya-hari/KinaMoci-ime/issues/34)) ([d581101](https://github.com/Ya-hari/KinaMoci-ime/commit/d581101cdda6aea7e36839120fb30fb6a0916056))
+* セットアップの完了画面の文が切れないようにして、画像を KinaMoci のロゴにする ([#63](https://github.com/Ya-hari/KinaMoci-ime/issues/63)) ([3117028](https://github.com/Ya-hari/KinaMoci-ime/commit/3117028beffc2d75a66470e14befdd15e47cd2a8))
+* ログオンの直後から変換できるようにする ([#52](https://github.com/Ya-hari/KinaMoci-ime/issues/52)) ([2b653fa](https://github.com/Ya-hari/KinaMoci-ime/commit/2b653fa12c23be68a7bf9b9c1f04a884f8cd9bdc))
+* 同じ版を入れ直すとき、使用中のファイルがあっても失敗しないようにする ([#62](https://github.com/Ya-hari/KinaMoci-ime/issues/62)) ([4c1a697](https://github.com/Ya-hari/KinaMoci-ime/commit/4c1a69715160cd364f87fde4d0b117adda65eaee))
