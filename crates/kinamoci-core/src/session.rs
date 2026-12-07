@@ -435,6 +435,8 @@ enum Action {
     Cancel,
     /// 読みのまま確定して、そのキーは捨てる
     CommitInputSwallow,
+    /// 何も変えずに、そのキーは捨てる
+    Swallow,
     NextCandidate,
     PrevCandidate,
     /// 前・次の文節へ移る
@@ -558,10 +560,16 @@ impl Session {
                     Key::Char(c) if !c.is_control() => Action::Append(c),
                     Key::Backspace => Action::Backspace,
                     Key::Delete => Action::Delete,
-                    Key::Left if !shift => Action::MoveLeft,
-                    Key::Right if !shift => Action::MoveRight,
-                    Key::Home if !shift => Action::MoveHome,
-                    Key::End if !shift => Action::MoveEnd,
+                    // 読みの中の範囲の選択は、まだない。確定もせず、何もしない
+                    Key::Left | Key::Right | Key::Up | Key::Down | Key::Home | Key::End
+                        if shift =>
+                    {
+                        Action::Swallow
+                    }
+                    Key::Left => Action::MoveLeft,
+                    Key::Right => Action::MoveRight,
+                    Key::Home => Action::MoveHome,
+                    Key::End => Action::MoveEnd,
                     Key::Space => Action::Convert,
                     Key::Enter => Action::CommitInput,
                     Key::Escape => Action::Cancel,
@@ -617,6 +625,7 @@ impl Session {
                 out
             }
             Action::Pass => Output::passed(),
+            Action::Swallow => self.shown(),
             Action::Append(c) => {
                 match &mut self.state {
                     State::Input(buffer) => buffer.push(c),
@@ -1036,27 +1045,63 @@ mod tests {
     }
 
     #[test]
-    fn shift_or_ctrl_arrows_in_the_reading_still_commit_and_are_swallowed() {
-        for event in [
-            KeyEvent::with(
-                Key::Left,
-                Modifiers {
-                    shift: true,
-                    ..Modifiers::default()
-                },
-            ),
-            KeyEvent::with(
-                Key::Right,
-                Modifiers {
-                    ctrl: true,
-                    ..Modifiers::default()
-                },
-            ),
+    fn shift_arrows_home_and_end_in_the_reading_do_nothing() {
+        let shift = Modifiers {
+            shift: true,
+            ..Modifiers::default()
+        };
+        for k in [
+            Key::Left,
+            Key::Right,
+            Key::Up,
+            Key::Down,
+            Key::Home,
+            Key::End,
+        ] {
+            // 末尾に保留中のローマ字がある場合と、カーソルが読みの中にある場合
+            for (typed, lefts) in [("kan", 0), ("kyouha", 2)] {
+                let mut s = session();
+                type_str(&mut s, typed, None);
+                for _ in 0..lefts {
+                    key(&mut s, Key::Left, None);
+                }
+                let before = s.preedit().unwrap();
+                let event = KeyEvent::with(k, shift);
+                assert!(s.test_key(&event), "{k:?}");
+                let out = s.send_key(&event, None);
+                assert!(out.consumed && out.committed.is_none(), "{k:?}");
+                assert!(out.notice.is_none());
+                // 読み・カーソル・状態は、そのまま
+                assert_eq!(out.preedit.as_ref(), Some(&before), "{k:?} {typed}");
+                assert_eq!(s.preedit(), Some(before), "{k:?} {typed}");
+                assert!(s.is_composing());
+            }
+            // 保留中のローマ字は、そのまま続きを打てる
+            let mut s = session();
+            type_str(&mut s, "kik", None);
+            s.send_key(&KeyEvent::with(k, shift), None);
+            assert_eq!(preedit_text(&type_str(&mut s, "a", None)), "きか", "{k:?}");
+        }
+    }
+
+    #[test]
+    fn ctrl_arrows_in_the_reading_still_commit_and_are_swallowed() {
+        for modifiers in [
+            Modifiers {
+                ctrl: true,
+                ..Modifiers::default()
+            },
+            Modifiers {
+                ctrl: true,
+                shift: true,
+                ..Modifiers::default()
+            },
         ] {
             let mut s = session();
             type_str(&mut s, "ki", None);
-            let out = s.send_key(&event, None);
-            assert_eq!(out.committed.as_deref(), Some("き"), "{event:?}");
+            let out = s.send_key(&KeyEvent::with(Key::Right, modifiers), None);
+            assert!(out.consumed);
+            assert_eq!(out.committed.as_deref(), Some("き"), "{modifiers:?}");
             assert!(!s.is_composing());
         }
     }
