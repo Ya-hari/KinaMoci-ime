@@ -4,12 +4,13 @@ description = "KinaMoci の設定画面(Slint)"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
-license.workspace = true
+# Slint を GPL 版で使っている間は、このクレートだけ GPL-3.0-or-later(全文は、このフォルダの LICENSE)
+license = "GPL-3.0-or-later"
 publish.workspace = true
 
 [dependencies]
 kinamoci-ipc.workspace = true
-# KinaMoci は GPL-3.0-or-later なので、Slint は GPLv3 版として使う。
+# Slint は GPLv3 版として使う。GPUI に乗り換えて Slint を外したら、このクレートもワークスペースのライセンスにする。
 # 最新の 1.x を使う(Rust 1.95 以上が要る。ワークスペースの MSRV が 1.95)。
 slint = "1"
 

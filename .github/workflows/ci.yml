@@ -5,6 +5,9 @@ on:
     branches: [main]
   pull_request:
 
+permissions:
+  contents: read
+
 env:
   CARGO_TERM_COLOR: always
   RUSTFLAGS: -D warnings
@@ -81,3 +84,18 @@ jobs:
       - uses: dtolnay/rust-toolchain@1.95
       - uses: Swatinem/rust-cache@v2
       - run: cargo check --workspace
+
+  deny:
+    # 依存のライセンス・入手先・脆弱性を調べる(設定は deny.toml)
+    strategy:
+      fail-fast: false
+      matrix:
+        checks: [bans licenses sources, advisories]
+    runs-on: ubuntu-latest
+    # 脆弱性の情報は、コードを変えなくても増える。見えるようにはするが、関係ない PR は止めない
+    continue-on-error: ${{ matrix.checks == 'advisories' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          command: check ${{ matrix.checks }}

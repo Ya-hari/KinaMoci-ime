@@ -7,7 +7,13 @@
 
 KinaMoci-IME(きなもち)は、Rust で一から書いている日本語入力(IME)です。変換エンジンも自作で、Mozc のフォークではありません。
 
-いまはフェーズ1(エンジン単体)の開発中です。OS への組み込みはまだありません。
+## いまの段階
+
+開発中です。配布版(zip・インストーラー)は、まだありません。
+
+- **できること(ソースからビルドして使う):** Windows の入力メソッドとして登録し、ローマ字で打って Space で、文節ごとに変換する。← → で文節を移り、Shift+← → で文節の長さを変え、Enter で確定する。半角/全角キーで、ひらがなと直接入力を切り替える(ターミナルや VSCode などでは、直接入力から始まる)。対象は 64 ビットのアプリ
+- **まだないもの:** 候補ウィンドウ、学習。語のつながりの統計(3-gram)は、変換にまだ使わない
+- 設定画面はあるが、インストールのスクリプトは、まだコピーしない
 
 ## 名前
 
@@ -26,6 +32,11 @@ KinaMoci-IME(きなもち)は、Rust で一から書いている日本語入力(
 | [`kinamoci-dictool`](crates/kinamoci-dictool) | 元データ(Mozc・SudachiDict など)から辞書を作るツール |
 | [`kinamoci-cli`](crates/kinamoci-cli) | ターミナルで試す CLI(`kinamoci` コマンド) |
 | [`kinamoci-eval`](crates/kinamoci-eval) | 変換の正解率を測る評価ツール |
+| [`kinamoci-corpus`](crates/kinamoci-corpus) | Wikipedia などから、コーパス・評価セット・n-gram を作るツール |
+| [`kinamoci-ipc`](crates/kinamoci-ipc) | 設定ファイルと、プロセス間の通信(名前付きパイプ)の型とクライアント |
+| [`kinamoci-server`](crates/kinamoci-server) | 変換エンジンを持つ別プロセス。状態の表示と停止の `kinamoci-ctl` も入る |
+| [`kinamoci-tsf`](crates/kinamoci-tsf) | Windows の入力メソッド(TSF の DLL) |
+| [`kinamoci-settings`](crates/kinamoci-settings) | 設定画面(Slint) |
 
 `data/` には、リポジトリに入れる小さいデータ(ローマ字表、品詞の対応表、テスト用の辞書、評価用のテストセット)を置きます。
 辞書の元データや生成した辞書は大きいのでリポジトリに入れず、`work/` と `build/` に置きます(どちらも `.gitignore` で除外)。
@@ -86,6 +97,21 @@ cargo run --release -p kinamoci-dictool -- build data/testdict/mini.tsv -o build
 cargo run --release -p kinamoci-cli -- convert --dict build/mini.kmdic --connection build/mini.kmcon kyoutoasobu
 ```
 
+## Windows で使う(開発版)
+
+**開発中のものです。** 登録や解除の失敗で、日本語が入力できなくなるおそれがあります。先に [docs/recovery.md](docs/recovery.md)(戻し方)を読んでください。Microsoft IME が日本語の言語リストにないと、登録は止まります。
+
+上の「辞書を作る」で `build/` に辞書を作ってから、PowerShell で実行します。
+
+```powershell
+cargo build --release -p kinamoci-tsf -p kinamoci-server
+scripts\windows\install.ps1      # 登録する(管理者権限。昇格を求められる)
+scripts\windows\status.ps1       # 状態を調べる
+scripts\windows\uninstall.ps1    # 登録を消す
+```
+
+登録しても、既定の入力方式は変わりません。Win+Space で「日本語 - KinaMoci」に切り替えます。詳しくは [docs/windows.md](docs/windows.md) です。
+
 ## 評価
 
 テストセット(`data/eval/*.tsv`)を変換して、1位の正解率・N位以内の正解率などを測ります。形式・指標・基準値は [data/eval/README.md](data/eval/README.md) にあります。
@@ -100,37 +126,24 @@ Wikipedia 日本語版を Sudachi で解析し、KinaMoci の語の単位に区�
 
 Wikipedia の文章は CC BY-SA 4.0 なので、作ったもの(`work/corpus/`)はリポジトリに入れません。
 
-## フェーズ1の予定
+## 貢献
 
-| PR | 内容 |
-|---|---|
-| 0 | ワークスペースの雛形、CI |
-| 1 | ローマ字 → ひらがな |
-| 2 | 辞書形式 v0(独自バイナリ + mmap、ダブル配列トライ) |
-| 3 | Mozc の辞書の取り込み、連接表、ライセンスの記録 |
-| 4 | ラティスとビタビ探索(1位) |
-| 5 | N-best、対話型 CLI |
-| 6 | 評価ツールと最初のテストセット |
-| 7 | SudachiDict の取り込み |
-| 8 | 辞書パックのオンオフ、ライセンス一覧(一覧は `kinamoci-dictool licenses`、オンオフは別の PR) |
-| 9 | `Session` と差分でのラティス更新 |
+Issue と Pull Request を歓迎します。貢献は、MIT OR Apache-2.0 で受け取ります。詳しくは [CONTRIBUTING.md](CONTRIBUTING.md) です。
 
 ## ライセンス
 
-コードは **GPL-3.0-or-later**(GNU General Public License のバージョン 3、または、それ以降のバージョン)です。全文は [LICENSE](LICENSE) にあります。著作権は ya-hari にあります。
+コードは **MIT OR Apache-2.0** です。[LICENSE-MIT](LICENSE-MIT) と [LICENSE-APACHE](LICENSE-APACHE) の、どちらか好きな方の条件で使えます。著作権は ya-hari にあります。
 
-ざっくりした意味です(正確な条件は、LICENSE の文面で決まります)。
+**設定画面(`crates/kinamoci-settings`)だけは、GPL-3.0-or-later です**(全文は [crates/kinamoci-settings/LICENSE](crates/kinamoci-settings/LICENSE))。GUI ライブラリの Slint を GPL 版の条件で使っているためです。Slint の GPL 版はバージョン 3 だけ(GPL-3.0-only)なので、Slint を含めてビルドした設定画面の実行ファイルは、GPL バージョン 3 の条件で配ります。設定画面は、あとで GPUI に乗り換えて、ほかと同じライセンスにする予定です。
 
-- **自分で使うだけ**なら、改造しても、公開する義務はありません
-- **KinaMoci を、そのまま、または改造して配る**ときは、そのソースを、GPL-3.0 以降の条件で、受け取った人に渡してください
-- **KinaMoci のコードを組み込んだ(リンクした)アプリやシステムを配る**ときも、そのアプリやシステム全体が、GPL-3.0 以降の対象になり、ソースの公開が必要です
-- **辞書やデータのパック**(辞書パック・n-gram など)には、コードのライセンスは及びません。それぞれの元データのライセンスに従います(下の表)
+第三者の著作物の表示は [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md) にあります。組み込みのローマ字表(`data/romaji/default.tsv`)は、Mozc の表(BSD-3-Clause)をもとにしています。
 
-設定画面は、GUI ライブラリの Slint を GPLv3 版の条件で使うので、設定画面も GPL-3.0-or-later です(Slint のロイヤリティフリー版の、AboutSlint を表示する義務は、ありません)。
+**辞書やデータのパック**(辞書パック・n-gram など)には、コードのライセンスは及びません。それぞれの元データのライセンスに従います(下の表)。
 
-リポジトリに入れている自作のテストデータ(`data/eval/sample.tsv`、`data/romaji/`、`data/testdict/` など)も、コードと同じ GPL-3.0-or-later です。ただし、`data/eval/sudachi-sample.tsv`(SudachiDict の語)と、その語を含む `data/eval/baseline/` の評価結果は、元データである SudachiDict(Apache-2.0)のライセンスに従います([data/eval/README.md](data/eval/README.md))。
+リポジトリに入れている自作のテストデータ(`data/eval/sample.tsv`、`data/testdict/` など)も、コードと同じ MIT OR Apache-2.0 です。ただし、`data/eval/sudachi-sample.tsv`(SudachiDict の語)と、その語を含む `data/eval/baseline/` の評価結果は、元データである SudachiDict(Apache-2.0)のライセンスに従います([data/eval/README.md](data/eval/README.md))。
 
 辞書データには、それぞれの出典のライセンスが適用されます。出典とライセンスは [sources.toml](sources.toml) にまとめてあり、辞書ファイルの META にも同梱が必要な文書ごと入ります。パックごとのライセンスの一覧は、`kinamoci-dictool licenses <ファイル>` で出せます(使い方は [docs/packs.md](docs/packs.md))。
+
 | 出典 | ライセンス | 備考 |
 |---|---|---|
 | Mozc の辞書(`src/data/dictionary_oss`) | BSD-3-Clause、NAIST-2003(IPAdic)、沖縄辞書(パブリックドメイン) | 配布するときは、Mozc の LICENSE と dictionary_oss/README.txt の文面を同梱する |

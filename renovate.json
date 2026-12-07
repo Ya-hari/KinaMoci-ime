@@ -22,7 +22,7 @@
       "groupName": "GitHub Actions"
     },
     {
-      "description": "CI の MSRV ジョブは rust-version(1.85)に合わせて固定しているので、更新しない",
+      "description": "CI の MSRV ジョブは rust-version(1.95)に合わせて固定しているので、更新しない",
       "matchManagers": ["github-actions"],
       "matchPackageNames": ["dtolnay/rust-toolchain"],
       "enabled": false
