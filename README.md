@@ -126,21 +126,6 @@ Wikipedia 日本語版を Sudachi で解析し、KinaMoci の語の単位に区�
 
 Wikipedia の文章は CC BY-SA 4.0 なので、作ったもの(`work/corpus/`)はリポジトリに入れません。
 
-## フェーズ1の予定
-
-| PR | 内容 |
-|---|---|
-| 0 | ワークスペースの雛形、CI |
-| 1 | ローマ字 → ひらがな |
-| 2 | 辞書形式 v0(独自バイナリ + mmap、ダブル配列トライ) |
-| 3 | Mozc の辞書の取り込み、連接表、ライセンスの記録 |
-| 4 | ラティスとビタビ探索(1位) |
-| 5 | N-best、対話型 CLI |
-| 6 | 評価ツールと最初のテストセット |
-| 7 | SudachiDict の取り込み |
-| 8 | 辞書パックのオンオフ、ライセンス一覧(一覧は `kinamoci-dictool licenses`、オンオフは別の PR) |
-| 9 | `Session` と差分でのラティス更新 |
-
 ## 貢献
 
 Issue は歓迎します。外部からの Pull Request は、貢献者ライセンス同意書(CLA)が決まるまで、マージしません。詳しくは [CONTRIBUTING.md](CONTRIBUTING.md) です。
