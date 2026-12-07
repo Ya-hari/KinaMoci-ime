@@ -9,6 +9,7 @@ use std::collections::HashMap;
 use std::io::{self, Read, Write};
 use std::sync::{Arc, OnceLock};
 
+use kinamoci_core::app_modes::{self, AppModeRule};
 use kinamoci_core::romaji::RomajiTable;
 use kinamoci_core::session::{self, Session};
 use kinamoci_ipc::ime::{
@@ -18,6 +19,7 @@ use kinamoci_ipc::ime::{
 use kinamoci_ipc::protocol::{
     ErrorBody, ErrorCode, PROTOCOL_VERSION, RequestMessage, ResponseMessage, SUPPORTED_PROTOCOLS,
 };
+use kinamoci_ipc::settings::{InitialMode, Settings};
 #[cfg(test)]
 use serde_json::Value;
 use serde_json::json;
@@ -55,6 +57,32 @@ fn to_core_key(key: ime::Key) -> session::Key {
         // 知らないキーは、文字の出ないキーとして扱う
         W::Other | W::Unknown => C::Other,
     }
+}
+
+fn to_core_mode(mode: InitialMode) -> session::Mode {
+    match mode {
+        InitialMode::Direct => session::Mode::Direct,
+        InitialMode::Hiragana => session::Mode::Hiragana,
+    }
+}
+
+/// `app` の最初の入力モード。利用者の一覧(設定)、組み込みの一覧、設定の既定、の順に見る。
+/// アプリの名前が分からなければ、設定の既定。
+fn initial_mode(settings: &Settings, app: Option<&str>) -> session::Mode {
+    let default = to_core_mode(settings.default_initial_mode);
+    let Some(app) = app else {
+        return default;
+    };
+    let mut rules: Vec<AppModeRule> = settings
+        .app_modes
+        .iter()
+        .map(|rule| AppModeRule {
+            matches: rule.matches.clone(),
+            initial: to_core_mode(rule.initial),
+        })
+        .collect();
+    rules.extend(app_modes::builtin_rules());
+    app_modes::initial_mode_for(app, &rules, default)
 }
 
 fn to_wire_mode(mode: session::Mode) -> ime::Mode {
@@ -99,6 +127,8 @@ struct ImeConnection {
     hello_done: bool,
     sessions: HashMap<u64, Session>,
     next_session: u64,
+    /// `Hello` で聞いた、アプリの名前(`exe:code` など)
+    app: Option<String>,
 }
 
 fn error(id: u64, code: ErrorCode, message: impl Into<String>) -> Outcome {
@@ -118,6 +148,7 @@ impl ImeConnection {
             hello_done: false,
             sessions: HashMap::new(),
             next_session: 1,
+            app: None,
         }
     }
 
@@ -138,6 +169,7 @@ impl ImeConnection {
             Request::Hello(params) => {
                 if SUPPORTED_PROTOCOLS.contains(&params.protocol) {
                     self.hello_done = true;
+                    self.app = params.app.clone();
                     log!(
                         "ime hello: client={} {} app={} protocol={}",
                         params.client,
@@ -178,7 +210,8 @@ impl ImeConnection {
                 }
                 let session = self.next_session;
                 self.next_session += 1;
-                let new_session = Session::new(romaji_table());
+                let mut new_session = Session::new(romaji_table());
+                new_session.set_mode(initial_mode(&state.settings(), self.app.as_deref()));
                 let mode = Some(to_wire_mode(new_session.mode()));
                 self.sessions.insert(session, new_session);
                 ok(id, &CreateSessionResult { session, mode })
@@ -330,6 +363,47 @@ mod tests {
             }],
         );
         state
+    }
+
+    /// `app` で挨拶して、Session を作ったときの、最初のモード。
+    fn first_mode(state: &ServerState, app: &str) -> Option<ime::Mode> {
+        let hello = Request::Hello(HelloParams {
+            protocol: 1,
+            client: "test".into(),
+            client_version: "0".into(),
+            app: Some(app.into()),
+        });
+        let responses = run(state, &[hello, Request::CreateSession]);
+        let result: CreateSessionResult =
+            serde_json::from_value(responses[1].result.clone().unwrap()).unwrap();
+        result.mode
+    }
+
+    #[test]
+    fn the_first_mode_depends_on_the_app() {
+        let state = ServerState::new("9.9.9", None);
+        assert_eq!(first_mode(&state, "exe:code"), Some(ime::Mode::Direct));
+        assert_eq!(first_mode(&state, "exe:notepad"), Some(ime::Mode::Hiragana));
+        // 知らない形(古い DLL は、実行ファイル名をそのまま送る)は、一覧に合わないものとして扱う
+        assert_eq!(first_mode(&state, "Code.exe"), Some(ime::Mode::Hiragana));
+    }
+
+    #[test]
+    fn the_users_app_modes_come_before_the_builtin_list() {
+        let dir = std::env::temp_dir().join(format!("kinamoci-app-modes-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("settings.json");
+        std::fs::write(
+            &path,
+            r#"{"format":"kinamoci-settings","version":1,"default_initial_mode":"direct",
+                "app_modes":[{"match":["exe:code"],"initial":"hiragana"}]}"#,
+        )
+        .unwrap();
+        let state = ServerState::new("9.9.9", Some(path));
+        assert_eq!(first_mode(&state, "exe:code"), Some(ime::Mode::Hiragana));
+        assert_eq!(first_mode(&state, "exe:cursor"), Some(ime::Mode::Direct));
+        assert_eq!(first_mode(&state, "exe:notepad"), Some(ime::Mode::Direct));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     fn send(session: u64, key: Key) -> Request {

@@ -713,3 +713,60 @@ fn a_toggle_during_failover_commits_the_text_and_switches_the_mode() {
     assert_eq!(out.mode, Some(Mode::Direct));
     assert!(!b.test_key(&key('k')));
 }
+
+/// アプリの名前を指定した `Backend`。
+fn backend_for(world: &Shared, app: &str) -> Backend<FakeConnector> {
+    Backend::new(
+        FakeConnector(Rc::clone(world)),
+        Arc::new(RomajiTable::builtin()),
+        Some(app.into()),
+    )
+}
+
+#[test]
+fn a_code_editor_starts_in_direct_mode_even_without_a_server() {
+    let world = new_world();
+    world.borrow_mut().reachable = false;
+    let mut b = backend_for(&world, "exe:code");
+    b.activate();
+    assert!(!b.test_key(&key('a')));
+    // 半角/全角で、ひらがなに入れる
+    let toggle = KeyEvent::new(Key::ToggleMode);
+    assert!(b.test_key(&toggle));
+    b.send_key(&toggle);
+    assert!(b.test_key(&key('a')));
+}
+
+#[test]
+fn the_server_may_override_the_builtin_direct_mode() {
+    // 利用者の一覧で、ひらがなにしている
+    let world = new_world();
+    let mut b = backend_for(&world, "exe:code");
+    b.activate();
+    assert!(b.test_key(&key('a')));
+}
+
+#[test]
+fn in_direct_mode_the_server_is_asked_only_once() {
+    let world = new_world();
+    world.borrow_mut().create_mode = "direct";
+    let mut b = backend_for(&world, "exe:code");
+    b.activate();
+    for c in ['a', 'b', 'c'] {
+        assert!(!b.test_key(&key(c)));
+    }
+    assert_eq!(world.borrow().connects, 1);
+    assert_eq!(calls(&world), ["Hello", "CreateSession"]);
+}
+
+#[test]
+fn activating_again_goes_back_to_the_apps_first_mode() {
+    let world = new_world();
+    world.borrow_mut().reachable = false;
+    let mut b = backend_for(&world, "exe:code");
+    b.activate();
+    b.send_key(&KeyEvent::new(Key::ToggleMode));
+    assert!(b.test_key(&key('a')));
+    b.activate();
+    assert!(!b.test_key(&key('a')));
+}

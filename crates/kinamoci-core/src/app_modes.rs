@@ -1,0 +1,118 @@
+//! アプリごとの、最初の入力モード。サーバーも DLL も、この同じ一覧と判定を使う。
+//!
+//! アプリは、**「種類:値」の文字列**で指す(`exe:code` など)。種類は、OS ごとのアダプターが決める。
+//! ここでは、文字列の比較だけをして、OS の API は呼ばない。
+//!
+//! | 種類 | 例 | 意味 |
+//! |---|---|---|
+//! | `exe` | `exe:code` | Windows。実行ファイル名を小文字にして、`.exe` を外したもの。場所は見ない(入力モードの初期値だけに使い、安全の判断には使わない) |
+//! | `bundle` | `bundle:com.apple.terminal` | Mac(将来)。バンドル ID |
+//! | `app` | `app:org.gnome.terminal` | Linux(将来)。アプリ ID |
+
+use crate::session::Mode;
+
+/// 一覧の 1 行。`matches` のどれかに合うアプリは、`initial` で始める。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AppModeRule {
+    pub matches: Vec<String>,
+    pub initial: Mode,
+}
+
+/// 直接入力で始めるアプリ(組み込み)。ターミナルと、コードエディター。ほかは、ひらがな。
+const BUILTIN_DIRECT: &[&str] = &[
+    // ターミナル
+    "exe:windowsterminal",
+    "exe:cmd",
+    "exe:powershell",
+    "exe:pwsh",
+    "exe:conhost",
+    // コードエディター
+    "exe:code",
+    "exe:cursor",
+];
+
+/// 組み込みの一覧。
+pub fn builtin_rules() -> Vec<AppModeRule> {
+    vec![AppModeRule {
+        matches: BUILTIN_DIRECT.iter().map(|s| s.to_string()).collect(),
+        initial: Mode::Direct,
+    }]
+}
+
+/// `app` の最初のモード。`rules` を上から見て、最初に合った行を使う。どれにも合わなければ `default`。
+/// 大文字・小文字は、区別しない。
+pub fn initial_mode_for(app: &str, rules: &[AppModeRule], default: Mode) -> Mode {
+    rules
+        .iter()
+        .find(|rule| rule.matches.iter().any(|m| m.eq_ignore_ascii_case(app)))
+        .map_or(default, |rule| rule.initial)
+}
+
+/// Windows の実行ファイル名(`Code.exe`)から、アプリの名前(`exe:code`)を作る。
+pub fn exe_app_id(file_name: &str) -> String {
+    let name = file_name.to_ascii_lowercase();
+    let stem = name.strip_suffix(".exe").unwrap_or(&name);
+    format!("exe:{stem}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn builtin(app: &str) -> Mode {
+        initial_mode_for(app, &builtin_rules(), Mode::Hiragana)
+    }
+
+    #[test]
+    fn terminals_and_code_editors_start_in_direct_mode() {
+        for file in [
+            "WindowsTerminal.exe",
+            "cmd.exe",
+            "powershell.exe",
+            "pwsh.exe",
+            "conhost.exe",
+            "Code.exe",
+            "Cursor.exe",
+        ] {
+            assert_eq!(builtin(&exe_app_id(file)), Mode::Direct, "{file}");
+        }
+    }
+
+    #[test]
+    fn other_apps_start_in_hiragana() {
+        for file in ["notepad.exe", "chrome.exe", "codex.exe", "?"] {
+            assert_eq!(builtin(&exe_app_id(file)), Mode::Hiragana, "{file}");
+        }
+    }
+
+    #[test]
+    fn the_first_matching_rule_wins_so_user_rules_can_override() {
+        let mut rules = vec![AppModeRule {
+            matches: vec!["EXE:Code".into()],
+            initial: Mode::Hiragana,
+        }];
+        rules.extend(builtin_rules());
+        assert_eq!(
+            initial_mode_for("exe:code", &rules, Mode::Hiragana),
+            Mode::Hiragana
+        );
+        assert_eq!(
+            initial_mode_for("exe:cursor", &rules, Mode::Hiragana),
+            Mode::Direct
+        );
+    }
+
+    #[test]
+    fn the_default_is_used_when_nothing_matches() {
+        assert_eq!(
+            initial_mode_for("exe:notepad", &builtin_rules(), Mode::Direct),
+            Mode::Direct
+        );
+    }
+
+    #[test]
+    fn exe_ids_are_lowercase_without_the_extension() {
+        assert_eq!(exe_app_id("WindowsTerminal.EXE"), "exe:windowsterminal");
+        assert_eq!(exe_app_id("no-extension"), "exe:no-extension");
+    }
+}

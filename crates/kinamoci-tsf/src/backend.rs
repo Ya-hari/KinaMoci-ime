@@ -15,6 +15,7 @@ use std::io::{self, Read, Write};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use kinamoci_core::app_modes;
 use kinamoci_core::romaji::RomajiTable;
 use kinamoci_core::session::{
     Key, KeyEvent, Mode, Modifiers, Notice, Output, Preedit, PreeditState, Session,
@@ -95,11 +96,14 @@ pub struct Backend<C: Connector> {
     mode: Mode,
     /// 利用者が、この `Activate` の間に、モードを切り替えたか(つなぎ直したとき、サーバーを、利用者のモードに合わせるため)
     user_toggled: bool,
+    /// この `Activate` の間に、サーバーから最初のモードを聞いたか。聞くまでの `mode` は、組み込みの一覧によるもの
+    mode_synced: bool,
 }
 
 impl<C: Connector> Backend<C> {
+    /// `app` は、アプリの名前(`exe:code` のような「種類:値」)。
     pub fn new(connector: C, table: Arc<RomajiTable>, app: Option<String>) -> Backend<C> {
-        Backend {
+        let mut backend = Backend {
             connector,
             remote: None,
             local: Session::new(Arc::clone(&table)),
@@ -114,7 +118,19 @@ impl<C: Connector> Backend<C> {
             last_launch: None,
             mode: Mode::default(),
             user_toggled: false,
-        }
+            mode_synced: false,
+        };
+        backend.mode = backend.builtin_initial_mode();
+        backend.local = backend.fresh_local();
+        backend
+    }
+
+    /// 組み込みの一覧による、このアプリの最初のモード(サーバーに聞けないときと、聞くまで)。
+    /// 利用者の一覧(設定ファイル)は、サーバーだけが読む。
+    fn builtin_initial_mode(&self) -> Mode {
+        self.app.as_deref().map_or(Mode::default(), |app| {
+            app_modes::initial_mode_for(app, &app_modes::builtin_rules(), Mode::default())
+        })
     }
 
     /// 何もない状態の `Session`(いまの入力モードつき)。
@@ -127,8 +143,9 @@ impl<C: Connector> Backend<C> {
     /// 使い始め(`Activate`)。つなぎ直しの記録を、すべて消す。つなぐのは、最初の入力のとき。
     pub fn activate(&mut self) {
         self.drop_remote();
-        self.mode = Mode::default();
+        self.mode = self.builtin_initial_mode();
         self.user_toggled = false;
+        self.mode_synced = false;
         self.local = self.fresh_local();
         self.shown = None;
         self.pending = None;
@@ -158,6 +175,11 @@ impl<C: Connector> Backend<C> {
             return true;
         }
         if !self.is_composing() {
+            // 直接入力で始めるアプリでも、最初だけは、サーバーに聞く(利用者の一覧で、ひらがなにしていることがある。
+            // 聞かないと、直接入力は通信しないので、いつまでも分からない)
+            if !self.mode_synced && self.mode == Mode::Direct {
+                self.ensure_connected();
+            }
             // 入力中でなければ、`local` は、何もない状態。サーバーも同じ決まりなので、ここで答えられる
             if !self.local.test_key(event) {
                 return false;
@@ -351,6 +373,7 @@ impl<C: Connector> Backend<C> {
         match self.try_connect() {
             Ok(remote) => {
                 self.remote = Some(remote);
+                self.mode_synced = true;
                 self.failures = 0;
                 self.retry_at = None;
             }

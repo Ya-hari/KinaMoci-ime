@@ -36,7 +36,7 @@
 ### `Hello`
 
 ```text
-params: { "protocol": 1, "client": "kinamoci-tsf", "client_version": "0.1.0", "app": "Notepad.exe" }   // app は、ログ用。省略できる
+params: { "protocol": 1, "client": "kinamoci-tsf", "client_version": "0.1.0", "app": "exe:notepad" }   // app は、アプリごとの最初の入力モードと、ログに使う。省略できる
 result: { "protocol": 1, "server_version": "0.1.0", "engine": "running" }
 ```
 
@@ -52,7 +52,7 @@ DeleteSession   params: { "session": 1 }    result: {}
 
 - Session は、1 つの接続の中で、いくつでも作れる(上限 16)。DLL は、アプリのスレッドごとに 1 つ作り、文書(TSF のコンテキスト)が変わるときは、`Reset` する
 - 知らない `session` は `unknown_session`
-- `mode` は、その Session の最初の入力モード(`"hiragana"` か `"direct"`。「入力モード」を参照)。省略されたら(古いサーバー)、DLL は、ひらがなと見なす
+- `mode` は、その Session の最初の入力モード(`"hiragana"` か `"direct"`。「入力モード」を参照)。サーバーが、`Hello` の `app` から決める。省略されたら(古いサーバー)、DLL は、組み込みの一覧のモードのままにする
 
 ### `TestKey`
 
@@ -118,8 +118,16 @@ params: { "session": 1 }    result: <SendKey と同じ形>
 
 - 切り替えは、`toggle_mode`(半角/全角キー)。**入力中に押したら、画面に出ているとおりに確定して(変換中なら、選んでいる候補)、そのあと切り替える。**
 - どの `SendKey`・`Commit` の結果にも、処理したあとの `mode` が入る。DLL は、これを写して持ち、**直接入力のときは、サーバーに聞かずに「受け取らない」と答える**(打鍵ごとの通信がない)
-- サーバーが落ちて、つなぎ直すとき、利用者が切り替えていれば、DLL は、新しい Session に `toggle_mode` を送って、**利用者のモードに合わせさせる**(ターミナルで直接入力にしていて、サーバーの再起動のあとに、ひらがなに戻らないように)。利用者が切り替えていなければ、サーバーの最初のモードに従う(アプリごとの最初のモードは、別の PR)
+- サーバーが落ちて、つなぎ直すとき、利用者が切り替えていれば、DLL は、新しい Session に `toggle_mode` を送って、**利用者のモードに合わせさせる**(ターミナルで直接入力にしていて、サーバーの再起動のあとに、ひらがなに戻らないように)。利用者が切り替えていなければ、サーバーの最初のモードに従う
 - DLL だけで動く逃げ道(サーバーなし)でも、同じ切り替えができる
+
+### アプリごとの最初のモード
+
+- アプリは、**「種類:値」の文字列**で指す。Windows の DLL は、`exe:<実行ファイル名を小文字にして、.exe を外したもの>` を送る(`exe:code`)。知らない形は、どの一覧にも合わないものとして扱う(protocol は上げない)
+- 見る順: **利用者の一覧**(`settings.json` の `app_modes`。[settings.md](settings.md))→ **組み込みの一覧** → 設定の `default_initial_mode`(既定は `hiragana`)。判定は `kinamoci-core` の `app_modes`(OS に依存しない)
+- 組み込みの一覧は、`direct`: `windowsterminal`・`cmd`・`powershell`・`pwsh`・`conhost`・`code`・`cursor`
+- DLL は、サーバーに聞くまで(と、サーバーがないとき)、組み込みの一覧を使う。直接入力で始まるアプリでも、**最初の打鍵で 1 回だけ、サーバーに聞く**(利用者の一覧で、ひらがなにしていることがあるため)
+- 決めるのは、`Activate` ごと。入力欄が変わっても、決め直さない
 
 ## キーの形
 

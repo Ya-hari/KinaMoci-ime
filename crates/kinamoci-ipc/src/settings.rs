@@ -94,10 +94,34 @@ impl Default for Appearance {
     }
 }
 
+/// アプリを開いたときの、最初の入力モード。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum InitialMode {
+    /// 直接入力(IME は何もしない)
+    Direct,
+    /// ひらがな入力
+    #[default]
+    Hiragana,
+}
+
+/// アプリごとの最初の入力モードの 1 行。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AppModeRule {
+    /// アプリの名前(`exe:code` のような「種類:値」)。どれかに合えば、この行を使う
+    #[serde(rename = "match")]
+    pub matches: Vec<String>,
+    pub initial: InitialMode,
+}
+
 /// 設定(version 1)。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Settings {
     pub appearance: Appearance,
+    /// 利用者の、アプリごとの最初の入力モード。組み込みの一覧より先に見る
+    pub app_modes: Vec<AppModeRule>,
+    /// どの一覧にも合わないアプリの、最初の入力モード
+    pub default_initial_mode: InitialMode,
 }
 
 /// 読み込んだ結果。
@@ -271,6 +295,38 @@ impl Settings {
             &mut warnings,
         );
 
+        if let Some(value) = root.get("default_initial_mode") {
+            match InitialMode::deserialize(value) {
+                Ok(mode) => settings.default_initial_mode = mode,
+                Err(_) => warnings.push(Warning::new(
+                    "default_initial_mode",
+                    "\"direct\"・\"hiragana\" のどちらでもありません。既定値(\"hiragana\")にしました",
+                )),
+            }
+        }
+        if let Some(value) = root.get("app_modes") {
+            match value.as_array() {
+                Some(rows) => {
+                    for (i, row) in rows.iter().enumerate() {
+                        // 読めない行は、その行だけを捨てる
+                        match AppModeRule::deserialize(row) {
+                            Ok(rule) if rule.matches.iter().any(|m| !m.trim().is_empty()) => {
+                                settings.app_modes.push(rule);
+                            }
+                            _ => warnings.push(Warning::new(
+                                &format!("app_modes[{i}]"),
+                                "`match`(アプリの名前の配列)と `initial`(\"direct\" か \"hiragana\")が読めません。この行を捨てました",
+                            )),
+                        }
+                    }
+                }
+                None => warnings.push(Warning::new(
+                    "app_modes",
+                    "配列ではありません。空にしました",
+                )),
+            }
+        }
+
         Loaded { settings, warnings }
     }
 
@@ -278,10 +334,16 @@ impl Settings {
     pub fn to_value(&self) -> Value {
         let mut value = json!({});
         self.apply_to(&mut value);
+        value["default_initial_mode"] =
+            serde_json::to_value(self.default_initial_mode).expect("文字列");
+        value["app_modes"] = serde_json::to_value(&self.app_modes).expect("JSON にできる");
         value
     }
 
     /// `raw` の、知っているキーだけを書き換える(知らないキーは、そのまま残す)。
+    ///
+    /// `app_modes` と `default_initial_mode` は、**書き換えない**(設定画面に、まだ編集の項目がない。
+    /// 書き戻すと、読めなかった行や、新しい版が足した項目を、消してしまうため)。
     pub fn apply_to(&self, raw: &mut Value) {
         if !raw.is_object() {
             *raw = Value::Object(Map::new());
@@ -635,5 +697,40 @@ mod tests {
         assert!(matches!(err, SaveError::NewerVersion(9)));
         // 上書きしていない
         assert!(std::fs::read_to_string(&path).unwrap().contains("\"x\":1"));
+    }
+
+    #[test]
+    fn app_modes_are_read_and_bad_rows_are_dropped_one_by_one() {
+        let loaded = Settings::from_value(&json!({
+            "format": FORMAT, "version": 1,
+            "default_initial_mode": "direct",
+            "app_modes": [
+                {"match": ["exe:code"], "initial": "hiragana"},
+                {"match": ["exe:x"], "initial": "katakana"},
+                {"match": [], "initial": "direct"},
+                {"match": ["exe:notepad", "bundle:com.apple.textedit"], "initial": "direct"}
+            ]
+        }));
+        assert_eq!(loaded.settings.default_initial_mode, InitialMode::Direct);
+        let first: Vec<&str> = loaded
+            .settings
+            .app_modes
+            .iter()
+            .map(|r| r.matches[0].as_str())
+            .collect();
+        assert_eq!(first, ["exe:code", "exe:notepad"]);
+        let keys: Vec<&str> = loaded.warnings.iter().map(|w| w.key.as_str()).collect();
+        assert_eq!(keys, ["app_modes[1]", "app_modes[2]"]);
+    }
+
+    #[test]
+    fn saving_does_not_touch_app_modes() {
+        // 読めない行も、そのまま残る
+        let rows = json!([{"match": ["exe:x"], "initial": "katakana", "note": "future"}]);
+        let mut raw = json!({"format": FORMAT, "version": 1, "app_modes": rows.clone()});
+        let loaded = Settings::from_value(&raw);
+        loaded.settings.apply_to(&mut raw);
+        assert_eq!(raw["app_modes"], rows);
+        assert!(raw.get("default_initial_mode").is_none());
     }
 }
