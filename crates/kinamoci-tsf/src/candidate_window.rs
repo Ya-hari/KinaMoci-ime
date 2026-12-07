@@ -269,7 +269,9 @@ impl CandidateWindow {
             let mut c = content.try_borrow_mut().map_err(|_| "the window is busy")?;
             c.rows = items[page.clone()]
                 .iter()
-                .map(|s| s.encode_utf16().collect())
+                .zip(1..)
+                // 数字キーで選ぶときの番号を付ける
+                .map(|(s, number)| format!("{number}  {s}").encode_utf16().collect())
                 .collect();
             c.selected = selected - page.start;
             c.footer = (items.len() > candidate_layout::PAGE_SIZE).then(|| {
