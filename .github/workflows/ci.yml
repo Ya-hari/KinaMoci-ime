@@ -60,7 +60,7 @@ jobs:
         # run の中身は、BOM なしの一時ファイルとして 5.1 に渡される。日本語を書くと文字化けするので、ASCII だけにする
         run: |
           $bad = 0
-          Get-ChildItem scripts/windows -Filter *.ps1 | ForEach-Object {
+          Get-ChildItem scripts/windows, packaging -Filter *.ps1 | ForEach-Object {
             $e = $null; $t = $null
             [void][System.Management.Automation.Language.Parser]::ParseFile($_.FullName, [ref]$t, [ref]$e)
             if ($e) { $e | ForEach-Object { Write-Host "$($_.Extent.File):$($_.Extent.StartLineNumber): $($_.Message)" }; $bad++ }
@@ -84,6 +84,23 @@ jobs:
       - uses: dtolnay/rust-toolchain@1.95
       - uses: Swatinem/rust-cache@v2
       - run: cargo check --workspace
+
+  wizard:
+    # インストールのウィザードを、偽の中身で作って動かす(何も登録しない)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Inno Setup 6.7.4 を、一時フォルダに展開する
+        shell: powershell
+        run: |
+          $ProgressPreference = 'SilentlyContinue'
+          $exe = "$env:RUNNER_TEMP\innosetup.exe"
+          Invoke-WebRequest -UseBasicParsing https://github.com/jrsoftware/issrc/releases/download/is-6_7_4/innosetup-6.7.4.exe -OutFile $exe
+          if ((Get-FileHash $exe -Algorithm SHA256).Hash -ne 'a549929319f9120716677c685535ca4671e4b937b5fdc87e2585f32d8eb30e8c') { throw 'hash mismatch' }
+          $p = Start-Process $exe -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/CURRENTUSER', '/PORTABLE=1', "/DIR=$env:RUNNER_TEMP\inno", '/NOICONS' -Wait -PassThru
+          if ($p.ExitCode -ne 0) { exit $p.ExitCode }
+      - shell: powershell
+        run: packaging/test-wizard.ps1 -Iscc "$env:RUNNER_TEMP\inno\ISCC.exe"
 
   deny:
     # 依存のライセンス・入手先・脆弱性を調べる(設定は deny.toml)
