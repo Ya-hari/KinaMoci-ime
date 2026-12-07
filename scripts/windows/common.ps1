@@ -9,6 +9,8 @@ $LangId = '0x00000411'
 $MsImeClsid = '{03B5835F-F03C-411B-9CE2-AA23E1171E36}'
 $KeyboardCategory = '{34745C63-B2F0-4784-8B67-5E12C8701A31}'
 $DisplayAttributeCategory = '{046B8C80-1647-40F7-9B21-B93B81AABC1B}'
+# これがないと、AppContainer のアプリ(スタートメニューの検索窓など)で、KinaMoci が読み込まれない
+$ImmersiveCategory = '{13A016DF-560B-46CD-947A-4C3AF1E0E35D}'
 $UserProfileKey = 'HKCU:\Control Panel\International\User Profile'
 
 function Test-Admin {
@@ -68,7 +70,7 @@ function Get-KinaMociRegistration {
         DllExists  = [bool]($dll -and (Test-Path -LiteralPath $dll))
         Threading  = $threading
         Profile    = (Test-Path "$tipKey\LanguageProfile\$LangId\$ProfileKinaMoci")
-        Categories = ((Test-Path "$tipKey\Category\Category\$KeyboardCategory") -and (Test-Path "$tipKey\Category\Category\$DisplayAttributeCategory"))
+        Categories = ((Test-Path "$tipKey\Category\Category\$KeyboardCategory") -and (Test-Path "$tipKey\Category\Category\$DisplayAttributeCategory") -and (Test-Path "$tipKey\Category\Category\$ImmersiveCategory"))
     }
     $r.Complete = [bool]($r.Com -and $r.Tip -and $r.DllPath -and $r.Threading -eq 'Apartment' -and $r.Profile -and $r.Categories)
     return [pscustomobject]$r

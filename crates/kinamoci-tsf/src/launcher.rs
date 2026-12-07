@@ -1,8 +1,8 @@
 //! サーバー(`kinamoci-server.exe`)の自動起動。DLL の隣のサーバーを、条件を満たすときだけ、待たずに起動する。
 //!
 //! 起動してよい条件(すべて満たすとき):
-//! - **緊急停止のファイル(`disable`)がない。** `%LOCALAPPDATA%\KinaMoci\disable`(本人用)と、
-//!   DLL の置き場所の 1 つ上のフォルダ(`%ProgramFiles%\KinaMoci\disable`。この PC の全員用)の、どちらにも
+//! - **止める理由がない。** 緊急停止のファイル(`disable`)がない(読めないときも、止める。`stop.rs`)
+//! - **AppContainer のアプリではない。** AppContainer は、プロセスを起動できない。調べられなければ、AppContainer と見なす
 //! - **HKLM に登録されている DLL が、自分自身である。** 解除のあと、読み込んだままの古い DLL が、サーバーを起動し直さないため
 //! - **昇格したアプリではない。** サーバーが、管理者の権限で動かないため
 //! - **自分の隣に、`kinamoci-server.exe` がある**
@@ -11,7 +11,7 @@
 //! 起動の競争(複数のアプリが、同時に起動する)は、サーバーが、起動したらすぐ 1 つに絞るので(`kinamoci-server` の `single.rs`)、
 //! 余分に起動したものは、何もせずに終わる。
 //!
-//! AppContainer のアプリは、プロセスを起動できないので、起動は失敗する(そのアプリは、ログオンのときに起動したサーバーに、つなぐだけ)。
+//! AppContainer のアプリは、起動を試みない(そのアプリは、ログオンのときに起動したサーバーに、つなぐだけ)。
 
 use std::path::{Path, PathBuf};
 
@@ -23,16 +23,17 @@ use windows::Win32::System::Threading::{
 };
 use windows::core::{PCWSTR, PWSTR};
 
-use crate::log::{self, log};
+use crate::log::log;
 use crate::registration;
+use crate::stop::{self, Reason};
 
 /// 起動してよいかを決めるための、まわりの状態。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Conditions {
-    /// `%LOCALAPPDATA%\KinaMoci\disable` がある
-    pub disabled_for_user: bool,
-    /// DLL の置き場所の 1 つ上のフォルダに `disable` がある
-    pub disabled_for_machine: bool,
+    /// 緊急停止のファイルのせいで、止める(読めないときも)
+    pub stopped: Option<Reason>,
+    /// このアプリが、AppContainer で動いている(または、調べられなかった)
+    pub app_container: bool,
     /// HKLM に登録されている DLL のパス
     pub registered_dll: Option<String>,
     /// この DLL のパス
@@ -46,8 +47,8 @@ pub struct Conditions {
 /// 起動してはいけない理由(ログ用)。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Refusal {
-    DisabledForUser,
-    DisabledForMachine,
+    Stopped(Reason),
+    AppContainer,
     NotRegistered,
     RegisteredElsewhere,
     Elevated,
@@ -57,8 +58,8 @@ pub enum Refusal {
 impl Refusal {
     pub fn describe(self) -> &'static str {
         match self {
-            Refusal::DisabledForUser => "the disable file exists for this user",
-            Refusal::DisabledForMachine => "the disable file exists next to the install folder",
+            Refusal::Stopped(reason) => reason.describe(),
+            Refusal::AppContainer => "this app is an AppContainer app and cannot start processes",
             Refusal::NotRegistered => "this input method is not registered",
             Refusal::RegisteredElsewhere => "the registered DLL is not this one",
             Refusal::Elevated => "this app is elevated",
@@ -74,11 +75,11 @@ fn normalize(path: &str) -> String {
 
 /// 起動してよいか。だめなら、その理由。
 pub fn decide(c: &Conditions) -> Result<(), Refusal> {
-    if c.disabled_for_user {
-        return Err(Refusal::DisabledForUser);
+    if let Some(reason) = c.stopped {
+        return Err(Refusal::Stopped(reason));
     }
-    if c.disabled_for_machine {
-        return Err(Refusal::DisabledForMachine);
+    if c.app_container {
+        return Err(Refusal::AppContainer);
     }
     match &c.registered_dll {
         None => return Err(Refusal::NotRegistered),
@@ -129,11 +130,9 @@ fn conditions() -> Option<(Conditions, PathBuf)> {
     let own_dll = registration::dll_path().ok()?;
     let own = PathBuf::from(&own_dll);
     let server = server_path_next_to(&own)?;
-    // DLL は `<インストール先>\<ハッシュ>\kinamoci_tsf.dll` にあるので、1 つ上が、全員用の置き場所
-    let machine_dir = own.parent().and_then(Path::parent).map(Path::to_path_buf);
     let c = Conditions {
-        disabled_for_user: log::is_disabled(),
-        disabled_for_machine: machine_dir.is_some_and(|dir| dir.join("disable").exists()),
+        stopped: stop::check(),
+        app_container: stop::is_app_container(),
         registered_dll: registration::registered_dll_path(),
         own_dll,
         elevated: is_elevated(),
@@ -226,8 +225,8 @@ mod tests {
 
     fn ok() -> Conditions {
         Conditions {
-            disabled_for_user: false,
-            disabled_for_machine: false,
+            stopped: None,
+            app_container: false,
             registered_dll: Some(r"C:\Program Files\KinaMoci\abc\kinamoci_tsf.dll".into()),
             own_dll: r"C:\Program Files\KinaMoci\abc\kinamoci_tsf.dll".into(),
             elevated: false,
@@ -243,15 +242,16 @@ mod tests {
     #[test]
     fn each_condition_can_stop_it() {
         type Change = Box<dyn Fn(&mut Conditions)>;
-        let cases: [(Change, Refusal); 6] = [
+        let cases: [(Change, Refusal); 7] = [
             (
-                Box::new(|c| c.disabled_for_user = true),
-                Refusal::DisabledForUser,
+                Box::new(|c| c.stopped = Some(Reason::UserFile)),
+                Refusal::Stopped(Reason::UserFile),
             ),
             (
-                Box::new(|c| c.disabled_for_machine = true),
-                Refusal::DisabledForMachine,
+                Box::new(|c| c.stopped = Some(Reason::MachineUnreadable)),
+                Refusal::Stopped(Reason::MachineUnreadable),
             ),
+            (Box::new(|c| c.app_container = true), Refusal::AppContainer),
             (
                 Box::new(|c| c.registered_dll = None),
                 Refusal::NotRegistered,

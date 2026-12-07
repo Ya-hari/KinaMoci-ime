@@ -95,6 +95,7 @@ Check (Test-Path "$tipKey\LanguageProfile\$langid\$profileId") '日本語(0x0411
 $cat = "$tipKey\Category\Category"
 Check (Test-Path "$cat\$KeyboardCategory") 'カテゴリ: キーボードの入力メソッド'
 Check (Test-Path "$cat\$DisplayAttributeCategory") 'カテゴリ: 表示属性(下線)の提供'
+Check (Test-Path "$cat\$ImmersiveCategory") 'カテゴリ: ストアアプリ(AppContainer)で使える(検索窓など)'
 # 片方だけ残った(COM だけ、TSF だけ)状態は、解除や更新が途中で失敗したしるし
 $reg = Get-KinaMociRegistration
 $halfRegistered = ($reg.Com -xor $reg.Tip)
@@ -150,7 +151,8 @@ $log = Join-Path $env:LOCALAPPDATA 'KinaMoci\log\tsf.log'
 if (Test-Path $log) { Write-Host "  ログ: $log(最後の 10 行)"; Get-Content $log -Tail 10 | ForEach-Object { Write-Host "      $_" } } else { Write-Host "  (ログなし) $log" }
 if (-not (Test-Path $log)) { Write-Host '  ※ ログは、起動(activated)・終了(deactivated)・登録・エラーのときに書く。キーを打つたびには書かない。ファイルがないのは、このビルドを読み込んだアプリがまだない、という意味' }
 $disable = Join-Path $env:LOCALAPPDATA 'KinaMoci\disable'
-Write-Host "  緊急停止のファイル: $(if (Test-Path $disable) { 'あり(IME はキーを受け取らない)' } else { 'なし' })"
+$disableMachine = Join-Path $env:ProgramFiles 'KinaMoci\disable'
+Write-Host "  緊急停止のファイル: 本人用=$(if (Test-Path $disable) { 'あり(IME はキーを受け取らない)' } else { 'なし' }) / 全員用(Program Files。検索窓などのストアアプリも見る)=$(if (Test-Path $disableMachine) { 'あり(IME はキーを受け取らない)' } else { 'なし' })"
 
 Write-Host '== 6. サーバー(変換を担当するプロセス)'
 $ctl = Find-KinaMociCtl

@@ -5,14 +5,42 @@
 //! ログを書く処理が失敗しても、アプリには影響させない(エラーは捨てる)。
 //! ファイルが 1MB を超えたら、`tsf.log.old` に回して、新しく書き始める。
 
+use std::ffi::OsString;
 use std::io::Write;
+use std::os::windows::ffi::OsStringExt;
 use std::path::{Path, PathBuf};
+
+use windows::Win32::System::Com::CoTaskMemFree;
+use windows::Win32::UI::Shell::{FOLDERID_LocalAppData, KF_FLAG_DONT_VERIFY, SHGetKnownFolderPath};
 
 const MAX_BYTES: u64 = 1 << 20;
 
 /// `%LOCALAPPDATA%\KinaMoci` の場所。
+///
+/// 環境変数がないアプリ(環境を作り直して起動されたもの)でも分かるように、そのときは Windows に聞く。
+/// ここが分からないと、緊急停止のファイルを調べられず、IME が止まるため(`stop.rs`)。
 pub fn app_dir() -> Option<PathBuf> {
-    std::env::var_os("LOCALAPPDATA").map(|dir| PathBuf::from(dir).join("KinaMoci"))
+    local_app_data(std::env::var_os("LOCALAPPDATA"), known_local_app_data)
+        .map(|dir| dir.join("KinaMoci"))
+}
+
+/// 環境変数の値が、絶対パスなら、それを使う。ない・空・相対パスなら、`ask` に聞く。
+fn local_app_data(env: Option<OsString>, ask: impl FnOnce() -> Option<PathBuf>) -> Option<PathBuf> {
+    env.map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+        .or_else(ask)
+}
+
+/// Windows に、このユーザーの `AppData\Local` の場所を聞く。
+fn known_local_app_data() -> Option<PathBuf> {
+    // SAFETY: GUID は有効な参照。返る文字列は、下で解放する
+    let raw =
+        unsafe { SHGetKnownFolderPath(&FOLDERID_LocalAppData, KF_FLAG_DONT_VERIFY, None) }.ok()?;
+    // SAFETY: `raw` は、成功した呼び出しが返した、0 で終わる文字列
+    let path = PathBuf::from(OsString::from_wide(unsafe { raw.as_wide() }));
+    // SAFETY: `SHGetKnownFolderPath` が確保した領域は、`CoTaskMemFree` で解放する
+    unsafe { CoTaskMemFree(Some(raw.as_ptr().cast())) };
+    Some(path)
 }
 
 fn log_path() -> Option<PathBuf> {
@@ -55,17 +83,6 @@ macro_rules! log {
     };
 }
 pub(crate) use log;
-
-/// `dir` の中に `disable` というファイルがあるか。
-fn disabled_in(dir: &Path) -> bool {
-    dir.join("disable").exists()
-}
-
-/// `%LOCALAPPDATA%\KinaMoci\disable` というファイルがあれば true。
-/// 困ったときに、このファイルを作れば、IME はキーを何も受け取らなくなる(アンインストールしなくてもよい)。
-pub fn is_disabled() -> bool {
-    app_dir().is_some_and(|dir| disabled_in(&dir))
-}
 
 #[cfg(test)]
 mod tests {
@@ -111,6 +128,20 @@ mod tests {
     }
 
     #[test]
+    fn the_local_app_data_folder_is_found_without_the_environment_variable() {
+        let asked = || Some(PathBuf::from(r"C:\known"));
+        assert_eq!(
+            local_app_data(Some(r"C:\env".into()), asked),
+            Some(PathBuf::from(r"C:\env"))
+        );
+        for env in [None, Some("".into()), Some("relative".into())] {
+            assert_eq!(local_app_data(env, asked), Some(PathBuf::from(r"C:\known")));
+        }
+        // 実際に Windows に聞いて、絶対パスが返る
+        assert!(known_local_app_data().is_some_and(|path| path.is_absolute()));
+    }
+
+    #[test]
     fn writing_to_an_unwritable_place_does_not_panic() {
         // ファイルがある場所を、フォルダとして使おうとする(書けない)。エラーは捨てて、パニックしない
         let dir = temp_dir("unwritable");
@@ -118,16 +149,6 @@ mod tests {
         let blocker = dir.join("blocker");
         std::fs::write(&blocker, "x").unwrap();
         write_at(&blocker.join("log").join("tsf.log"), "ignored", MAX_BYTES);
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn disable_file_is_detected() {
-        let dir = temp_dir("disable");
-        std::fs::create_dir_all(&dir).unwrap();
-        assert!(!disabled_in(&dir));
-        std::fs::write(dir.join("disable"), "").unwrap();
-        assert!(disabled_in(&dir));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

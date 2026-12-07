@@ -108,7 +108,8 @@ function Show-Report {
     if ($dll) { Write-Host "    DLL: $dll $(if (Test-Path -LiteralPath $dll) { '' } else { '(ファイルがない)' })" }
 
     $disable = Join-Path $env:LOCALAPPDATA 'KinaMoci\disable'
-    Write-Host "  緊急停止のファイル: $(if (Test-Path $disable) { 'あり' } else { 'なし' })"
+    $disableMachine = Join-Path $env:ProgramFiles 'KinaMoci\disable'
+    Write-Host "  緊急停止のファイル: 本人用=$(if (Test-Path $disable) { 'あり' } else { 'なし' }) / 全員用(Program Files)=$(if (Test-Path $disableMachine) { 'あり' } else { 'なし' })"
     $servers = @(Get-OurServers)
     Write-Host "  サーバー(インストールしたもの)のプロセス: $(if ($servers.Count -gt 0) { "$($servers.Count) 個" } else { 'なし' })"
     $run = Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -ErrorAction SilentlyContinue
@@ -181,6 +182,15 @@ function Invoke-Step1 {
     $disable = Join-Path $dir 'disable'
     if (-not (Test-Path $disable)) { Set-Content -Path $disable -Value 'created by recover.ps1' -Encoding ASCII }
     Write-Host "  緊急停止のファイルを作りました: %LOCALAPPDATA%\KinaMoci\disable(アプリで KinaMoci を選び直すか、アプリを開き直すと、効きます。消せば、元に戻ります)"
+    # スタートメニューの検索窓などの AppContainer のアプリは、本人用のファイルを見ない。全員用(管理者だけが作れる)を見る
+    $disableMachine = Join-Path $env:ProgramFiles 'KinaMoci\disable'
+    if (Test-Admin) {
+        New-Item -ItemType Directory -Force (Split-Path $disableMachine) | Out-Null
+        if (-not (Test-Path $disableMachine)) { Set-Content -Path $disableMachine -Value 'created by recover.ps1' -Encoding ASCII }
+        Write-Host "  全員用の緊急停止のファイルも作りました: $disableMachine(検索窓などのストアアプリにも効きます。消せば、元に戻ります)"
+    } else {
+        Write-Host '  ※ 管理者ではないので、全員用(%ProgramFiles%\KinaMoci\disable)は作っていません。スタートメニューの検索窓などでは、本人用のファイルは効きません。止めたいときは、管理者で、もう一度実行してください' -ForegroundColor Yellow
+    }
 
     $runKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
     $run = Get-ItemProperty $runKey -ErrorAction SilentlyContinue

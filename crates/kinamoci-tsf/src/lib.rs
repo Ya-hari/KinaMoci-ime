@@ -7,6 +7,7 @@
 //! - それ以外(COM のクラス・登録・下線・ログ)は、Windows でだけビルドする
 
 pub mod backend;
+pub mod stop;
 
 #[cfg(windows)]
 mod com;
