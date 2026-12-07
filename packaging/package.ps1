@@ -1,0 +1,96 @@
+﻿# 配布する zip の中身を集めて、zip と SHA256SUMS.txt を作る。リリースのワークフローと、手元の確認で使う。
+# 登録やインストールは、何もしない(ファイルを、-OutDir に作るだけ)。
+#
+# 使い方(リポジトリのルートで):
+#   cargo build --release -p kinamoci-tsf -p kinamoci-server -p kinamoci-settings -p kinamoci-dictool
+#   (build\ に辞書を作る。README の「辞書を作る」)
+#   cargo about generate --workspace --locked -o THIRD-PARTY-LICENSES.html packaging/about.hbs
+#   packaging\package.ps1 -Version 0.1.0 -ThirdPartyLicenses THIRD-PARTY-LICENSES.html
+param(
+    [Parameter(Mandatory)][string]$Version,
+    [Parameter(Mandatory)][string]$ThirdPartyLicenses,
+    [string]$BinDir = (Join-Path $PSScriptRoot '..\target\release'),
+    [string]$DataDir = (Join-Path $PSScriptRoot '..\build'),
+    [string]$OutDir = (Join-Path $PSScriptRoot '..\dist'),
+    [string]$SourceUrl = "https://github.com/Ya-hari/KinaMoci-ime/tree/v$Version"
+)
+$ErrorActionPreference = 'Stop'
+$root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
+$BinDir = (Resolve-Path $BinDir).Path
+$DataDir = (Resolve-Path $DataDir).Path
+$ThirdPartyLicenses = (Resolve-Path $ThirdPartyLicenses).Path
+
+$name = "KinaMoci-$Version-windows-x64"
+New-Item -ItemType Directory -Force $OutDir | Out-Null
+$OutDir = (Resolve-Path $OutDir).Path
+$pkg = Join-Path $OutDir $name
+if (Test-Path $pkg) { throw "すでにあります。消してから実行してください: $pkg" }
+
+# 1 つでも足りなければ、ここで止まる
+function Add-File([string]$from, [string]$to) {
+    if (-not (Test-Path -LiteralPath $from)) { throw "ファイルがありません: $from" }
+    $dest = Join-Path $pkg $to
+    New-Item -ItemType Directory -Force (Split-Path $dest) | Out-Null
+    Copy-Item -LiteralPath $from -Destination $dest
+}
+
+$binaries = 'kinamoci_tsf.dll', 'kinamoci-server.exe', 'kinamoci-ctl.exe', 'kinamoci-settings.exe'
+foreach ($b in $binaries) {
+    Add-File (Join-Path $BinDir $b) "bin\$b"
+    # C ランタイムは、静的に取り込む(.cargo/config.toml)。RUSTFLAGS を設定してビルドすると、この設定が効かなくなる
+    $text = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes((Join-Path $BinDir $b)))
+    if ($text -match '(?i)vcruntime140|msvcp140') { throw "$b が Visual C++ のランタイムに依存しています(RUSTFLAGS を設定せずにビルドしてください)" }
+}
+
+$data = 'base-mozc.kmdic', 'sudachi.kmdic', 'mozc.kmcon'
+foreach ($d in $data) { Add-File (Join-Path $DataDir $d) "data\$d" }
+
+foreach ($s in 'install.ps1', 'uninstall.ps1', 'status.ps1', 'recover.ps1', 'recover.cmd', 'common.ps1', 'server.ps1') {
+    Add-File (Join-Path $root "scripts\windows\$s") "scripts\windows\$s"
+}
+foreach ($s in 'install.cmd', 'uninstall.cmd', 'status.cmd') { Add-File (Join-Path $root "packaging\zip\$s") $s }
+Add-File (Join-Path $root 'docs\install.md') 'INSTALL.md'
+Add-File (Join-Path $root 'docs\recovery.md') 'docs\recovery.md'
+Add-File (Join-Path $root 'docs\windows-safety.md') 'docs\windows-safety.md'
+
+Add-File (Join-Path $root 'LICENSE-MIT') 'licenses\LICENSE-MIT'
+Add-File (Join-Path $root 'LICENSE-APACHE') 'licenses\LICENSE-APACHE'
+Add-File (Join-Path $root 'THIRD-PARTY-NOTICES.md') 'licenses\THIRD-PARTY-NOTICES.md'
+Add-File (Join-Path $root 'crates\kinamoci-settings\LICENSE') 'licenses\GPL-3.0.txt'
+Add-File $ThirdPartyLicenses 'licenses\THIRD-PARTY-LICENSES.html'
+
+# 辞書の表示と、同梱が必要な文書。パスに手元の場所が出ないように、data の中で実行する
+$dictool = Join-Path $BinDir 'kinamoci-dictool.exe'
+if (-not (Test-Path -LiteralPath $dictool)) { throw "ファイルがありません: $dictool" }
+$previous = [Console]::OutputEncoding
+[Console]::OutputEncoding = New-Object Text.UTF8Encoding $false
+Push-Location (Join-Path $pkg 'data')
+try {
+    $markdown = & $dictool licenses @data --format markdown
+    if ($LASTEXITCODE -ne 0) { throw 'kinamoci-dictool licenses が失敗しました' }
+    & $dictool licenses @data --notices-dir (Join-Path $pkg 'licenses\data') | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw '同梱する文書を書き出せませんでした' }
+} finally {
+    Pop-Location
+    [Console]::OutputEncoding = $previous
+}
+$header = @(
+    '# 辞書のライセンス', '',
+    '`data\` の辞書と連接表の出典です。同梱が必要な文書は、`licenses\data\` にあります。', ''
+)
+[IO.File]::WriteAllLines((Join-Path $pkg 'licenses\DATA-LICENSES.md'), [string[]]($header + $markdown))
+
+[IO.File]::WriteAllLines((Join-Path $pkg 'SOURCE.txt'), [string[]]@(
+    "KinaMoci $Version のソースコード(依存の版は Cargo.lock):", $SourceUrl, '',
+    '設定画面(kinamoci-settings.exe)は GPL バージョン 3 の条件で配っています(licenses\GPL-3.0.txt)。'
+))
+
+$zip = Join-Path $OutDir "$name.zip"
+if (Test-Path $zip) { throw "すでにあります。消してから実行してください: $zip" }
+# Compress-Archive は使わない(Windows PowerShell 5.1 では、zip の中の区切りが「\」になる)
+& (Join-Path $env:SystemRoot 'System32\tar.exe') -a -c -f $zip -C $OutDir $name
+if ($LASTEXITCODE -ne 0) { throw 'zip を作れませんでした' }
+$hash = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
+[IO.File]::WriteAllText((Join-Path $OutDir 'SHA256SUMS.txt'), "$hash  $name.zip`n")
+Write-Host "作りました: $zip"
+Write-Host "SHA256: $hash"
