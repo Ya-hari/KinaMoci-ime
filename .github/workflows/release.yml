@@ -116,6 +116,20 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.release-please.outputs.tag_name }}
         run: gh release upload "$TAG" dist/*.zip dist/*-setup.exe dist/SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --clobber
+      # SignPath Foundation の条件で、ダウンロードするページに、コード署名の方針へのリンクを置く
+      - name: リリースのページに、コード署名の方針へのリンクを足す
+        if: needs.release-please.outputs.release_created == 'true'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.release-please.outputs.tag_name }}
+        run: |
+          url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY#コード署名の方針-code-signing-policy"
+          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json body --jq .body > notes.md
+          if ! grep -qF "$url" notes.md; then
+            printf '\n---\n\n[Code signing policy(コード署名の方針)](%s)\n' "$url" >> notes.md
+            gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --notes-file notes.md
+          fi
       - name: 作ったものを残す(手で実行したとき)
         if: github.event_name == 'workflow_dispatch'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
