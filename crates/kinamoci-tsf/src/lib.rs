@@ -23,9 +23,17 @@ mod guids;
 #[cfg(windows)]
 mod keys;
 #[cfg(windows)]
+mod lang_bar;
+#[cfg(windows)]
 mod launcher;
 #[cfg(windows)]
 mod log;
+#[cfg(windows)]
+mod mode_icon;
+#[cfg(windows)]
+mod mode_menu;
+#[cfg(windows)]
+mod mode_query;
 #[cfg(windows)]
 mod pipe_connector;
 #[cfg(windows)]

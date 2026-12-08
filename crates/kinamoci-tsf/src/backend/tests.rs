@@ -839,3 +839,59 @@ fn candidates_from_the_server_are_kept_until_the_conversion_ends() {
     b.send_key(&key('a'));
     assert!(b.candidates().is_none());
 }
+
+fn ask(world: &Shared) -> Option<Mode> {
+    let connector = FakeConnector(Rc::clone(world));
+    ask_initial_mode(connector, Arc::new(RomajiTable::builtin()), None)
+}
+
+#[test]
+fn asking_for_the_mode_returns_the_servers_mode() {
+    let world = new_world();
+    world.borrow_mut().create_mode = "direct";
+    assert_eq!(ask(&world), Some(Mode::Direct));
+    assert_eq!(calls(&world), ["Hello", "CreateSession"]);
+}
+
+#[test]
+fn asking_for_the_mode_never_starts_the_server() {
+    let world = new_world();
+    world.borrow_mut().reachable = false;
+    world.borrow_mut().can_start = true;
+    assert_eq!(ask(&world), None);
+    assert_eq!(world.borrow().start_calls, 0);
+}
+
+#[test]
+fn a_late_answer_corrects_the_first_mode_without_connecting() {
+    let world = new_world();
+    let mut backend = backend(&world);
+    assert_eq!(backend.mode(), Mode::Hiragana);
+    backend.adopt_initial_mode(Mode::Direct);
+    assert_eq!(backend.mode(), Mode::Direct);
+    // 直接入力なので、打っても、聞き直さない
+    assert!(!backend.test_key(&key('a')));
+    assert!(calls(&world).is_empty());
+}
+
+#[test]
+fn a_late_answer_does_not_override_the_user() {
+    let world = new_world();
+    world.borrow_mut().reachable = false;
+    let mut backend = backend(&world);
+    backend.send_key(&KeyEvent::new(Key::ToggleMode));
+    let chosen = backend.mode();
+    backend.adopt_initial_mode(Mode::Hiragana);
+    assert_eq!(backend.mode(), chosen);
+    assert_eq!(chosen, Mode::Direct);
+}
+
+#[test]
+fn a_late_answer_is_ignored_once_a_key_has_connected() {
+    let world = new_world();
+    let mut backend = backend(&world);
+    backend.test_key(&key('a'));
+    assert!(backend.is_remote());
+    backend.adopt_initial_mode(Mode::Direct);
+    assert_eq!(backend.mode(), Mode::Hiragana);
+}
