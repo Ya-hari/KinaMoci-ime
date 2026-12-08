@@ -37,7 +37,7 @@ use kinamoci_core::app_modes;
 use kinamoci_ipc::ime::Candidates;
 
 use crate::backend::{self, Backend};
-use crate::candidate_layout::Rect;
+use crate::candidate_layout::{Rect, Style};
 use crate::candidate_window::CandidateWindow;
 use crate::com::{OBJECT_COUNT, call, guarded};
 use crate::display_attribute;
@@ -798,7 +798,8 @@ impl TextService_Impl {
         self.with_candidate_window(|window| {
             let result = window.show(
                 &candidates.items,
-                candidates.selected,
+                Some(candidates.selected),
+                Style::Conversion,
                 anchor.map(|a| a.rect),
                 anchor.and_then(|a| a.owner),
             );
