@@ -15,9 +15,14 @@ foreach ($f in 'bin\kinamoci_tsf.dll', 'bin\kinamoci-server.exe', 'bin\kinamoci-
 New-Item -ItemType Directory -Force (Join-Path $pkg 'scripts\windows') | Out-Null
 # 偽の install.ps1: 受け取った引数が指すものがあるかを記録して、指定の終了コードで終わる
 $stub = @'
-param([string]$Dll, [string]$Server, [string]$Ctl, [string]$DataDir)
+param([string]$Dll, [string]$Server, [string]$Ctl, [string]$DataDir, [string]$LogonStart, [string]$StartMenu, [string]$Language, [switch]$Report)
 $ok = (Test-Path -LiteralPath $Dll) -and (Test-Path -LiteralPath $Server) -and (Test-Path -LiteralPath $Ctl) -and (Test-Path -LiteralPath (Join-Path $DataDir 'base-mozc.kmdic'))
-Set-Content -LiteralPath $env:KINAMOCI_WIZARD_RESULT -Value "paths=$ok bits=$([IntPtr]::Size * 8)"
+# 知らない行があっても、ウィザードは止まらないこと
+Write-Output '##STEP check'
+Write-Output '##STEP something-new'
+Write-Output '##WARN logonrun'
+if ($env:KINAMOCI_WIZARD_CODE -eq '1') { Write-Output '##ERROR noime' }
+Set-Content -LiteralPath $env:KINAMOCI_WIZARD_RESULT -Value "paths=$ok bits=$([IntPtr]::Size * 8) report=$Report lang=$Language logon=$LogonStart menu=$StartMenu"
 exit [int]$env:KINAMOCI_WIZARD_CODE
 '@
 Set-Content -LiteralPath (Join-Path $pkg 'scripts\windows\install.ps1') -Value $stub -Encoding UTF8
@@ -25,13 +30,15 @@ Set-Content -LiteralPath (Join-Path $pkg 'scripts\windows\install.ps1') -Value $
 $failed = 0
 try {
     # 同意の画面の文に、本体のライセンスの全文がそのまま入っていること(BOM がないと、画面で文字化けする)
-    $licensePage = Join-Path $PSScriptRoot 'wizard-license.txt'
-    $head = [IO.File]::ReadAllBytes($licensePage)[0..2] -join ','
-    if ($head -ne '239,187,191') { throw 'wizard-license.txt を、BOM 付きの UTF-8 で保存してください' }
-    $shown = [IO.File]::ReadAllText($licensePage).Replace("`r`n", "`n")
-    foreach ($name in 'LICENSE-MIT', 'LICENSE-APACHE') {
-        $full = [IO.File]::ReadAllText((Join-Path $PSScriptRoot "..\$name")).Replace("`r`n", "`n").Trim("`n")
-        if (-not $shown.Contains($full)) { throw "wizard-license.txt の中身が、$name と違います" }
+    foreach ($page in 'wizard-license.txt', 'wizard-license-en.txt') {
+        $licensePage = Join-Path $PSScriptRoot $page
+        $head = [IO.File]::ReadAllBytes($licensePage)[0..2] -join ','
+        if ($head -ne '239,187,191') { throw "$page を、BOM 付きの UTF-8 で保存してください" }
+        $shown = [IO.File]::ReadAllText($licensePage).Replace("`r`n", "`n")
+        foreach ($name in 'LICENSE-MIT', 'LICENSE-APACHE') {
+            $full = [IO.File]::ReadAllText((Join-Path $PSScriptRoot "..\$name")).Replace("`r`n", "`n").Trim("`n")
+            if (-not $shown.Contains($full)) { throw "$page の中身が、$name と違います" }
+        }
     }
     & $Iscc /Q "/DAppVersion=0.0.0" "/DPackageDir=$pkg" "/O$WorkDir" (Join-Path $PSScriptRoot 'kinamoci.iss')
     if ($LASTEXITCODE -ne 0) { throw "コンパイルに失敗しました(終了コード $LASTEXITCODE)" }
@@ -39,13 +46,17 @@ try {
     # setup.exe の版の情報
     & (Join-Path $PSScriptRoot 'check-version-info.ps1') -Version 0.0.0 -Files $setup
     $env:KINAMOCI_WIZARD_RESULT = Join-Path $WorkDir 'result.txt'
-    # install.ps1 の終了コードごとに、ウィザードが成功とするか。7 は、Inno Setup の「準備の段階で、続けられないと分かった」
-    foreach ($case in @(@{ Code = 0; Expected = 0 }, @{ Code = 2; Expected = 0 }, @{ Code = 1; Expected = 7 })) {
+    # install.ps1 の終了コードごとに、ウィザードが成功とするか。7 は、Inno Setup の「準備の段階で、続けられないと分かった」。
+    # あわせて、言語と追加のタスクが install.ps1 に渡ること(/TASKS がなければ渡さず、前の選択を引き継がせる)
+    foreach ($case in @(
+            @{ Code = 0; Expected = 0; Args = @('/LANG=japanese'); Passed = 'lang=ja logon= menu=' },
+            @{ Code = 2; Expected = 0; Args = @('/LANG=english', '/TASKS=logonstart'); Passed = 'lang=en logon=on menu=off' },
+            @{ Code = 1; Expected = 7; Args = @('/LANG=english', '/TASKS=startmenu'); Passed = 'lang=en logon=off menu=on' })) {
         Remove-Item -LiteralPath $env:KINAMOCI_WIZARD_RESULT -ErrorAction SilentlyContinue
         $env:KINAMOCI_WIZARD_CODE = "$($case.Code)"
-        $p = Start-Process $setup -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART' -Wait -PassThru
+        $p = Start-Process $setup -ArgumentList (@('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART') + $case.Args) -Wait -PassThru
         $result = Get-Content -LiteralPath $env:KINAMOCI_WIZARD_RESULT -ErrorAction SilentlyContinue
-        $ok = ($p.ExitCode -eq $case.Expected) -and ($result -eq 'paths=True bits=64')
+        $ok = ($p.ExitCode -eq $case.Expected) -and ($result -eq "paths=True bits=64 report=True $($case.Passed)")
         if (-not $ok) { $failed++ }
         Write-Host "install.ps1=$($case.Code) setup=$($p.ExitCode)(期待 $($case.Expected)) $result -> $(if ($ok) { 'OK' } else { 'NG' })"
     }

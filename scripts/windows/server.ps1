@@ -177,6 +177,12 @@ function Get-ServerTask([string]$userSid = [Security.Principal.WindowsIdentity]:
     return Get-ScheduledTask -TaskPath $ServerTaskPath -TaskName (Get-ServerTaskName $userSid) -ErrorAction SilentlyContinue
 }
 
+# このユーザーのタスクを消す(管理者で呼ぶ。ログオンのときの起動を、選ばなかったとき)。
+function Remove-ServerTask([string]$userSid) {
+    $task = Get-ServerTask $userSid
+    if ($task) { Unregister-ScheduledTask -TaskPath $task.TaskPath -TaskName $task.TaskName -Confirm:$false }
+}
+
 # 全ユーザーの KinaMoci のタスクを消す(管理者で呼ぶ。登録の解除は、全員に効くため)。消した数を返す。
 function Remove-ServerTasks {
     $tasks = @(Get-ScheduledTask -TaskPath $ServerTaskPath -ErrorAction SilentlyContinue)

@@ -5,6 +5,11 @@
 #   scripts\windows\install.ps1 -Dll C:\path\to.dll   # 別の DLL を登録
 #   scripts\windows\install.ps1 -AllowNoMicrosoftIme  # Microsoft IME が言語リストになくても、登録する(使い捨ての環境用)
 #   scripts\windows\install.ps1 -NoServer             # サーバーと辞書を入れずに、DLL だけ登録する(変換はできない。ひらがなで打てるだけ)
+#   scripts\windows\install.ps1 -LogonStart off       # ログオンのときに、サーバーを起動しない(入力を始めると、DLL が起動する)
+#   scripts\windows\install.ps1 -StartMenu off        # スタートメニューに「KinaMoci の設定」を出さない(「KinaMoci の復旧」は、常に出す)
+# 2 つは、指定しなければ、前に入れたときのまま(初めてなら on)。
+#   -Report: setup.exe が使う。窓を出さずに昇格し、段階と失敗の理由を「##」の行で出し、Enter を待たない。
+#            記録は %TEMP%\KinaMoci-setup.log に残る。
 # 先に、cargo build --release -p kinamoci-tsf -p kinamoci-server を実行する。辞書は、既定で、リポジトリの build\(-DataDir で変える)。
 # 登録のあとは、scripts\windows\status.ps1 で、登録の状態を確かめられる。
 #
@@ -43,15 +48,39 @@ param(
     # 昇格し直した側のウィンドウで動いているとき(終わったときに、結果が読めるよう、Enter を待つ。事前の確認は、昇格の前に済んでいる)
     [switch]$Elevated,
     # ログオンのときの起動(タスク)を登録する相手。昇格し直すときに、使っている本人の SID を渡す
-    [string]$UserSid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+    [string]$UserSid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value,
+    # 追加のタスクと言語。空なら、前に入れたときのまま
+    [ValidateSet('', 'on', 'off')][string]$LogonStart = '',
+    [ValidateSet('', 'on', 'off')][string]$StartMenu = '',
+    [ValidateSet('', 'ja', 'en')][string]$Language = '',
+    # setup.exe から動かすとき
+    [switch]$Report,
+    # 昇格した側が、段階を書くファイルの名前に使う(昇格した側が書く場所を、引数で変えられないように、形を決める)
+    [ValidatePattern('^([0-9a-f]{32})?$')][string]$RunId = ''
 )
 $ErrorActionPreference = 'Stop'
 . "$PSScriptRoot\common.ps1"
 . "$PSScriptRoot\server.ps1"
 . "$PSScriptRoot\appentry.ps1"
 
+$ReportEnabled = [bool]$Report
+# 失敗したときに、どこで失敗したかを知らせる(##ERROR)
+$errorCode = 'unknown'
+$elevatedLog = Join-Path (Get-InstallRoot) 'install.log'
+if ($Report) {
+    if ($Elevated) {
+        New-Item -ItemType Directory -Force (Get-InstallRoot) | Out-Null
+        Get-ChildItem -LiteralPath (Get-InstallRoot) -File -Filter 'install-progress-*.txt' | Remove-Item -Force -ErrorAction SilentlyContinue
+        $ReportFile = Join-Path (Get-InstallRoot) "install-progress-$RunId.txt"
+        $log = $elevatedLog
+    } else {
+        $log = Join-Path $env:TEMP 'KinaMoci-setup.log'
+    }
+    try { Start-Transcript -LiteralPath $log -Force | Out-Null } catch { Write-Host "記録を残せません: $_" }
+}
+
 function Wait-Enter {
-    if ($Elevated) { Read-Host '結果を読んだら、Enter を押すと閉じます' | Out-Null }
+    if ($Elevated -and -not $Report) { Read-Host '結果を読んだら、Enter を押すと閉じます' | Out-Null }
 }
 
 $serverWasRunning = $false
@@ -73,32 +102,51 @@ function Complete-Install([int]$code) {
     $installed = Get-InstalledServerPaths
     if (-not $installed.Server) {
         Write-Host '登録した DLL の隣に、サーバーが見つかりません。変換はできません(ひらがなで打てます)。' -ForegroundColor Yellow
+        Send-Report 'WARN' 'noserver'
         exit 2
     }
     # ログオンのときの起動: 昇格した側が登録したタスクが、新しいサーバーを指していれば、前の Run は外す。
     # タスクがなければ(登録に失敗した)、Run で起動する
     try {
-        $task = Get-ServerTask
-        if ($task -and $task.Actions[0].Execute -eq $installed.Server) {
+        $task = if ($LogonStart -eq 'on') { Get-ServerTask } else { $null }
+        if ($LogonStart -eq 'off') {
+            [void](Remove-ServerRun)
+            Write-Host 'ログオンのときの起動は、登録していません(入力を始めると、起動します)。'
+        } elseif ($task -and $task.Actions[0].Execute -eq $installed.Server) {
             [void](Remove-ServerRun)
             Write-Host "ログオンのときの起動を登録しました(タスクスケジューラの $ServerTaskPath$($task.TaskName))"
-            if ($task.State -eq 'Disabled') { Write-Host '  このタスクは、無効になっています(前の設定のまま)。ログオンのときには起動しません。' -ForegroundColor Yellow }
+            if ($task.State -eq 'Disabled') {
+                Write-Host '  このタスクは、無効になっています(前の設定のまま)。ログオンのときには起動しません。' -ForegroundColor Yellow
+                Send-Report 'WARN' 'taskdisabled'
+            }
         } else {
             Set-ServerRun $installed.Server
             Write-Host "タスクを登録できなかったので、ログオンのときの起動は、HKCU の Run($RunValueName)に登録しました。ログオンの数分後に起動することがあります。" -ForegroundColor Yellow
+            Send-Report 'WARN' 'logonrun'
         }
     }
-    catch { Write-Host "ログオンのときの起動を登録できませんでした: $_" -ForegroundColor Yellow }
+    catch {
+        Write-Host "ログオンのときの起動を登録できませんでした: $_" -ForegroundColor Yellow
+        Send-Report 'WARN' 'logon'
+    }
+    Send-Report 'STEP' 'server'
     if (Start-KinaMociServer $installed.Server $installed.Ctl) {
         Write-Host "サーバーが動いています: $((Invoke-Ctl $installed.Ctl @('status')).Output)" -ForegroundColor Green
         exit 0
     }
     Write-Host 'サーバーが、動きませんでした。変換はできません(ひらがなで打てます)。%LOCALAPPDATA%\KinaMoci\log\server.log を見てください。' -ForegroundColor Yellow
+    Send-Report 'WARN' 'noserver'
     exit 2
 }
 
 try {
+    $stored = Get-InstallChoices
+    if (-not $LogonStart) { $LogonStart = $stored.LogonStart }
+    if (-not $StartMenu) { $StartMenu = $stored.StartMenu }
+    if (-not $Language) { $Language = $stored.Language }
     if (-not $Elevated) {
+        Send-Report 'STEP' 'check'
+        $errorCode = 'files'
         # 事前の確認は、使っている本人のプロセスで行う(昇格した側の HKCU は、別の管理者のものになりうる)
         if (-not (Test-Path -LiteralPath $Dll)) { throw "DLL が見つかりません: $Dll(先に cargo build --release -p kinamoci-tsf を実行してください)" }
         if (-not $NoServer) {
@@ -107,13 +155,16 @@ try {
                 (Get-ServerDataSize $DataDir (Join-Path $env:ProgramFiles 'KinaMoci\data'))
             $settingsSource = Join-Path (Split-Path -Parent $Server) 'kinamoci-settings.exe'
             if (Test-Path -LiteralPath $settingsSource) { $need += (Get-Item -LiteralPath $settingsSource).Length }
+            $errorCode = 'space'
             Assert-FreeSpace $env:ProgramFiles $need
         }
+        $errorCode = 'unknown'
         if (-not $AllowNoMicrosoftIme -and -not (Test-MicrosoftImeAvailable)) {
             Write-Host '止めました(何も変更していません): Microsoft IME が、日本語の言語リストにありません。' -ForegroundColor Red
             Write-Host '  KinaMoci を解除したあとの戻り先がなくなり、どの入力メソッドも使えなくなるおそれがあります。'
             Write-Host '  「設定 > 時刻と言語 > 言語と地域 > 日本語 > 言語のオプション > キーボードの追加」で、Microsoft IME を足してから、もう一度実行してください。'
             Write-Host '  承知のうえで進めるときは、-AllowNoMicrosoftIme を付けてください。'
+            Send-Report 'ERROR' 'noime'
             exit 1
         }
         if (-not $NoServer) {
@@ -121,9 +172,11 @@ try {
             $oldServer = (Get-InstalledServerPaths).Server
             if ((Test-ServerRunning $Ctl) -eq $true) {
                 Write-Host '動いているサーバーを止めます...'
+                Send-Report 'STEP' 'stopserver'
                 if (-not (Stop-KinaMociServer $Ctl)) {
                     Write-Host '止めました(何も変更していません): 動いているサーバーを、止められませんでした。' -ForegroundColor Red
                     Write-Host '  固まっているおそれがあります。タスクマネージャーで kinamoci-server を終了してから、もう一度実行してください。'
+                    Send-Report 'ERROR' 'serverstop'
                     exit 1
                 }
                 $serverWasRunning = $true
@@ -133,12 +186,40 @@ try {
     if (-not (Test-Admin)) {
         Write-Host '管理者権限が必要です。昇格して、もう一度実行します...'
         # 引数は、空白を含むパス(ユーザー名に空白があるときの C:\Users\<ユーザー名> など)で分かれないよう、引用符で囲む
-        $argList = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$PSCommandPath`"", '-Dll', "`"$((Resolve-Path $Dll).Path)`"", '-Elevated', '-UserSid', $UserSid)
+        $argList = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$PSCommandPath`"", '-Dll', "`"$((Resolve-Path $Dll).Path)`"", '-Elevated', '-UserSid', $UserSid,
+            '-LogonStart', $LogonStart, '-StartMenu', $StartMenu, '-Language', $Language)
         if ($AllowNoMicrosoftIme) { $argList += '-AllowNoMicrosoftIme' }
         if ($NoServer) { $argList += '-NoServer' } else {
             $argList += @('-Server', "`"$((Resolve-Path $Server).Path)`"", '-Ctl', "`"$((Resolve-Path $Ctl).Path)`"", '-DataDir', "`"$((Resolve-Path $DataDir).Path)`"")
         }
-        $child = Start-Process powershell -Verb RunAs -ArgumentList $argList -Wait -PassThru
+        if ($Report) {
+            $RunId = [guid]::NewGuid().ToString('N')
+            $argList += @('-Report', '-RunId', $RunId)
+        }
+        Send-Report 'STEP' 'admin'
+        $errorCode = 'uac'
+        $child = Start-Elevated $argList -Hidden:$Report
+        $errorCode = 'unknown'
+        if ($Report) {
+            # 昇格した側が書いた段階を、順に流す
+            $progress = Join-Path (Get-InstallRoot) "install-progress-$RunId.txt"
+            $shown = 0
+            $childError = $false
+            do {
+                $done = $child.HasExited
+                $lines = @(Read-ReportLines $progress)
+                for (; $shown -lt $lines.Count; $shown++) {
+                    Write-Host $lines[$shown]
+                    if ($lines[$shown] -like '##ERROR *') { $childError = $true }
+                }
+                if (-not $done) { Start-Sleep -Milliseconds 200 }
+            } until ($done)
+            # 記録を 1 つにまとめる
+            Get-Content -LiteralPath $elevatedLog -ErrorAction SilentlyContinue | ForEach-Object { Write-Host "  [admin] $_" }
+            if ($child.ExitCode -ne 0 -and -not $childError) { Send-Report 'ERROR' 'unknown' }
+        } else {
+            $child.WaitForExit()
+        }
         Complete-Install $child.ExitCode
     }
 
@@ -166,6 +247,8 @@ try {
     $hadRegistration = [bool]($before.Com -or $before.Tip)
     $oldDll = if ($before.DllExists) { $before.DllPath } else { $null }
 
+    Send-Report 'STEP' 'copy'
+    $errorCode = 'copy'
     New-Item -ItemType Directory -Force $dest | Out-Null
     try {
         # 同じ版を入れ直すと、コピー先は同じフォルダになる。解除のあとでも、アプリが DLL を読み込んだままのことがあり、
@@ -188,6 +271,8 @@ try {
         Write-Host "辞書: $(if ($copiedData.Count -gt 0) { "コピーしました($($copiedData -join '、'))" } else { '同じ内容なので、コピーしていません' }) $dataDest"
     }
 
+    Send-Report 'STEP' 'register'
+    $errorCode = 'register'
     # 古い DLL の登録は、先に消さない(同じクラス ID に、新しい DLL のパスを上書きする)
     $code = Invoke-Regsvr32 $target
     $problem = $null
@@ -230,25 +315,38 @@ try {
             Write-Host '古い登録がありましたが、その DLL のファイルが見つからないので、戻せません。' -ForegroundColor Red
             $unrecovered = $true
         }
-        if ($unrecovered) { Write-RecoveryHint }
+        if ($unrecovered) { $errorCode = 'unrecovered'; Write-RecoveryHint }
         throw $problem
     }
 
     Write-Host "登録しました: $target" -ForegroundColor Green
+    $errorCode = 'unknown'
+    Send-Report 'STEP' 'finish'
     if (-not $NoServer) {
         # 失敗しても、登録はそのまま(本人のプロセスが、Run に登録する)
-        try { Register-ServerTask (Join-Path (Split-Path -Parent $target) 'kinamoci-server.exe') $UserSid }
-        catch { Write-Host "ログオンのときの起動のタスクを、登録できませんでした: $_" -ForegroundColor Yellow }
+        try {
+            if ($LogonStart -eq 'on') { Register-ServerTask (Join-Path (Split-Path -Parent $target) 'kinamoci-server.exe') $UserSid }
+            else { Remove-ServerTask $UserSid }
+        }
+        catch { Write-Host "ログオンのときの起動のタスクを、変えられませんでした: $_" -ForegroundColor Yellow }
     }
     # ここから先は、失敗しても、登録はそのまま
     $installRoot = Get-InstallRoot
     try {
         Copy-InstalledFiles $PSScriptRoot $installRoot
-        Set-UninstallEntry $installRoot (Get-KinaMociVersion (Join-Path $PSScriptRoot '..\..'))
+        Set-UninstallEntry $installRoot (Get-KinaMociVersion (Join-Path $PSScriptRoot '..\..')) -choices ([pscustomobject]@{ LogonStart = $LogonStart; StartMenu = $StartMenu; Language = $Language })
         Write-Host '「設定 > アプリ > インストールされているアプリ」から、解除できます。'
-    } catch { Write-Host "「アプリと機能」に出せませんでした: $_(解除は、uninstall.ps1 でできます)" -ForegroundColor Yellow }
-    try { Set-StartMenuShortcuts $installRoot (Join-Path $dest 'kinamoci-settings.exe') }
-    catch { Write-Host "スタートメニューのショートカットを作れませんでした: $_" -ForegroundColor Yellow }
+    } catch {
+        Write-Host "「アプリと機能」に出せませんでした: $_(解除は、uninstall.ps1 でできます)" -ForegroundColor Yellow
+        Send-Report 'WARN' 'entry'
+    }
+    # 「KinaMoci の復旧」は、打てなくなったときの戻り道なので、常に出す
+    $settingsExe = if ($StartMenu -eq 'on') { Join-Path $dest 'kinamoci-settings.exe' } else { $null }
+    try { Set-StartMenuShortcuts $installRoot $settingsExe }
+    catch {
+        Write-Host "スタートメニューのショートカットを作れませんでした: $_" -ForegroundColor Yellow
+        Send-Report 'WARN' 'startmenu'
+    }
     Write-Host '「設定 > 時刻と言語 > 言語と地域 > 日本語 > キーボードの追加」か、Win+Space で、「日本語 - KinaMoci」を選びます。'
     Write-Host '元に戻すには、Win+Space で元の入力メソッド(Microsoft IME など)を選ぶか、uninstall.ps1 を実行します。状態は status.ps1 で確かめられます。'
     Write-Host '入力できなくなったときは、スタートメニューの「KinaMoci の復旧」(手順は docs\recovery.md)。'
@@ -259,6 +357,7 @@ try {
 catch {
     Write-Host "失敗しました: $_" -ForegroundColor Red
     Write-Host $_.ScriptStackTrace
+    Send-Report 'ERROR' $errorCode
     if (-not $Elevated) { Restore-OldServer }
     Wait-Enter
     exit 1

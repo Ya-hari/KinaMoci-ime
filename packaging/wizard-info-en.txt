@@ -1,0 +1,15 @@
+﻿Please read this first.
+
+■ This software is still in development
+If registering or removing it fails, you may become unable to type Japanese.
+
+■ Microsoft IME is required
+Setup stops without changing anything if Microsoft IME is not in the Japanese language list (so that you have something to go back to).
+
+■ Windows asks for administrator permission
+It appears during installation. Choose Yes.
+
+■ The files are not signed
+Windows may show a warning.
+
+KinaMoci's own screens (settings, recovery, removal) are in Japanese only.
