@@ -34,10 +34,10 @@ use windows::Win32::UI::TextServices::{
 use windows::core::{BOOL, ComObject, GUID, IUnknownImpl, Interface, Ref, Result, implement};
 
 use kinamoci_core::app_modes;
-use kinamoci_ipc::ime::Candidates;
+use kinamoci_ipc::ime::{Candidates, CandidatesKind};
 
 use crate::backend::{self, Backend};
-use crate::candidate_layout::{Rect, Style};
+use crate::candidate_layout::{self, Rect};
 use crate::candidate_window::CandidateWindow;
 use crate::com::{OBJECT_COUNT, call, guarded};
 use crate::display_attribute;
@@ -209,14 +209,14 @@ fn text_position(context: &ITfContext, ec: u32, range: &ITfRange) -> Option<Anch
     })
 }
 
-/// 選んでいる文節。
+/// 候補の対象の部分(変換中は、選んでいる文節。入力中は、予測が置き換える末尾)。
 #[derive(Clone, Copy)]
 struct Clause {
     /// 先頭からの、始まりと終わり(UTF-16 の単位)
     start: i32,
     end: i32,
-    /// 太い下線の見た目の ID
-    atom: u32,
+    /// 太い下線の見た目の ID。`None` なら、下線は変えず、窓の位置にだけ使う
+    atom: Option<u32>,
 }
 
 /// `range` の中の、`start` から `end` までの範囲。
@@ -230,7 +230,7 @@ fn sub_range(ec: u32, range: &ITfRange, start: i32, end: i32) -> Result<ITfRange
     Ok(part)
 }
 
-/// 選んでいる文節に、見た目を付けて、その範囲を返す。
+/// 対象の部分の範囲を返す。見た目の指定があれば、付ける。
 fn mark_clause(
     context: &ITfContext,
     ec: u32,
@@ -238,7 +238,9 @@ fn mark_clause(
     clause: Clause,
 ) -> Result<ITfRange> {
     let part = sub_range(ec, range, clause.start, clause.end)?;
-    set_display_attribute(context, ec, &part, clause.atom)?;
+    if let Some(atom) = clause.atom {
+        set_display_attribute(context, ec, &part, atom)?;
+    }
     Ok(part)
 }
 
@@ -764,11 +766,15 @@ impl TextService_Impl {
             PreeditState::Input => input_atom,
             PreeditState::Converting => converted_atom,
         };
-        let clause = candidates.as_ref().map(|c| Clause {
-            start: utf16_offset(&preedit.text, c.clause_start),
-            end: utf16_offset(&preedit.text, c.clause_start.saturating_add(c.clause_len)),
-            atom: target_atom,
-        });
+        // 長さがなければ、入力中の文字の全体を、窓の位置にする
+        let clause = candidates
+            .as_ref()
+            .filter(|c| c.clause_len > 0)
+            .map(|c| Clause {
+                start: utf16_offset(&preedit.text, c.clause_start),
+                end: utf16_offset(&preedit.text, c.clause_start.saturating_add(c.clause_len)),
+                atom: (c.kind == CandidatesKind::Conversion).then_some(target_atom),
+            });
         let sink: ITfCompositionSink = self.to_interface();
         let shown = Shown {
             clause,
@@ -795,11 +801,12 @@ impl TextService_Impl {
     }
 
     fn show_candidates(&self, candidates: &Candidates, anchor: Option<Anchor>) {
+        let (selected, style) = candidate_layout::selection_and_style(candidates);
         self.with_candidate_window(|window| {
             let result = window.show(
                 &candidates.items,
-                Some(candidates.selected),
-                Style::Conversion,
+                selected,
+                style,
                 anchor.map(|a| a.rect),
                 anchor.and_then(|a| a.owner),
             );

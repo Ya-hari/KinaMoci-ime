@@ -2,6 +2,8 @@
 
 use std::ops::Range;
 
+use kinamoci_ipc::ime::{Candidates, CandidatesKind};
+
 /// 一度に出す候補の数(数字キーで選ぶ範囲と同じ)。
 pub use kinamoci_core::session::PAGE_SIZE;
 
@@ -31,6 +33,18 @@ pub enum Style {
     /// 入力中。前に変換候補、`prediction_start` から後ろに予測を並べる(`docs/prediction.md`)。
     /// 番号は付けない(入力中の数字キーは、文字として打つため)
     Input { prediction_start: usize },
+}
+
+/// サーバーの指定から、強調する行と、窓の種類を決める。
+pub fn selection_and_style(candidates: &Candidates) -> (Option<usize>, Style) {
+    let selected = (!candidates.unselected).then_some(candidates.selected);
+    let style = match candidates.kind {
+        CandidatesKind::Conversion => Style::Conversion,
+        CandidatesKind::Input => Style::Input {
+            prediction_start: candidates.prediction_start,
+        },
+    };
+    (selected, style)
 }
 
 /// 窓の 1 行。
@@ -159,6 +173,32 @@ mod tests {
             .iter()
             .map(|r| (r.text.as_str(), r.hint))
             .collect()
+    }
+
+    #[test]
+    fn the_servers_keys_choose_the_window() {
+        let mut candidates = Candidates {
+            items: items(3),
+            selected: 1,
+            ..Candidates::default()
+        };
+        // 古いサーバーは、足したキーを送らない(変換中の窓になる)
+        assert_eq!(
+            selection_and_style(&candidates),
+            (Some(1), Style::Conversion)
+        );
+        candidates.kind = CandidatesKind::Input;
+        candidates.prediction_start = 1;
+        candidates.unselected = true;
+        assert_eq!(
+            selection_and_style(&candidates),
+            (
+                None,
+                Style::Input {
+                    prediction_start: 1
+                }
+            )
+        );
     }
 
     #[test]
