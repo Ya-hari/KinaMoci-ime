@@ -151,9 +151,11 @@ Issue と Pull Request を歓迎します。貢献は、MIT OR Apache-2.0 で受
 | SudachiDict(core の small_lex・core_lex) | Apache-2.0(UniDic の一部は BSD-3-Clause) | 配布するときは、LICENSE-2.0.txt と LEGAL の文面を同梱する。LEGAL には UniDic・NEologd とその元データ(はてなキーワード・郵便番号データなど)の表示がある |
 | Wikipedia 日本語版(CirrusSearch のダンプ) | CC-BY-SA-4.0 | ここから作るデータ(n-gram など)も CC BY-SA として扱い、base とは別のパックにする。コーパスと評価セットは、リポジトリに入れない。配布するときは、執筆者の表示(sources.toml の attribution)を同梱する |
 
-## コード署名の方針
+## コード署名の方針 (Code signing policy)
 
 Windows 版の実行ファイルとインストーラーは、[SignPath Foundation](https://signpath.org) から無償で提供されるコード署名証明書で署名します(申請中)。
+
+Free code signing provided by [SignPath.io](https://about.signpath.io), certificate by [SignPath Foundation](https://signpath.org)
 
 - 署名するのは、このリポジトリのソースから GitHub Actions でビルドしたものだけです
 - 作者・レビュー・署名の承認: [Ya-hari](https://github.com/Ya-hari)
