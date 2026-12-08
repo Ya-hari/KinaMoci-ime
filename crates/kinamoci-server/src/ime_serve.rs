@@ -128,6 +128,7 @@ fn reply_of(session: &Session, output: session::Output) -> ime::Output {
                     selected,
                     clause_start,
                     clause_len,
+                    ..ime::Candidates::default()
                 }
             });
     wire
