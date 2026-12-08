@@ -8,6 +8,12 @@
 
 use kinamoci_dict::{Dictionary, kana};
 
+use crate::alnum;
+
+/// 英数字・記号のまとまりに置く語のコスト。辞書の数字の語(2000〜3000 くらい)にそろえる。
+const NUMBER_RUN_COST: i16 = 2500;
+const OTHER_RUN_COST: i16 = 3000;
+
 /// 辞書にない読みを1文字の語として置くときの、品詞とコスト。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct UnknownWord {
@@ -148,6 +154,51 @@ impl Lattice {
                     },
                 });
             }
+        }
+    }
+
+    /// 英数字・記号のまとまり([`alnum::runs`])を、途中で区切れないようにする。まとまりの中で始まる語と
+    /// 終わる語を除き、まとまり全体を 1 語(表記は半角)として置く。数なら、品詞は `number_id`。
+    pub(crate) fn isolate_runs(&mut self, number_id: Option<u16>, unknown: UnknownWord) {
+        let runs = alnum::runs(&self.chars);
+        if runs.is_empty() {
+            return;
+        }
+        let inside = |p: usize| runs.iter().any(|r| r.start < p && p < r.end);
+        let nodes = std::mem::take(&mut self.nodes);
+        self.starts.iter_mut().for_each(Vec::clear);
+        self.ends.iter_mut().for_each(Vec::clear);
+        for node in nodes {
+            // まとまり全体の「辞書にない 1 文字」は、下で置く半角の語に代える
+            let replaced = node.origin == Origin::Unknown && runs.contains(&(node.start..node.end));
+            if !inside(node.start) && !inside(node.end) && !replaced {
+                self.push(node);
+            }
+        }
+        for run in runs {
+            let surface = alnum::halfwidth(&self.reading(run.start, run.end));
+            let known = self.starts_at(run.start).iter().any(|&id| {
+                let node = self.node(id);
+                node.end == run.end && node.surface == surface
+            });
+            if known {
+                continue;
+            }
+            let number = number_id.filter(|_| alnum::is_number(&surface));
+            self.push(Node {
+                start: run.start,
+                end: run.end,
+                left_id: number.unwrap_or(unknown.left_id),
+                right_id: number.unwrap_or(unknown.right_id),
+                cost: if number.is_some() {
+                    NUMBER_RUN_COST
+                } else {
+                    OTHER_RUN_COST
+                },
+                penalty: 0,
+                origin: Origin::Unknown,
+                surface,
+            });
         }
     }
 

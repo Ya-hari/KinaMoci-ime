@@ -68,6 +68,9 @@ pub struct Modifiers {
     pub alt: bool,
     #[serde(default)]
     pub shift: bool,
+    /// テンキーの数字・記号
+    #[serde(default)]
+    pub keypad: bool,
 }
 
 /// `Hello` の引数。
@@ -436,6 +439,7 @@ mod tests {
                 ctrl: true,
                 alt: false,
                 shift: false,
+                keypad: false,
             },
         };
         let requests = [

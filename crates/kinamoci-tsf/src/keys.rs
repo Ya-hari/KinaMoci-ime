@@ -79,17 +79,39 @@ pub fn modifiers() -> Modifiers {
         ctrl: down(0x11),
         alt: down(0x12),
         shift: down(0x10),
+        keypad: false,
     }
+}
+
+/// テンキーの数字・記号のキーか(`VK_NUMPAD0`〜`VK_DIVIDE`)。
+fn is_keypad(vk: u32) -> bool {
+    (0x60..=0x6F).contains(&vk)
 }
 
 /// このキーの、IME への入力。`None` なら、IME は何もしない。
 pub fn to_event(vk: u32, scancode: u32) -> Option<KeyEvent> {
-    to_key(vk, scancode).map(|key| KeyEvent::with(key, modifiers()))
+    to_key(vk, scancode).map(|key| {
+        let modifiers = Modifiers {
+            keypad: is_keypad(vk),
+            ..modifiers()
+        };
+        KeyEvent::with(key, modifiers)
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_numpad_digits_and_symbols_are_keypad_keys() {
+        for vk in [0x60, 0x69, 0x6A, 0x6E, 0x6F] {
+            assert!(is_keypad(vk), "vk = {vk:#x}");
+        }
+        for vk in [0x30, 0x39, 0x41, 0x5F, 0x70, 0xBD] {
+            assert!(!is_keypad(vk), "vk = {vk:#x}");
+        }
+    }
 
     #[test]
     fn editing_and_navigation_keys_are_recognized() {

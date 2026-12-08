@@ -186,6 +186,16 @@ fn key(c: char) -> KeyEvent {
     KeyEvent::char(c)
 }
 
+fn keypad(c: char) -> KeyEvent {
+    KeyEvent::with(
+        Key::Char(c),
+        Modifiers {
+            keypad: true,
+            ..Modifiers::default()
+        },
+    )
+}
+
 #[test]
 fn remote_keys_go_to_the_server_and_its_output_is_used() {
     let world = new_world();
@@ -214,7 +224,7 @@ fn keys_that_do_not_start_input_never_reach_the_server() {
         KeyEvent::new(Key::Space),
         KeyEvent::new(Key::Enter),
         KeyEvent::new(Key::Left),
-        key('1'),
+        keypad('1'),
     ] {
         assert!(!b.test_key(&event));
     }
@@ -301,7 +311,7 @@ fn a_typed_letter_during_failover_starts_the_next_input() {
 }
 
 #[test]
-fn a_digit_during_failover_is_added_to_the_committed_text() {
+fn a_keypad_digit_during_failover_is_added_to_the_committed_text() {
     let world = new_world();
     let mut b = backend(&world);
     world
@@ -310,7 +320,7 @@ fn a_digit_during_failover_is_added_to_the_committed_text() {
         .push_back(preedit_out("か", "input"));
     b.send_key(&key('k'));
     world.borrow_mut().mode = Behavior::Close;
-    let out = b.send_key(&key('1'));
+    let out = b.send_key(&keypad('1'));
     assert_eq!(out.committed.as_deref(), Some("か1"));
     assert!(out.preedit.is_none());
 }
@@ -527,10 +537,11 @@ fn keys_are_converted_to_the_wire_form() {
             ctrl: false,
             alt: true,
             shift: true,
+            keypad: true,
         },
     );
     let m = to_ipc_mods(&event);
-    assert!(!m.ctrl && m.alt && m.shift);
+    assert!(!m.ctrl && m.alt && m.shift && m.keypad);
 }
 
 #[test]

@@ -99,6 +99,7 @@ fn to_core_event(params: &KeyParams) -> session::KeyEvent {
             ctrl: params.modifiers.ctrl,
             alt: params.modifiers.alt,
             shift: params.modifiers.shift,
+            keypad: params.modifiers.keypad,
         },
     )
 }
@@ -618,7 +619,7 @@ mod tests {
                 hello(),
                 Request::CreateSession,
                 test_key(1, Key::Char { ch: 'k' }),
-                test_key(1, Key::Char { ch: '1' }),
+                test_key(1, Key::Char { ch: ' ' }),
                 // TestKey では、入力は始まらない。入力中でないとき、Space・Enter は、アプリに渡す
                 send(1, Key::Space),
                 send(1, Key::Enter),
