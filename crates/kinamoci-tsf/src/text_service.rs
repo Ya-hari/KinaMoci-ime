@@ -17,7 +17,7 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, OnceLock};
 
 use kinamoci_core::romaji::RomajiTable;
-use kinamoci_core::session::{Key, KeyEvent, Output, PreeditState};
+use kinamoci_core::session::{Key, KeyEvent, Mode, Output, PreeditState};
 use windows::Win32::Foundation::{HWND, LPARAM, RECT, WPARAM};
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
 use windows::Win32::System::Variant::VARIANT;
@@ -28,15 +28,15 @@ use windows::Win32::UI::TextServices::{
     ITfEditSession, ITfEditSession_Impl, ITfInsertAtSelection, ITfKeyEventSink,
     ITfKeyEventSink_Impl, ITfKeystrokeMgr, ITfRange, ITfTextInputProcessor_Impl,
     ITfTextInputProcessorEx, ITfTextInputProcessorEx_Impl, ITfThreadMgr, TF_AE_NONE, TF_ANCHOR_END,
-    TF_ANCHOR_START, TF_ES_READWRITE, TF_ES_SYNC, TF_IAS_NOQUERY, TF_IAS_QUERYONLY, TF_SELECTION,
-    TF_SELECTIONSTYLE,
+    TF_ANCHOR_START, TF_CONTEXT_EDIT_CONTEXT_FLAGS, TF_ES_ASYNCDONTCARE, TF_ES_READWRITE,
+    TF_ES_SYNC, TF_IAS_NOQUERY, TF_IAS_QUERYONLY, TF_SELECTION, TF_SELECTIONSTYLE,
 };
-use windows::core::{BOOL, GUID, IUnknownImpl, Interface, Ref, Result, implement};
+use windows::core::{BOOL, ComObject, GUID, IUnknownImpl, Interface, Ref, Result, implement};
 
 use kinamoci_core::app_modes;
 use kinamoci_ipc::ime::Candidates;
 
-use crate::backend::Backend;
+use crate::backend::{self, Backend};
 use crate::candidate_layout::Rect;
 use crate::candidate_window::CandidateWindow;
 use crate::com::{OBJECT_COUNT, call, guarded};
@@ -45,7 +45,9 @@ use crate::guids::{
     GUID_DISPLAY_ATTRIBUTE_CONVERTED, GUID_DISPLAY_ATTRIBUTE_INPUT, GUID_DISPLAY_ATTRIBUTE_TARGET,
 };
 use crate::keys;
+use crate::lang_bar::{self, ModeButton};
 use crate::log::log;
+use crate::mode_query::{self, ModeQuery};
 use crate::pipe_connector::PipeConnector;
 use crate::preserved_keys;
 use crate::stop;
@@ -98,17 +100,19 @@ impl ITfEditSession_Impl for EditSession_Impl {
     }
 }
 
-/// `task` を、編集セッションの中で実行する(同期。終わってから戻る)。
+/// `task` を、編集セッションの中で実行する。`when` が `TF_ES_SYNC` なら、終わってから戻る。
+/// キーの処理の外(クリックなど)では、同期を断るアプリがあるので、`TF_ES_ASYNCDONTCARE` にする。
 fn run_edit_session(
     context: &ITfContext,
     client_id: u32,
+    when: TF_CONTEXT_EDIT_CONTEXT_FLAGS,
     task: impl FnOnce(u32) -> Result<()> + 'static,
 ) -> Result<()> {
     let session: ITfEditSession = EditSession {
         task: RefCell::new(Some(Box::new(task))),
     }
     .into();
-    let hr = call!(context.RequestEditSession(client_id, &session, TF_ES_SYNC | TF_ES_READWRITE))?;
+    let hr = call!(context.RequestEditSession(client_id, &session, when | TF_ES_READWRITE))?;
     hr.ok()
 }
 
@@ -259,7 +263,7 @@ fn show_preedit(
     shown: Shown,
 ) -> Result<()> {
     let session_context = context.clone();
-    run_edit_session(&context, client_id, move |ec| {
+    run_edit_session(&context, client_id, TF_ES_SYNC, move |ec| {
         let context = session_context;
         let Shown {
             text,
@@ -302,9 +306,10 @@ fn finish_composition(
     client_id: u32,
     composition: Rc<RefCell<Option<ITfComposition>>>,
     committed: Option<String>,
+    when: TF_CONTEXT_EDIT_CONTEXT_FLAGS,
 ) -> Result<()> {
     let session_context = context.clone();
-    run_edit_session(&context, client_id, move |ec| {
+    run_edit_session(&context, client_id, when, move |ec| {
         let context = session_context;
         let existing = composition.borrow_mut().take();
         let Some(composition) = existing else {
@@ -354,6 +359,10 @@ pub struct TextService {
     composition: Rc<RefCell<Option<ITfComposition>>>,
     /// 候補ウィンドウ。`state` を借りていない間に触る(窓の操作の中で、呼び戻されることがある)
     candidate_window: RefCell<CandidateWindow>,
+    /// タスクバーの入力モードの表示。`state` を借りていない間に触る(言語バーから、呼び戻される)
+    indicator: RefCell<Option<ComObject<ModeButton>>>,
+    /// サーバーに最初のモードを聞いている途中(捨てると、答えを受け取らない)
+    mode_query: RefCell<Option<ModeQuery>>,
 }
 
 impl TextService {
@@ -374,6 +383,8 @@ impl TextService {
             }),
             composition: Rc::new(RefCell::new(None)),
             candidate_window: RefCell::new(CandidateWindow::default()),
+            indicator: RefCell::new(None),
+            mode_query: RefCell::new(None),
         }
     }
 
@@ -436,6 +447,10 @@ impl ITfTextInputProcessor_Impl for TextService_Impl {
                 s.backend.activate();
                 taken
             });
+            self.set_mode_query(None);
+            if let Some((Some(thread_mgr), _)) = &taken {
+                self.remove_indicator(thread_mgr);
+            }
             // 起動していなかった(Activate が呼ばれていない)ときは、何もログに書かない
             let was_active = matches!(taken, Some((Some(_), _)));
             if let Some((Some(thread_mgr), client_id)) = taken
@@ -480,7 +495,7 @@ impl ITfTextInputProcessorEx_Impl for TextService_Impl {
             preserved_keys::preserve(&keystroke, tid);
 
             self.with_state(|s| {
-                s.thread_mgr = Some(thread_mgr);
+                s.thread_mgr = Some(thread_mgr.clone());
                 s.client_id = tid;
                 s.input_atom = atom;
                 s.converted_atom = converted_atom;
@@ -488,6 +503,9 @@ impl ITfTextInputProcessorEx_Impl for TextService_Impl {
                 // つなぎ直しの記録を消す。サーバーには、最初のキーのときにつなぐ
                 s.backend.activate();
             });
+            // 組み込みの一覧のモードで、すぐに出す。利用者の一覧による違いは、答えが届いたら直す
+            self.add_indicator(&thread_mgr);
+            self.ask_mode();
             log!("activated: {}", process_summary());
             Ok(())
         })
@@ -521,6 +539,8 @@ impl ITfKeyEventSink_Impl for TextService_Impl {
             let eaten = self
                 .with_state(|s| s.backend.test_key(&event))
                 .unwrap_or(false);
+            // つなぎ直して、モードが変わることがある
+            self.refresh_indicator();
             Ok(BOOL::from(eaten))
         })
     }
@@ -560,6 +580,7 @@ impl TextService_Impl {
         let Some(out) = self.with_state(|s| s.backend.send_key(event)) else {
             return Ok(BOOL::from(false));
         };
+        self.refresh_indicator();
         if !out.consumed {
             return Ok(BOOL::from(false));
         }
@@ -570,6 +591,118 @@ impl TextService_Impl {
             self.reset();
         }
         Ok(BOOL::from(true))
+    }
+
+    /// サーバーに、最初のモードを聞く(待たない)。
+    fn ask_mode(&self) {
+        let service = self.to_object();
+        let table = romaji_table();
+        let app = app_modes::exe_app_id(&exe_name());
+        let query = mode_query::start(
+            move || backend::ask_initial_mode(PipeConnector, table, Some(app)),
+            move |mode| service.adopt_mode(mode),
+        );
+        self.set_mode_query(query);
+    }
+
+    fn set_mode_query(&self, query: Option<ModeQuery>) {
+        let old = self
+            .mode_query
+            .try_borrow_mut()
+            .ok()
+            .and_then(|mut slot| std::mem::replace(&mut *slot, query));
+        // 借りていない状態で捨てる(捨てると、このオブジェクトへの参照も手放す)
+        drop(old);
+    }
+
+    fn adopt_mode(&self, mode: Mode) {
+        if self.is_active() {
+            self.with_state(|s| s.backend.adopt_initial_mode(mode));
+            self.refresh_indicator();
+        }
+    }
+
+    fn add_indicator(&self, thread_mgr: &ITfThreadMgr) {
+        let mode = self.mode();
+        // 出せなくても、入力は続ける
+        let _ = guarded("the mode indicator", || {
+            match lang_bar::add(thread_mgr, self.to_object(), mode) {
+                Ok(button) => {
+                    if let Ok(mut indicator) = self.indicator.try_borrow_mut() {
+                        *indicator = Some(button);
+                    }
+                }
+                Err(e) => log!("could not add the mode indicator: {e}"),
+            }
+            Ok(())
+        });
+    }
+
+    fn remove_indicator(&self, thread_mgr: &ITfThreadMgr) {
+        let button = self
+            .indicator
+            .try_borrow_mut()
+            .ok()
+            .and_then(|mut b| b.take());
+        if let Some(button) = button {
+            lang_bar::remove(thread_mgr, &button);
+        }
+    }
+
+    fn mode(&self) -> Mode {
+        self.with_state(|s| s.backend.mode()).unwrap_or_default()
+    }
+
+    fn refresh_indicator(&self) {
+        let mode = self.mode();
+        let button = self.indicator.try_borrow().ok().and_then(|b| b.clone());
+        if let Some(button) = button {
+            button.set_mode(mode);
+        }
+    }
+
+    /// タスクバーの表示から、入力モードを切り替える(半角/全角キーと同じ。入力中なら、先に確定する)。
+    pub(crate) fn toggle_mode(&self) {
+        if !self.is_active() {
+            return;
+        }
+        let event = KeyEvent::new(Key::ToggleMode);
+        let Some((out, client_id, thread_mgr)) = self
+            .with_state(|s| {
+                let out = s.backend.send_key(&event);
+                s.thread_mgr.clone().map(|t| (out, s.client_id, t))
+            })
+            .flatten()
+        else {
+            return;
+        };
+        self.refresh_indicator();
+        self.with_candidate_window(CandidateWindow::hide);
+        let composing = self.composition.try_borrow().is_ok_and(|c| c.is_some());
+        if out.committed.is_none() && !composing {
+            return;
+        }
+        let context = call!(thread_mgr.GetFocus()).and_then(|document| call!(document.GetTop()));
+        let result = context.and_then(|context| {
+            finish_composition(
+                context,
+                client_id,
+                Rc::clone(&self.composition),
+                out.committed,
+                TF_ES_ASYNCDONTCARE,
+            )
+        });
+        if let Err(e) = result {
+            log!("switching the mode from the indicator failed: {e}");
+            self.reset();
+        }
+    }
+
+    /// メニューで選んだ入力モードにする。
+    pub(crate) fn choose_mode(&self, mode: Mode) {
+        if self.mode() != mode {
+            self.toggle_mode();
+        }
     }
 
     /// `Backend` が返した内容を、画面に反映する。確定した文字を先に入れて、そのあと、入力中の文字を出す。
@@ -590,7 +723,7 @@ impl TextService_Impl {
         let anchor = Rc::new(Cell::new(None));
         let Some(preedit) = out.preedit else {
             // 入力中の文字がない: 確定する(または、あれば消す)
-            return finish_composition(context, client_id, composition, out.committed);
+            return finish_composition(context, client_id, composition, out.committed, TF_ES_SYNC);
         };
         if out.committed.is_some() {
             finish_composition(
@@ -598,6 +731,7 @@ impl TextService_Impl {
                 client_id,
                 Rc::clone(&composition),
                 out.committed,
+                TF_ES_SYNC,
             )?;
         }
         let atom = match preedit.state {

@@ -3,7 +3,8 @@
 //! 登録するもの:
 //! 1. COM のクラス: `HKLM\SOFTWARE\Classes\CLSID\{クラス ID}\InprocServer32`(DLL のパスと、`ThreadingModel = Apartment`)
 //! 2. TSF のプロファイル: 日本語(0x0411)の「KinaMoci」。アイコンは、この DLL の中のもの(`build.rs` が入れる)
-//! 3. TSF のカテゴリ: キーボードの入力メソッドであること、入力中の文字列の見た目(下線)を提供すること、ストアアプリ(AppContainer)でも使えること
+//! 3. TSF のカテゴリ: キーボードの入力メソッドであること、入力中の文字列の見た目(下線)を提供すること、ストアアプリ(AppContainer)でも使えること、
+//!    タスクバーに入力モードを出すこと
 //!
 //! HKLM に書くので、管理者権限が必要(`scripts/windows/install.ps1` が、昇格して実行する)。
 //! 「イマーシブ対応」(`GUID_TFCAT_TIPCAP_IMMERSIVESUPPORT`)がないと、TSF は、AppContainer のアプリ(スタートメニューの検索窓など)に、DLL を読み込まない。
@@ -19,8 +20,8 @@ use windows::Win32::System::Registry::{
 use windows::Win32::UI::Input::KeyboardAndMouse::HKL;
 use windows::Win32::UI::TextServices::{
     CLSID_TF_CategoryMgr, CLSID_TF_InputProcessorProfiles, GUID_TFCAT_DISPLAYATTRIBUTEPROVIDER,
-    GUID_TFCAT_TIP_KEYBOARD, GUID_TFCAT_TIPCAP_IMMERSIVESUPPORT, ITfCategoryMgr,
-    ITfInputProcessorProfileMgr, ITfInputProcessorProfiles,
+    GUID_TFCAT_TIP_KEYBOARD, GUID_TFCAT_TIPCAP_IMMERSIVESUPPORT, GUID_TFCAT_TIPCAP_SYSTRAYSUPPORT,
+    ITfCategoryMgr, ITfInputProcessorProfileMgr, ITfInputProcessorProfiles,
 };
 use windows::core::{GUID, Interface, PCWSTR, Result};
 
@@ -122,10 +123,11 @@ fn with_key(subkey: &str, f: impl FnOnce(HKEY) -> Result<()>) -> Result<()> {
 }
 
 /// 登録するカテゴリ。解除でも、同じものを消す。
-pub(crate) const CATEGORIES: [GUID; 3] = [
+pub(crate) const CATEGORIES: [GUID; 4] = [
     GUID_TFCAT_TIP_KEYBOARD,
     GUID_TFCAT_DISPLAYATTRIBUTEPROVIDER,
     GUID_TFCAT_TIPCAP_IMMERSIVESUPPORT,
+    GUID_TFCAT_TIPCAP_SYSTRAYSUPPORT,
 ];
 
 /// COM のクラスと、TSF のプロファイル・カテゴリを登録する。

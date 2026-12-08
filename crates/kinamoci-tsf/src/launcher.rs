@@ -98,7 +98,7 @@ pub fn decide(c: &Conditions) -> Result<(), Refusal> {
 }
 
 /// このプロセスが、昇格している(管理者として動いている)か。調べられなければ、昇格していると見なす(起動しない側に倒す)。
-fn is_elevated() -> bool {
+pub(crate) fn is_elevated() -> bool {
     let mut token = HANDLE::default();
     // SAFETY: 自分のプロセスのハンドル(疑似ハンドル)で、トークンを開く。`token` は有効な書き込み先
     if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) }.is_err() {

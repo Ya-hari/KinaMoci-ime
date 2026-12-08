@@ -188,6 +188,23 @@ impl<C: Connector> Backend<C> {
         self.remote.is_some()
     }
 
+    /// いまの入力モード(タスクバーの表示に使う)。
+    pub fn mode(&self) -> Mode {
+        self.mode
+    }
+
+    /// あとから届いた、サーバーの最初のモード([`ask_initial_mode`])を使う。
+    ///
+    /// それより先に、利用者が切り替えた・打ち始めた・キーでサーバーにつないだときは、何もしない(そちらが新しい)。
+    pub fn adopt_initial_mode(&mut self, mode: Mode) {
+        if self.mode_synced || self.user_toggled || self.is_composing() {
+            return;
+        }
+        self.mode = mode;
+        self.local.set_mode(mode);
+        self.mode_synced = true;
+    }
+
     /// このキーを、IME が受け取るか。状態は変えない(つなぎ直しは、することがある)。
     ///
     /// 入力中でなく、入力を始めるキーでもないときは、サーバーに聞かない(打鍵のたびの通信を、避ける)。
@@ -482,6 +499,27 @@ impl<C: Connector> Backend<C> {
             }
         }
         Ok(Remote { client, session })
+    }
+}
+
+/// サーバーに、このアプリの最初のモードを聞くだけ(別のスレッドで使う。接続は、残さない)。
+///
+/// つなげなければ `None`。失敗に数えず、サーバーも起動しない(最初のキーのときに、いつもの決まりで、つなぐ)。
+pub fn ask_initial_mode<C: Connector>(
+    connector: C,
+    table: Arc<RomajiTable>,
+    app: Option<String>,
+) -> Option<Mode> {
+    let mut backend = Backend::new(connector, table, app);
+    match backend.try_connect() {
+        Ok(_remote) => Some(backend.mode),
+        Err(failure) => {
+            backend.connector.log(&format!(
+                "cannot ask the server for the mode: {}",
+                failure.message
+            ));
+            None
+        }
     }
 }
 
