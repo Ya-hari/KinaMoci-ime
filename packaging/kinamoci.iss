@@ -21,6 +21,15 @@ AppName=KinaMoci
 AppVersion={#AppVersion}
 AppPublisher=ya-hari
 AppPublisherURL=https://github.com/Ya-hari/KinaMoci-ime
+AppCopyright=Copyright (c) ya-hari
+; setup.exe のプロパティの「詳細」。実行ファイル(build-support\version_info.rs)と同じ内容にする
+VersionInfoProductName=KinaMoci
+VersionInfoDescription=KinaMoci セットアップ
+VersionInfoCopyright=Copyright (c) ya-hari
+VersionInfoVersion={#AppVersion}
+VersionInfoTextVersion={#AppVersion}
+VersionInfoProductVersion={#AppVersion}
+VersionInfoProductTextVersion={#AppVersion}
 OutputBaseFilename=KinaMoci-{#AppVersion}-setup
 PrivilegesRequired=lowest
 CreateAppDir=no

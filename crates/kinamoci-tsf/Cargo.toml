@@ -40,6 +40,10 @@ features = [
 [target.'cfg(windows)'.dependencies]
 windows-core = "0.62"
 
+[build-dependencies]
+# 版の情報(プロパティの「詳細」)を埋め込む。Windows 向けのビルドでだけ使う(build.rs)
+embed-resource = "3"
+
 [dev-dependencies]
 serde_json = "1"
 

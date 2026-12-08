@@ -100,6 +100,7 @@ jobs:
           & "$env:RUNNER_TEMP\inno\ISCC.exe" /Q "/DAppVersion=$version" "/DPackageDir=$package" "/O$($zip.DirectoryName)" packaging\kinamoci.iss
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $setup = Get-ChildItem dist -Filter *-setup.exe
+          packaging/check-version-info.ps1 -Version $version -Files $setup.FullName
           $hash = (Get-FileHash $setup.FullName -Algorithm SHA256).Hash.ToLower()
           Add-Content -Path dist/SHA256SUMS.txt -Value "$hash  $($setup.Name)" -Encoding ASCII
       - name: このリポジトリのワークフローで作られた証明を付ける

@@ -27,6 +27,8 @@ try {
     & $Iscc /Q "/DAppVersion=0.0.0" "/DPackageDir=$pkg" "/O$WorkDir" (Join-Path $PSScriptRoot 'kinamoci.iss')
     if ($LASTEXITCODE -ne 0) { throw "コンパイルに失敗しました(終了コード $LASTEXITCODE)" }
     $setup = Join-Path $WorkDir 'KinaMoci-0.0.0-setup.exe'
+    # setup.exe の版の情報
+    & (Join-Path $PSScriptRoot 'check-version-info.ps1') -Version 0.0.0 -Files $setup
     $env:KINAMOCI_WIZARD_RESULT = Join-Path $WorkDir 'result.txt'
     # install.ps1 の終了コードごとに、ウィザードが成功とするか。7 は、Inno Setup の「準備の段階で、続けられないと分かった」
     foreach ($case in @(@{ Code = 0; Expected = 0 }, @{ Code = 2; Expected = 0 }, @{ Code = 1; Expected = 7 })) {

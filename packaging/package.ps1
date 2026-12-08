@@ -43,6 +43,9 @@ foreach ($b in $binaries) {
     if ($text -match '(?i)vcruntime140|msvcp140') { throw "$b が Visual C++ のランタイムに依存しています(RUSTFLAGS を設定せずにビルドしてください)" }
 }
 
+# 版の情報(製品名・版・説明・著作権)が入っていること。コード署名の申し込みで要る
+& (Join-Path $PSScriptRoot 'check-version-info.ps1') -Version $Version -Dir $BinDir
+
 $data = 'base-mozc.kmdic', 'sudachi.kmdic', 'mozc.kmcon', 'lm.kmlm'
 foreach ($d in $data) { Add-File (Join-Path $DataDir $d) "data\$d" }
 
