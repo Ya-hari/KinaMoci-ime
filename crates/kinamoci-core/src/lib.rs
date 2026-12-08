@@ -30,6 +30,7 @@ pub mod app_modes;
 pub mod bunsetsu;
 pub mod converter;
 pub mod lattice;
+pub mod learning;
 pub mod lm_search;
 pub mod nbest;
 pub mod penalty;

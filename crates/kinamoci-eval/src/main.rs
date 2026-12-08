@@ -8,11 +8,13 @@
 //! kinamoci-eval data/eval work/eval-private --coverage   # 語彙の穴(辞書だけで作れる問題・穴がある問題)を測る
 //! kinamoci-eval work/eval-private --lm work/lm/wiki.kmlm --lm-search --timing   # 入力ごとの変換時間(1 スレッド。文字は出さない)
 //! kinamoci-eval --oov work/corpus/wiki/aligned/oov-*.tsv  # コーパス全体の、辞書にない語を種類と字種で数える
+//! kinamoci-eval work/eval-private --lm work/lm/L4.kmlm --lm-weight 0.5 --learn   # 学習の効果と害(数字だけを出す)
 //! ```
 //!
 //! テストセットの形式と指標は data/eval/README.md にある。
 
 mod coverage;
+mod learn;
 mod memory;
 mod metrics;
 mod testset;
@@ -162,6 +164,18 @@ struct Cli {
     /// `--coverage` の件数だけ(文字は入らない)を JSON に書く。パックの前後の比べ方に使う
     #[arg(long)]
     coverage_save: Option<PathBuf>,
+
+    /// 学習の効果と害を測る(docs/learning.md の「評価」)。言語モデルは、最後の重みで使う。数字だけを出す
+    #[arg(long, conflicts_with_all = ["timing", "lm_search"])]
+    learn: bool,
+
+    /// `--learn` で、順に使うときの並びを変える回数(元の並びのほかに)
+    #[arg(long, default_value_t = 5)]
+    learn_shuffles: usize,
+
+    /// `--learn` で、並びを変える乱数の種
+    #[arg(long, default_value_t = 20261208)]
+    learn_seed: u64,
 }
 
 impl Cli {
@@ -306,6 +320,22 @@ fn main() -> Result<(), Box<dyn Error>> {
     };
     if cli.memory {
         memory::print("言語モデルを開いた直後");
+    }
+    if cli.learn {
+        if let Some(model) = model {
+            let weight = cli.lm_weight.last().copied().unwrap_or(1.0);
+            converter.attach_language_model(model, weight);
+            println!("言語モデル: 重み {weight}");
+        }
+        learn::run(
+            &converter,
+            &cases,
+            &learn::Options {
+                shuffles: cli.learn_shuffles,
+                seed: cli.learn_seed,
+            },
+        );
+        return Ok(());
     }
     if cli.timing {
         println!(

@@ -1,0 +1,410 @@
+//! 学習: 利用者が選んだ候補を覚えて、次から上に出す(`docs/learning.md`)。
+//!
+//! 確定した文節ごとに、次の 2 つを覚える。
+//!
+//! - 語: 文節の読みと表記。使った回数と、最後に使った日
+//! - つながり: 前の文節の表記と読み、今の文節の読みと表記
+//!
+//! 利用者が候補を動かして選んだもの(`chosen`)には「選んだ印」を付ける。印は、同じ読み(つながりなら、同じ前の文節と読み)
+//! で 1 つだけで、別の語を選ぶと、そちらに移る。印のある語を、次から 1 位に出す([`Learning::promote`])。
+//! 1 位のまま確定したものは、回数だけを数える(予測の材料)。
+//!
+//! ここは、覚える・引く・忘れるだけで、ファイルを読み書きしない。
+
+use std::collections::HashMap;
+
+/// 覚える語の数の上限。超えたら、最後に使ったのが古いものから消す。
+pub const MAX_WORDS: usize = 10_000;
+
+/// 覚えるつながりの数の上限。
+pub const MAX_PAIRS: usize = 20_000;
+
+/// この日数より長く使わなかったものは、[`Learning::expire`] で消す。
+pub const FORGET_DAYS: u32 = 180;
+
+/// 確定した 1 つの文節。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Committed<'a> {
+    pub reading: &'a str,
+    pub surface: &'a str,
+    /// 利用者が、候補を動かして選んだか(1 位のまま確定したなら false)
+    pub chosen: bool,
+}
+
+/// 覚えた 1 つの表記。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Learned {
+    pub surface: String,
+    /// 使った回数
+    pub count: u32,
+    /// 最後に使った日(1970-01-01 からの日数)
+    pub day: u32,
+    /// 選んだ印。次から 1 位に出す
+    pub chosen: bool,
+    /// 最後に使った順番(大きいほど新しい)。上限を超えたときに、小さいものから消す
+    seq: u64,
+}
+
+/// つながりの鍵: (前の文節の表記, 前の文節の読み, 今の文節の読み)。
+type PairKey = (String, String, String);
+
+/// 覚えたものの全体。
+#[derive(Debug, Default, Clone)]
+pub struct Learning {
+    /// 読み → 表記
+    words: HashMap<String, Vec<Learned>>,
+    /// つながり → 表記
+    pairs: HashMap<PairKey, Vec<Learned>>,
+    word_count: usize,
+    pair_count: usize,
+    /// 次に使う順番
+    next_seq: u64,
+}
+
+/// 覚えてよい文節か。読み 1 文字、数字や英字を含むものは覚えない(暗証番号や ID などを残さないため)。
+pub fn learnable(reading: &str, surface: &str) -> bool {
+    reading.chars().count() >= 2
+        && !surface.is_empty()
+        && !reading.chars().chain(surface.chars()).any(is_alnum)
+}
+
+/// 英字か数字(半角・全角)。
+fn is_alnum(c: char) -> bool {
+    c.is_ascii_alphanumeric()
+        || ('０'..='９').contains(&c)
+        || ('Ａ'..='Ｚ').contains(&c)
+        || ('ａ'..='ｚ').contains(&c)
+}
+
+impl Learning {
+    pub fn new() -> Learning {
+        Learning::default()
+    }
+
+    /// 覚えた語の数。
+    pub fn word_count(&self) -> usize {
+        self.word_count
+    }
+
+    /// 覚えたつながりの数。
+    pub fn pair_count(&self) -> usize {
+        self.pair_count
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.word_count == 0 && self.pair_count == 0
+    }
+
+    /// 全部忘れる。
+    pub fn clear(&mut self) {
+        *self = Learning::default();
+    }
+
+    /// 1 回の確定を覚える。`prev` は、この確定の前にあった文節(表記, 読み)。なければ `None`。
+    /// 覚えない文節([`learnable`])は飛ばすが、次の文節の「前の文節」にはしない(つながりも切る)。
+    pub fn record(&mut self, prev: Option<(&str, &str)>, clauses: &[Committed], day: u32) {
+        let mut prev = prev.filter(|(surface, reading)| learnable(reading, surface));
+        for clause in clauses {
+            if !learnable(clause.reading, clause.surface) {
+                prev = None;
+                continue;
+            }
+            let seq = self.take_seq();
+            let list = self.words.entry(clause.reading.to_string()).or_default();
+            if touch(list, clause.surface, clause.chosen, day, seq) {
+                self.word_count += 1;
+            }
+            if let Some((prev_surface, prev_reading)) = prev {
+                let key = (
+                    prev_surface.to_string(),
+                    prev_reading.to_string(),
+                    clause.reading.to_string(),
+                );
+                let list = self.pairs.entry(key).or_default();
+                if touch(list, clause.surface, clause.chosen, day, seq) {
+                    self.pair_count += 1;
+                }
+            }
+            prev = Some((clause.surface, clause.reading));
+        }
+        self.trim();
+    }
+
+    /// 読み `reading` の文節で、1 位に出す表記。前の文節(表記, 読み)のつながりで選んだものを先に、
+    /// なければ、その読みで選んだもの。どちらもなければ `None`。
+    pub fn preferred(&self, prev: Option<(&str, &str)>, reading: &str) -> Option<&str> {
+        if let Some((prev_surface, prev_reading)) = prev {
+            let key = (
+                prev_surface.to_string(),
+                prev_reading.to_string(),
+                reading.to_string(),
+            );
+            if let Some(found) = self.pairs.get(&key).and_then(|list| chosen(list)) {
+                return Some(found);
+            }
+        }
+        self.words.get(reading).and_then(|list| chosen(list))
+    }
+
+    /// 候補の一覧で、[`Learning::preferred`] の表記を先頭に動かす。候補になければ、何もしない。動かしたら true。
+    pub fn promote(
+        &self,
+        prev: Option<(&str, &str)>,
+        reading: &str,
+        candidates: &mut Vec<String>,
+    ) -> bool {
+        let Some(surface) = self.preferred(prev, reading) else {
+            return false;
+        };
+        match candidates.iter().position(|c| c == surface) {
+            Some(0) | None => false,
+            Some(index) => {
+                let found = candidates.remove(index);
+                candidates.insert(0, found);
+                true
+            }
+        }
+    }
+
+    /// 読みと表記の組を忘れる(語と、それを今の文節に持つつながり)。何か消したら true。
+    pub fn forget(&mut self, reading: &str, surface: &str) -> bool {
+        let mut removed = 0;
+        if let Some(list) = self.words.get_mut(reading) {
+            let before = list.len();
+            list.retain(|l| l.surface != surface);
+            removed += before - list.len();
+            self.word_count -= before - list.len();
+            if list.is_empty() {
+                self.words.remove(reading);
+            }
+        }
+        let mut pair_removed = 0;
+        self.pairs.retain(|(_, _, r), list| {
+            if r == reading {
+                let before = list.len();
+                list.retain(|l| l.surface != surface);
+                pair_removed += before - list.len();
+            }
+            !list.is_empty()
+        });
+        self.pair_count -= pair_removed;
+        removed + pair_removed > 0
+    }
+
+    /// `today` から数えて [`FORGET_DAYS`] より長く使わなかったものを消す。
+    pub fn expire(&mut self, today: u32) {
+        let keep = |l: &Learned| today.saturating_sub(l.day) <= FORGET_DAYS;
+        self.word_count -= retain_all(&mut self.words, keep);
+        self.pair_count -= retain_all(&mut self.pairs, keep);
+    }
+
+    fn take_seq(&mut self) -> u64 {
+        self.next_seq += 1;
+        self.next_seq
+    }
+
+    /// 上限を超えていたら、古いものから消す。1 件ずつ消すと遅いので、上限の 9 割まで一度に減らす。
+    fn trim(&mut self) {
+        if self.word_count > MAX_WORDS {
+            self.word_count -= drop_oldest(&mut self.words, self.word_count - MAX_WORDS * 9 / 10);
+        }
+        if self.pair_count > MAX_PAIRS {
+            self.pair_count -= drop_oldest(&mut self.pairs, self.pair_count - MAX_PAIRS * 9 / 10);
+        }
+    }
+}
+
+/// 一覧の `surface` を使ったことにする。新しく足したら true。`chosen` なら、印をこの表記だけに付ける。
+fn touch(list: &mut Vec<Learned>, surface: &str, chosen: bool, day: u32, seq: u64) -> bool {
+    if chosen {
+        for l in list.iter_mut() {
+            l.chosen = false;
+        }
+    }
+    if let Some(l) = list.iter_mut().find(|l| l.surface == surface) {
+        l.count = l.count.saturating_add(1);
+        l.day = day;
+        l.seq = seq;
+        l.chosen |= chosen;
+        return false;
+    }
+    list.push(Learned {
+        surface: surface.to_string(),
+        count: 1,
+        day,
+        chosen,
+        seq,
+    });
+    true
+}
+
+/// 印のある表記。
+fn chosen(list: &[Learned]) -> Option<&str> {
+    list.iter().find(|l| l.chosen).map(|l| l.surface.as_str())
+}
+
+/// `keep` が偽のものを消して、消した数を返す。空になった鍵も消す。
+fn retain_all<K: Eq + std::hash::Hash>(
+    map: &mut HashMap<K, Vec<Learned>>,
+    keep: impl Fn(&Learned) -> bool,
+) -> usize {
+    let mut removed = 0;
+    map.retain(|_, list| {
+        let before = list.len();
+        list.retain(&keep);
+        removed += before - list.len();
+        !list.is_empty()
+    });
+    removed
+}
+
+/// 最後に使った順番の古いものから `n` 件を消して、消した数を返す。
+fn drop_oldest<K: Eq + std::hash::Hash>(map: &mut HashMap<K, Vec<Learned>>, n: usize) -> usize {
+    let mut seqs: Vec<u64> = map.values().flatten().map(|l| l.seq).collect();
+    if n == 0 || seqs.is_empty() {
+        return 0;
+    }
+    let n = n.min(seqs.len());
+    let (_, &mut cutoff, _) = seqs.select_nth_unstable(n - 1);
+    // 順番は 1 回の確定の中で同じものがある(語とつながり)が、同じ表の中では重ならない
+    retain_all(map, |l| l.seq > cutoff)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn c<'a>(reading: &'a str, surface: &'a str, chosen: bool) -> Committed<'a> {
+        Committed {
+            reading,
+            surface,
+            chosen,
+        }
+    }
+
+    fn list(items: &[&str]) -> Vec<String> {
+        items.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn empty_learning_changes_nothing() {
+        let learning = Learning::new();
+        let mut candidates = list(&["汽車", "記者", "帰社"]);
+        assert!(!learning.promote(None, "きしゃ", &mut candidates));
+        assert_eq!(candidates, list(&["汽車", "記者", "帰社"]));
+    }
+
+    #[test]
+    fn chosen_candidate_comes_first_next_time() {
+        let mut learning = Learning::new();
+        learning.record(None, &[c("きしゃ", "記者", true)], 1);
+        let mut candidates = list(&["汽車", "記者", "帰社"]);
+        assert!(learning.promote(None, "きしゃ", &mut candidates));
+        assert_eq!(candidates, list(&["記者", "汽車", "帰社"]));
+    }
+
+    #[test]
+    fn committing_first_only_counts() {
+        let mut learning = Learning::new();
+        learning.record(None, &[c("きしゃ", "汽車", false)], 1);
+        assert_eq!(learning.word_count(), 1);
+        assert_eq!(learning.preferred(None, "きしゃ"), None);
+    }
+
+    #[test]
+    fn latest_choice_wins() {
+        let mut learning = Learning::new();
+        learning.record(None, &[c("きしゃ", "記者", true)], 1);
+        learning.record(None, &[c("きしゃ", "帰社", true)], 2);
+        assert_eq!(learning.preferred(None, "きしゃ"), Some("帰社"));
+        // 1 位(帰社)のまま確定しても、印は動かない
+        learning.record(None, &[c("きしゃ", "帰社", false)], 3);
+        assert_eq!(learning.preferred(None, "きしゃ"), Some("帰社"));
+    }
+
+    #[test]
+    fn pair_beats_word() {
+        let mut learning = Learning::new();
+        learning.record(
+            None,
+            &[c("しんぶん", "新聞", false), c("きしゃ", "記者", true)],
+            1,
+        );
+        learning.record(None, &[c("きしゃ", "汽車", true)], 2);
+        assert_eq!(learning.preferred(None, "きしゃ"), Some("汽車"));
+        assert_eq!(
+            learning.preferred(Some(("新聞", "しんぶん")), "きしゃ"),
+            Some("記者")
+        );
+    }
+
+    #[test]
+    fn skips_short_and_alnum_clauses() {
+        let mut learning = Learning::new();
+        learning.record(
+            None,
+            &[
+                c("は", "葉", true),
+                c("いちにさん", "123", true),
+                c("えーびー", "ＡＢ", true),
+                c("きしゃ", "記者", true),
+            ],
+            1,
+        );
+        assert_eq!(learning.word_count(), 1);
+        // 飛ばした文節は、つながりの前にしない
+        assert_eq!(learning.pair_count(), 0);
+    }
+
+    #[test]
+    fn forget_restores_order() {
+        let mut learning = Learning::new();
+        learning.record(
+            None,
+            &[c("しんぶん", "新聞", false), c("きしゃ", "記者", true)],
+            1,
+        );
+        assert!(learning.forget("きしゃ", "記者"));
+        let mut candidates = list(&["汽車", "記者"]);
+        assert!(!learning.promote(Some(("新聞", "しんぶん")), "きしゃ", &mut candidates));
+        assert_eq!(candidates, list(&["汽車", "記者"]));
+        assert_eq!(learning.word_count(), 1);
+        assert_eq!(learning.pair_count(), 0);
+        assert!(!learning.forget("きしゃ", "記者"));
+    }
+
+    #[test]
+    fn expire_drops_old_entries() {
+        let mut learning = Learning::new();
+        learning.record(None, &[c("きしゃ", "記者", true)], 10);
+        learning.record(None, &[c("てんき", "天気", false)], 200);
+        learning.expire(10 + FORGET_DAYS);
+        assert_eq!(learning.word_count(), 2);
+        learning.expire(11 + FORGET_DAYS);
+        assert_eq!(learning.word_count(), 1);
+        assert_eq!(learning.preferred(None, "きしゃ"), None);
+    }
+
+    #[test]
+    fn trims_oldest_over_limit() {
+        let mut learning = Learning::new();
+        let readings: Vec<String> = (0..MAX_WORDS + 1)
+            .map(|i| {
+                // 2 文字以上の、重ならない読み
+                let a = char::from_u32('あ' as u32 + (i / 80) as u32).unwrap();
+                let b = char::from_u32('あ' as u32 + (i % 80) as u32).unwrap();
+                format!("{a}{b}ー")
+            })
+            .collect();
+        for reading in &readings {
+            learning.record(None, &[c(reading, "語", true)], 1);
+        }
+        assert_eq!(learning.word_count(), MAX_WORDS * 9 / 10);
+        // 古いものが消え、新しいものが残る
+        assert_eq!(learning.preferred(None, &readings[0]), None);
+        assert_eq!(
+            learning.preferred(None, readings.last().unwrap()),
+            Some("語")
+        );
+    }
+}
