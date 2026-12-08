@@ -56,9 +56,28 @@ Name: "japanese"; MessagesFile: "compiler:Languages\Japanese.isl"
 [Files]
 Source: "{#PackageDir}\*"; DestDir: "{tmp}\pkg"; Flags: dontcopy recursesubdirs
 
+[Run]
+; 完了画面の「使い方を開く」。入れた DLL と同じフォルダの設定画面を開く(静かなインストールでは、開かない)
+Filename: "{code:SettingsExe}"; Parameters: "--page usage"; Description: "使い方を開く"; Flags: postinstall nowait skipifsilent; Check: CanOpenUsage
+
 [Code]
 var
   InstallCode: Integer;
+
+{ 登録されている DLL と同じフォルダの、設定画面。分からなければ空。キーは scripts\windows\common.ps1 と同じ }
+function SettingsExe(Param: String): String;
+var
+  Dll: String;
+begin
+  Result := '';
+  if RegQueryStringValue(HKLM64, 'SOFTWARE\Classes\CLSID\{2CAD496E-FA02-4ADF-997C-75CF3CB88486}\InprocServer32', '', Dll) then
+    Result := ExtractFilePath(Dll) + 'kinamoci-settings.exe';
+end;
+
+function CanOpenUsage(): Boolean;
+begin
+  Result := ((InstallCode = 0) or (InstallCode = 2)) and FileExists(SettingsExe(''));
+end;
 
 function InitializeSetup(): Boolean;
 begin
@@ -105,4 +124,6 @@ begin
       '既定の入力方式は、変えていません。解除は「設定 > アプリ > インストールされているアプリ」からできます。';
   { ラベルの高さは、元の文に合わせてある。直さないと、長い文は下が切れる }
   WizardForm.FinishedLabel.AdjustHeight;
+  { 文が伸びた分、「使い方を開く」のチェックを下げる(重ならないように) }
+  WizardForm.RunList.Top := WizardForm.FinishedLabel.Top + WizardForm.FinishedLabel.Height + ScaleY(12);
 end;

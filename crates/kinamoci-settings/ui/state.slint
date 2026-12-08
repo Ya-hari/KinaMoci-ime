@@ -7,7 +7,7 @@ export struct DictionaryRow {
 
 export global Ui {
     // ---- ページ ----
-    in-out property <int> page: 1;
+    in-out property <int> page: 2;               // 起動したときは「見た目」(--page で変える)
 
     // ---- 見た目(settings.json に保存する。docs/settings.md) ----
     in-out property <int> theme: 0;                // 0: ライト、1: ダーク、2: OS に合わせる
@@ -42,6 +42,11 @@ export global Ui {
     in-out property <string> license: "";
     in-out property <string> settings-dir: "";
     in-out property <string> log-dir: "";
+
+    // 復旧のスクリプトが、インストール先にあるか
+    in-out property <bool> recovery-available: false;
+    // 復旧を開く
+    callback open-recovery();
 
     // 見た目の値が変わった(Rust が、設定ファイルに書いて、ReloadSettings を送る)
     callback appearance-changed();
