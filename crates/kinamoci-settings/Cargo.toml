@@ -17,7 +17,13 @@ slint = "1"
 # 解除の結果のメッセージと、解除の画面に入力メソッドを読み込ませないため(src/uninstall.rs)
 [target.'cfg(windows)'.dependencies.windows]
 version = "0.62"
-features = ["Win32_UI_HiDpi", "Win32_UI_Input_Ime", "Win32_UI_WindowsAndMessaging"]
+features = [
+    "Win32_Storage_FileSystem",
+    "Win32_UI_HiDpi",
+    "Win32_UI_Input_Ime",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+]
 
 [build-dependencies]
 slint-build = "1"

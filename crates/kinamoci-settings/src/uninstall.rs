@@ -7,7 +7,9 @@
 //! 2. コピー(`--uninstall --root <インストール先> --lang …`)は、インストール先の `scripts\uninstall.ps1` を窓を出さずに動かし、
 //!    出力の「##種類 値」の行を画面に流し、終了コードと合わせて、結果の文を作る。画面を作れなければ、結果をメッセージで出す。
 //!
-//! コピーは昇格しない。一時フォルダは本人の権限で書き換えられるので、昇格は、管理者だけが書ける場所の uninstall.ps1 が行う。
+//! この exe は自分では昇格しない(昇格は、管理者だけが書ける場所の uninstall.ps1 が行う)。ただし、Windows の側が、はじめから
+//! 管理者権限で起動することがある。そのときは、一時フォルダ(本人の権限で書き換えられる)から動かすと危ないので、コピーは
+//! `Program Files` の下に作り、次の再起動で消えるようにする。
 //!
 //! どんな失敗でも、必ず終わって閉じられるようにする:
 //! - スクリプトには時間切れ(`SCRIPT_TIMEOUT`)がある。過ぎたら止めて、失敗として出す
@@ -85,6 +87,7 @@ pub fn run(request: &Request) -> i32 {
         },
         Some(root) => {
             disable_input_method();
+            delete_own_copy_on_restart();
             match UninstallWindow::new() {
                 Ok(window) => return run_with_window(&window, root.clone(), english),
                 // 画面を作れなくても、解除はする
@@ -286,10 +289,14 @@ fn relaunch(english: bool) -> std::io::Result<()> {
         .ok_or_else(|| std::io::Error::other("scripts\\uninstall.ps1 が見つかりません"))?;
     let temp = std::env::temp_dir();
     remove_old_copies(&temp);
+    let base = copy_base(root, &temp, is_elevated());
+    if base != temp {
+        remove_old_copies(&base);
+    }
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_nanos());
-    let dir = temp.join(format!("{COPY_PREFIX}{}-{nanos}", std::process::id()));
+    let dir = base.join(format!("{COPY_PREFIX}{}-{nanos}", std::process::id()));
     // 同じ名前があれば失敗する(ほかのファイルが混じったフォルダからは、起動しない)
     std::fs::create_dir(&dir)?;
     let copy = dir.join(EXE_NAME);
@@ -305,17 +312,67 @@ fn relaunch(english: bool) -> std::io::Result<()> {
     Ok(())
 }
 
+/// コピーを作る場所。管理者権限で動いているときは、管理者だけが書ける、インストール先の隣(`Program Files`)。
+fn copy_base(root: &Path, temp: &Path, elevated: bool) -> PathBuf {
+    match root.parent() {
+        Some(program_files) if elevated => program_files.to_owned(),
+        _ => temp.to_owned(),
+    }
+}
+
+#[cfg(windows)]
+fn is_elevated() -> bool {
+    use windows::Win32::UI::Shell::IsUserAnAdmin;
+    // SAFETY: 引数はなく、このプロセスの権限を読むだけ
+    unsafe { IsUserAnAdmin() }.as_bool()
+}
+
+#[cfg(not(windows))]
+fn is_elevated() -> bool {
+    false
+}
+
+/// 管理者権限で動くコピーは `Program Files` の下にあるので、次の再起動で消えるように Windows に頼む(管理者だけができる)。
+/// 自分がコピー(名前が `COPY_PREFIX` で始まるフォルダ)でなければ、何もしない。
+#[cfg(windows)]
+fn delete_own_copy_on_restart() {
+    use windows::Win32::Storage::FileSystem::{MOVEFILE_DELAY_UNTIL_REBOOT, MoveFileExW};
+    use windows::core::{HSTRING, PCWSTR};
+
+    if !is_elevated() {
+        return;
+    }
+    let Ok(exe) = std::env::current_exe() else {
+        return;
+    };
+    let Some(dir) = exe.parent().filter(|dir| is_copy_dir(dir)) else {
+        return;
+    };
+    // ファイル、フォルダの順(消すのもこの順)
+    for path in [exe.as_path(), dir] {
+        let path = HSTRING::from(path.as_os_str());
+        // SAFETY: 渡す文字列は、呼び出しの間生きている、NUL で終わる UTF-16。移し先なし(削除)
+        // 失敗しても、次の解除のときに消す
+        let _ = unsafe { MoveFileExW(&path, PCWSTR::null(), MOVEFILE_DELAY_UNTIL_REBOOT) };
+    }
+}
+
+#[cfg(not(windows))]
+fn delete_own_copy_on_restart() {}
+
+fn is_copy_dir(dir: &Path) -> bool {
+    dir.file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| name.starts_with(COPY_PREFIX))
+}
+
 /// 前の解除で残ったコピーを消す。使用中などで消せなければ、そのままにする。
 fn remove_old_copies(temp: &Path) {
     let Ok(entries) = std::fs::read_dir(temp) else {
         return;
     };
     for entry in entries.flatten() {
-        let is_copy = entry
-            .file_name()
-            .to_str()
-            .is_some_and(|name| name.starts_with(COPY_PREFIX));
-        if is_copy && entry.file_type().is_ok_and(|t| t.is_dir()) {
+        if is_copy_dir(&entry.path()) && entry.file_type().is_ok_and(|t| t.is_dir()) {
             let dir = entry.path();
             // 中身が exe 1 つだけの前提で、それだけを消す
             let _ = std::fs::remove_file(dir.join(EXE_NAME));
@@ -719,6 +776,16 @@ mod tests {
         assert!(output.contains("##LOG done"));
         assert_eq!(code, Some(0));
         assert!(started.elapsed() < Duration::from_secs(9));
+    }
+
+    #[test]
+    fn an_elevated_copy_goes_next_to_the_install_folder() {
+        let root = Path::new("pf").join("KinaMoci");
+        let temp = Path::new("temp");
+        assert_eq!(copy_base(&root, temp, false), temp);
+        assert_eq!(copy_base(&root, temp, true), Path::new("pf"));
+        assert!(is_copy_dir(&Path::new("pf").join("KinaMoci-uninstall-1-2")));
+        assert!(!is_copy_dir(&root));
     }
 
     #[test]
