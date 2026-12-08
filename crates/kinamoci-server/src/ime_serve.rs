@@ -19,7 +19,7 @@ use kinamoci_ipc::ime::{
 use kinamoci_ipc::protocol::{
     ErrorBody, ErrorCode, PROTOCOL_VERSION, RequestMessage, ResponseMessage, SUPPORTED_PROTOCOLS,
 };
-use kinamoci_ipc::settings::{InitialMode, Settings};
+use kinamoci_ipc::settings::{self, InitialMode, Settings};
 #[cfg(test)]
 use serde_json::Value;
 use serde_json::json;
@@ -83,6 +83,16 @@ fn initial_mode(settings: &Settings, app: Option<&str>) -> session::Mode {
         .collect();
     rules.extend(app_modes::builtin_rules());
     app_modes::initial_mode_for(app, &rules, default)
+}
+
+fn to_live_options(conversion: settings::Conversion) -> session::LiveOptions {
+    session::LiveOptions {
+        enabled: conversion.live,
+        space: match conversion.live_space {
+            settings::SpaceClause::Last => session::SpaceClause::Last,
+            settings::SpaceClause::First => session::SpaceClause::First,
+        },
+    }
 }
 
 fn to_wire_mode(mode: session::Mode) -> ime::Mode {
@@ -262,6 +272,8 @@ impl ImeConnection {
                 Some(s) => {
                     // 変換器は、呼び出しごとに、いま使えるものを渡す(読み込み中なら、None)
                     let engine = state.engine();
+                    // 設定の読み直しが、次のキーから効く
+                    s.set_live(to_live_options(state.conversion_settings()));
                     ok(id, &{
                         let out = s.send_key(&to_core_event(&params), engine.as_deref());
                         reply_of(s, out)
@@ -520,6 +532,48 @@ mod tests {
         assert_eq!(result_of(&responses[5])["eaten"], true);
         assert_eq!(output(&responses[6]).mode, Some(ime::Mode::Hiragana));
         assert!(output(&responses[7]).consumed);
+    }
+
+    #[test]
+    fn live_conversion_follows_the_settings() {
+        let dir = std::env::temp_dir().join(format!("kinamoci-server-live-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("settings.json");
+        let typed = |conversion: &str| {
+            let text = format!(
+                r#"{{"format":"kinamoci-settings","version":1,"conversion":{conversion}}}"#
+            );
+            std::fs::write(&path, text).unwrap();
+            let state = ServerState::new("1", Some(path.clone()));
+            state.set_engine(mini(), Vec::new());
+            let mut requests = vec![hello(), Request::CreateSession];
+            requests.extend(chars(1, "kyouhaiitenkidesune"));
+            requests.push(send(1, Key::Space));
+            let responses = run(&state, &requests);
+            let shown = output(&responses[responses.len() - 2]).preedit.unwrap();
+            let converted = output(&responses[responses.len() - 1]);
+            (shown, converted)
+        };
+
+        let (shown, converted) = typed("{}");
+        assert_eq!(shown.text, "きょうはいいてんきですね");
+        assert_eq!(converted.candidates.unwrap().clause_start, 0);
+
+        let (shown, converted) = typed(r#"{"live":true}"#);
+        let preedit = converted.preedit.unwrap();
+        assert_eq!(shown.text, preedit.text);
+        assert_eq!(shown.state, PreeditState::Input);
+        // 既定では、末尾の文節を選ぶ
+        let candidates = converted.candidates.unwrap();
+        assert_eq!(
+            candidates.clause_start + candidates.clause_len,
+            preedit.text.chars().count()
+        );
+        assert!(candidates.clause_start > 0);
+
+        let (_, converted) = typed(r#"{"live":true,"live_space":"first"}"#);
+        assert_eq!(converted.candidates.unwrap().clause_start, 0);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

@@ -1,7 +1,7 @@
 //! ライブ変換(打っている途中の読みを、そのまま変換して見せる)の土台。設計は docs/live-conversion.md。
 //!
-//! いまは、読みから文節ごとの 1 位を作る部分と、**長くなった入力の前の文節を固定する**部分だけ。
-//! `Session` には、まだつないでいない。
+//! 読みから文節ごとの 1 位を作る部分と、**長くなった入力の前の文節を固定する**部分。
+//! キーごとの動き(いつ変換して、いつかなに戻すか)は、[`crate::session`] にある。
 //!
 //! 打鍵ごとに読みの全体を変換し直すと、読みが長いほど遅くなる。そこで、変換し直す部分が
 //! [`FIX_OVER`] 文字を超えたら、末尾の [`KEEP_CLAUSES`] 文節を残して、前の文節を固定する。
@@ -27,6 +27,16 @@ pub struct LiveClause {
     pub surface: String,
 }
 
+/// 打ち始めの短い読みは、変換しない: かなが 1 拍までのときと、1 拍に `ー` `〜` `！` `？` が付いただけのとき。
+pub(crate) fn too_short(reading: &str) -> bool {
+    reading
+        .trim_end_matches(['ー', '〜', '！', '？', '!', '?'])
+        .chars()
+        .filter(|c| !"ぁぃぅぇぉゃゅょゎ".contains(*c))
+        .count()
+        <= 1
+}
+
 /// 読みの全体を、文節ごとの 1 位にする。表記は、Space で変換したときの 1 位と同じ。
 pub fn clauses(converter: &Converter, reading: &str) -> Vec<LiveClause> {
     if reading.is_empty() {
@@ -43,7 +53,10 @@ pub fn clauses(converter: &Converter, reading: &str) -> Vec<LiveClause> {
             // 英数字と記号で始まる文節は、Space と同じに並べ直す(`100えん` → `100円`)
             let surface = if reading.starts_with(alnum::is_run_char) {
                 let mut candidates = vec![best];
-                candidates.extend(session::candidate_list(converter, &reading));
+                // 候補の一覧は時間がかかるので、1 位が決まらないときだけ作る
+                if alnum::needs_candidates(&reading, &candidates[0]) {
+                    candidates.extend(session::candidate_list(converter, &reading));
+                }
                 alnum::arrange(&reading, candidates).swap_remove(0)
             } else {
                 best
@@ -83,6 +96,26 @@ impl LiveConversion {
         &self.fixed
     }
 
+    /// 固定をすべて外す。
+    pub fn clear(&mut self) {
+        self.fixed.clear();
+    }
+
+    /// `reading` の先頭と読みが合う固定だけを残す。残した固定の読みの長さ(バイト)を返す。
+    pub fn release_unmatched(&mut self, reading: &str) -> usize {
+        let mut start = 0;
+        let mut matched = 0;
+        for clause in &self.fixed {
+            if !reading[start..].starts_with(&clause.reading) {
+                break;
+            }
+            start += clause.reading.len();
+            matched += 1;
+        }
+        self.fixed.truncate(matched);
+        start
+    }
+
     /// `start` から後ろを変換する。固定した最後の [`CONTEXT_CLAUSES`] 文節を左の文脈に付けて変換し、
     /// 区切りが固定と合えば、文脈の分を捨てる。合わなければ、後ろだけを変換する。
     fn convert_tail(&self, converter: &Converter, reading: &str, start: usize) -> Vec<LiveClause> {
@@ -109,17 +142,7 @@ impl LiveConversion {
     /// 変換するのは、固定していない後ろの部分(と、文脈の文節)だけ。削除や途中の直しで、固定した文節の読みが
     /// 合わなくなったら、そこから後ろの固定を外す。
     pub fn update(&mut self, converter: &Converter, reading: &str) -> Vec<LiveClause> {
-        let mut start = 0;
-        let mut matched = 0;
-        for clause in &self.fixed {
-            if !reading[start..].starts_with(&clause.reading) {
-                break;
-            }
-            start += clause.reading.len();
-            matched += 1;
-        }
-        self.fixed.truncate(matched);
-
+        let start = self.release_unmatched(reading);
         let tail = self.convert_tail(converter, reading, start);
         let mut shown = self.fixed.clone();
         shown.extend(tail.iter().cloned());
@@ -221,6 +244,16 @@ mod tests {
 
         assert!(live.update(&converter, "").is_empty());
         assert!(live.fixed().is_empty());
+    }
+
+    #[test]
+    fn one_mora_is_too_short() {
+        for reading in ["", "き", "きょ", "あー", "え？", "！"] {
+            assert!(too_short(reading), "{reading}");
+        }
+        for reading in ["きょう", "かみ", "あっ", "ほん", "->"] {
+            assert!(!too_short(reading), "{reading}");
+        }
     }
 
     #[test]
