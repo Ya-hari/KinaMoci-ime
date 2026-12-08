@@ -166,7 +166,8 @@ function Send-Report([string]$kind, [string]$code) {
 # 書いている途中でも読めるように開いて、改行まで書けた行だけを返す。
 function Read-ReportLines([string]$path) {
     if (-not (Test-Path -LiteralPath $path)) { return }
-    $stream = New-Object IO.FileStream($path, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::ReadWrite)
+    # Delete も許す。解除では、書いた側が、読んでいる間にこのファイルを消すことがある
+    $stream = New-Object IO.FileStream($path, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]'ReadWrite, Delete')
     try { $text = (New-Object IO.StreamReader($stream)).ReadToEnd() } finally { $stream.Dispose() }
     $end = $text.LastIndexOf("`n")
     if ($end -ge 0) { $text.Substring(0, $end) -split "`r?`n" }

@@ -146,8 +146,8 @@ function Remove-InstallFiles([string]$installRoot = (Get-InstallRoot)) {
     if (-not (Test-Path -LiteralPath $installRoot)) { return , $left }
     Get-ChildItem -LiteralPath $installRoot -Directory | ForEach-Object {
         $path = $_.FullName
-        try { Remove-Item -LiteralPath $path -Recurse -Force -ErrorAction Stop; Write-Host "削除: $path" }
-        catch { $left += $path }
+        try { Remove-Item -LiteralPath $path -Recurse -Force -ErrorAction Stop; Write-Host "削除: $path"; Send-Report 'LOG' "removed $($_.Name)" }
+        catch { $left += $path; Send-Report 'LOG' "kept $(Split-Path -Leaf $path)" }
     }
     $icon = Join-Path $installRoot 'kinamoci.ico'
     if (Test-Path -LiteralPath $icon) { Remove-Item -LiteralPath $icon -Force -ErrorAction SilentlyContinue }

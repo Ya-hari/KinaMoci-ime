@@ -240,27 +240,34 @@ try {
     Check ((Uninstall-FromEntry) -eq 0) '解除'
     Check (-not (Test-Path -LiteralPath $installRoot)) 'インストール先が消えた'
 
+    # 解除の結果(注意と失敗の理由)だけを見る
+    function Get-Outcome { return @($script:output -split "`r?`n" | Where-Object { $_ -match '^##(WARN|ERROR) ' }) -join ', ' }
     Write-Host '== 窓を出さない解除(昇格した側の結果を受け取る)'
     Check ((Install-Package @('-Language', 'en')) -eq 0) '登録'
     Check ((Get-ItemProperty "$testKey\Uninstall").UninstallString -match ' --uninstall --lang en$') '解除の言語は、インストールの言語'
     $env:KINAMOCI_TEST_UNELEVATED = '1'
     $env:KINAMOCI_TEST_UAC_CANCELLED = '1'
     $code = Uninstall-FromEntry @('-Report')
-    Check (($code -eq 1) -and ((Get-Reports) -eq '##ERROR uac')) "管理者の確認を断った($code): $(Get-Reports)"
+    Check (($code -eq 1) -and ((Get-Outcome) -eq '##ERROR uac')) "管理者の確認を断った($code): $(Get-Outcome)"
     Check (Test-Path -LiteralPath (Join-Path $tmp 'registered.txt')) '登録は残る'
     Remove-Item Env:KINAMOCI_TEST_UAC_CANCELLED
     $env:KINAMOCI_TEST_NO_OTHER_IME = '1'
     $code = Uninstall-FromEntry @('-Report')
-    Check (($code -eq 1) -and ((Get-Reports) -eq '##ERROR noime')) "戻り先がない($code): $(Get-Reports)"
+    Check (($code -eq 1) -and ((Get-Outcome) -eq '##ERROR noime')) "戻り先がない($code): $(Get-Outcome)"
     Remove-Item Env:KINAMOCI_TEST_NO_OTHER_IME
     $env:KINAMOCI_TEST_UNREGISTER_FAILS = '1'
     $code = Uninstall-FromEntry @('-Report')
-    Check (($code -eq 1) -and ((Get-Reports) -eq '##ERROR register')) "登録が残った($code): $(Get-Reports)"
+    Check (($code -eq 1) -and ((Get-Outcome) -eq '##ERROR register')) "登録が残った($code): $(Get-Outcome)"
     Remove-Item Env:KINAMOCI_TEST_UNREGISTER_FAILS
     $code = Uninstall-FromEntry @('-Report')
-    Check (($code -eq 0) -and ((Get-Reports) -eq '')) "解除($code): $(Get-Reports)"
+    Check (($code -eq 0) -and ((Get-Outcome) -eq '')) "解除($code): $(Get-Outcome)"
     Check (-not (Test-Path -LiteralPath $installRoot)) 'インストール先が消えた(解除の記録も残らない)'
     Check (Test-Path -LiteralPath (Join-Path $tmp 'KinaMoci-uninstall.log')) '本人の記録は残る'
+    $details = @($script:output -split "`r?`n" | Where-Object { $_ -match '^##(STEP|LOG) ' } | ForEach-Object { $_ -replace '^##', '' }) -join ', '
+    foreach ($line in 'STEP check, LOG check-ime', 'STEP admin, LOG admin-ok, STEP unregister, LOG unregistered', 'STEP remove, LOG shortcuts-removed', 'LOG removed data', 'LOG entry-removed', 'STEP verify, LOG selected-ok') {
+        Check ($details.Contains($line)) "記録の欄: $line"
+    }
+    if ($script:failed) { Write-Host $details }
 
     Write-Host '== 窓を出さない解除で、使用中のファイルがある'
     $env:KINAMOCI_TEST_UNELEVATED = $null
@@ -270,7 +277,7 @@ try {
     try {
         $env:KINAMOCI_TEST_UNELEVATED = '1'
         $code = Uninstall-FromEntry @('-Report')
-        Check (($code -eq 0) -and ((Get-Reports) -eq '##WARN leftover')) "注意を伝える($code): $(Get-Reports)"
+        Check (($code -eq 0) -and ((Get-Outcome) -eq '##WARN leftover')) "注意を伝える($code): $(Get-Outcome)"
         Check ($script:output -match '\[admin\]') '記録に、昇格した側の分も入る'
     } finally { $stream.Dispose() }
     Remove-Item Env:KINAMOCI_TEST_UNELEVATED

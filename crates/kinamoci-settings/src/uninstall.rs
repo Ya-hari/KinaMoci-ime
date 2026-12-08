@@ -1,20 +1,31 @@
-//! 「アプリと機能」の「アンインストール」から呼ばれる、解除のモード(`--uninstall`)。設定画面は出さず、結果だけをメッセージで知らせる。
+//! 「アプリと機能」の「アンインストール」から呼ばれる、解除のモード(`--uninstall`)。設定画面の代わりに、段階・進み具合・記録の欄の
+//! 小さい画面(`ui/uninstall.slint`)を出す。
 //!
 //! 流れ:
 //! 1. インストール先の exe(`--uninstall --lang ja|en`)は、自分を一時フォルダにコピーして起動し、すぐ終わる。
 //!    解除がインストール先を消すとき、この exe が使用中にならないようにするため。
 //! 2. コピー(`--uninstall --root <インストール先> --lang …`)は、インストール先の `scripts\uninstall.ps1` を窓を出さずに動かし、
-//!    出力の「##種類 値」の行と終了コードから、結果の文を作る。
+//!    出力の「##種類 値」の行を画面に流し、終了コードと合わせて、結果の文を作る。画面を作れなければ、結果をメッセージで出す。
 //!
 //! コピーは昇格しない。一時フォルダは本人の権限で書き換えられるので、昇格は、管理者だけが書ける場所の uninstall.ps1 が行う。
 
 use std::ffi::OsString;
+use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use slint::{CloseRequestResponse, ComponentHandle, Model, SharedString, VecModel};
+
+use crate::UninstallWindow;
 
 /// 一時フォルダに作る、コピー先のフォルダの名前の頭。
 const COPY_PREFIX: &str = "KinaMoci-uninstall-";
 const EXE_NAME: &str = "kinamoci-settings.exe";
+/// 進み具合のバーの目盛りの数。
+const STEPS: u8 = 9;
 
 #[derive(Debug, PartialEq)]
 pub struct Request {
@@ -58,13 +69,179 @@ pub fn run(request: &Request) -> i32 {
             Ok(()) => return 0,
             Err(error) => (start_failure(&error, english), Kind::Failed),
         },
-        Some(root) => match run_script(root) {
-            Ok((output, code)) => result_message(&output, code, english),
-            Err(error) => (start_failure(&error, english), Kind::Failed),
+        Some(root) => match UninstallWindow::new() {
+            Ok(window) => return run_with_window(&window, root.clone(), english),
+            // 画面を作れなくても、解除はする
+            Err(_) => uninstall(root, english, |_| {}),
         },
     };
     show(&text, kind);
     i32::from(kind == Kind::Failed)
+}
+
+/// 解除して、結果の文を返す。`on_line` には、スクリプトの出力が 1 行ずつ届く。
+fn uninstall(root: &Path, english: bool, on_line: impl FnMut(&str)) -> (String, Kind) {
+    match run_script(root, on_line) {
+        Ok((output, code)) => result_message(&output, code, english),
+        Err(error) => (start_failure(&error, english), Kind::Failed),
+    }
+}
+
+fn run_with_window(window: &UninstallWindow, root: PathBuf, english: bool) -> i32 {
+    let lines = Rc::new(VecModel::<SharedString>::default());
+    window.set_lines(lines.into());
+    window.set_headline(
+        if english {
+            "Uninstalling KinaMoci..."
+        } else {
+            "KinaMoci を解除しています…"
+        }
+        .into(),
+    );
+    window.set_close_text(if english { "Close" } else { "閉じる" }.into());
+
+    let weak = window.as_weak();
+    window.on_dismiss(move || {
+        if let Some(window) = weak.upgrade() {
+            // 失敗しても、閉じるボタン(右上)で閉じられる
+            let _ = window.hide();
+        }
+    });
+    let weak = window.as_weak();
+    window.window().on_close_requested(move || {
+        if weak.upgrade().is_some_and(|w| !w.get_finished()) {
+            CloseRequestResponse::KeepWindowShown
+        } else {
+            CloseRequestResponse::HideWindow
+        }
+    });
+
+    let failed = Arc::new(AtomicBool::new(true));
+    let worker = {
+        let failed = Arc::clone(&failed);
+        let weak = window.as_weak();
+        std::thread::spawn(move || {
+            let (text, kind) = uninstall(&root, english, |line| {
+                let line = line.to_owned();
+                let _ = weak.upgrade_in_event_loop(move |window| apply(&window, &line, english));
+            });
+            failed.store(kind == Kind::Failed, Ordering::SeqCst);
+            let result = (text.clone(), kind);
+            let posted = weak.upgrade_in_event_loop(move |window| {
+                finish(&window, &result.0, result.1, english);
+            });
+            if posted.is_err() {
+                show(&text, kind);
+            }
+        })
+    };
+    let shown = window.run();
+    // 画面が先に終わってしまっても、解除が終わるまで待つ
+    let joined = worker.join();
+    i32::from(shown.is_err() || joined.is_err() || failed.load(Ordering::SeqCst))
+}
+
+fn add_line(window: &UninstallWindow, line: &str) {
+    if let Some(lines) = window
+        .get_lines()
+        .as_any()
+        .downcast_ref::<VecModel<SharedString>>()
+    {
+        lines.push(line.into());
+    }
+}
+
+/// スクリプトの出力の 1 行を、画面に反映する。「##」で始まらない行と、知らないコードは、何もしない。
+fn apply(window: &UninstallWindow, line: &str, english: bool) {
+    if let Some(code) = line.strip_prefix("##STEP ") {
+        if let Some((position, text)) = step_text(code, english) {
+            window.set_headline(text.into());
+            window.set_progress(f32::from(position) / f32::from(STEPS));
+        }
+    } else if let Some(report) = line.strip_prefix("##LOG ")
+        && let Some(text) = log_text(report, english)
+    {
+        add_line(window, &text);
+    }
+}
+
+fn finish(window: &UninstallWindow, text: &str, kind: Kind, english: bool) {
+    let headline = match (kind, english) {
+        (Kind::Done, false) => "KinaMoci を解除しました",
+        (Kind::Done, true) => "KinaMoci was uninstalled",
+        (Kind::Warning, false) => "解除しました(注意があります)",
+        (Kind::Warning, true) => "Uninstalled, with warnings",
+        (Kind::Failed, false) => "解除できませんでした",
+        (Kind::Failed, true) => "Could not uninstall",
+    };
+    window.set_headline(headline.into());
+    if kind != Kind::Failed {
+        window.set_progress(1.0);
+    }
+    for line in text.lines().filter(|line| !line.is_empty()) {
+        add_line(window, line);
+    }
+    window.set_finished(true);
+}
+
+/// 段階の(進み具合の目盛り、文)。
+fn step_text(code: &str, english: bool) -> Option<(u8, &'static str)> {
+    let (position, japanese, in_english) = match code {
+        "check" => (1, "この PC の状態を確かめています…", "Checking this PC..."),
+        "stopserver" => (2, "サーバーを止めています…", "Stopping the server..."),
+        "admin" => (
+            3,
+            "管理者の確認を待っています…",
+            "Waiting for administrator permission...",
+        ),
+        "unregister" => (
+            4,
+            "IME の登録を消しています…",
+            "Removing the input method...",
+        ),
+        "remove" => (6, "ファイルを消しています…", "Deleting files..."),
+        "verify" => (8, "解除のあとの確認をしています…", "Verifying..."),
+        _ => return None,
+    };
+    Some((position, if english { in_english } else { japanese }))
+}
+
+/// 「コード 名前」から、記録の欄の 1 行を作る。
+fn log_text(report: &str, english: bool) -> Option<String> {
+    let (code, name) = report.split_once(' ').unwrap_or((report, ""));
+    let (japanese, in_english) = match code {
+        "check-ime" => (
+            "確認: ほかに使える日本語の入力方式があります",
+            "Check: another Japanese input method is available",
+        ),
+        "server-stopped" => ("サーバーを止めました", "Stopped the server"),
+        "admin-ok" => (
+            "管理者の確認が許可されました",
+            "Administrator permission granted",
+        ),
+        "unregistered" => (
+            "登録を消しました: 入力方式(COM と TSF)",
+            "Removed the input method registration (COM and TSF)",
+        ),
+        "task-removed" => ("ログオン時の起動を外しました", "Removed start at sign-in"),
+        "shortcuts-removed" => (
+            "スタートメニューから消しました",
+            "Removed the Start menu shortcuts",
+        ),
+        "removed" => ("削除: ", "Deleted: "),
+        "kept" => ("使用中のため残しました: ", "In use, left in place: "),
+        "entry-removed" => (
+            "「インストールされているアプリ」から消しました",
+            "Removed from Installed apps",
+        ),
+        "selected-ok" => (
+            "確認: 選択中の入力方式は使えます",
+            "Check: the selected input method is usable",
+        ),
+        _ => return None,
+    };
+    let text = if english { in_english } else { japanese };
+    Some(format!("{text}{name}"))
 }
 
 fn relaunch(english: bool) -> std::io::Result<()> {
@@ -119,7 +296,10 @@ fn script_path(root: &Path) -> PathBuf {
     root.join("scripts").join("uninstall.ps1")
 }
 
-fn run_script(root: &Path) -> std::io::Result<(String, Option<i32>)> {
+fn run_script(
+    root: &Path,
+    mut on_line: impl FnMut(&str),
+) -> std::io::Result<(String, Option<i32>)> {
     let system = std::env::var_os("SystemRoot").map_or_else(|| r"C:\Windows".into(), PathBuf::from);
     let mut command = Command::new(system.join(r"System32\WindowsPowerShell\v1.0\powershell.exe"));
     command
@@ -134,11 +314,24 @@ fn run_script(root: &Path) -> std::io::Result<(String, Option<i32>)> {
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         command.creation_flags(CREATE_NO_WINDOW);
     }
-    let output = command.output()?;
-    Ok((
-        String::from_utf8_lossy(&output.stdout).into_owned(),
-        output.status.code(),
-    ))
+    let mut child = command
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()?;
+    let mut output = String::new();
+    if let Some(stdout) = child.stdout.take() {
+        let mut reader = BufReader::new(stdout);
+        let mut bytes = Vec::new();
+        // 日本語の行は UTF-8 ではないことがあるので、バイトで読む(使う「##」の行は ASCII)
+        while reader.read_until(b'\n', &mut bytes)? > 0 {
+            let line = String::from_utf8_lossy(&bytes).trim_end().to_owned();
+            on_line(&line);
+            output.push_str(&line);
+            output.push('\n');
+            bytes.clear();
+        }
+    }
+    Ok((output, child.wait()?.code()))
 }
 
 fn start_failure(error: &std::io::Error, english: bool) -> String {
@@ -350,6 +543,22 @@ mod tests {
             assert_eq!(kind, Kind::Failed);
             assert!(text.starts_with("KinaMoci could not be uninstalled."));
         }
+    }
+
+    #[test]
+    fn steps_and_log_lines() {
+        assert_eq!(step_text("admin", true).map(|s| s.0), Some(3));
+        assert_eq!(step_text("no-such", false), None);
+        assert!(step_text("verify", false).is_some_and(|s| s.0 < STEPS));
+        assert_eq!(
+            log_text("removed data", false).as_deref(),
+            Some("削除: data")
+        );
+        assert_eq!(
+            log_text("task-removed", true).as_deref(),
+            Some("Removed start at sign-in")
+        );
+        assert_eq!(log_text("no-such x", false), None);
     }
 
     #[test]

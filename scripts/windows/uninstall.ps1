@@ -5,7 +5,7 @@
 #   scripts\windows\uninstall.ps1 -Clean   # さらに、コピーしたもの・スタートメニュー・「アプリと機能」の項目も消す(使用中のものは残る)
 #   scripts\windows\uninstall.ps1 -Force   # KinaMoci 以外に使える日本語の入力メソッドがなくても、消す
 #   scripts\windows\uninstall.ps1 -Pause   # 終わったときに、Enter を待つ(「アプリと機能」から実行するとき)
-#   -Report: 窓を出さずに昇格し、失敗の理由と注意を「##」の行で出す。Enter を待たない。記録は %TEMP%\KinaMoci-uninstall.log に残る。
+#   -Report: 窓を出さずに昇格し、段階・記録・失敗の理由・注意を「##」の行で出す。Enter を待たない。記録は %TEMP%\KinaMoci-uninstall.log に残る。
 # 「アプリと機能」の「アンインストール」は、kinamoci-settings.exe --uninstall を実行する。それが %ProgramFiles%\KinaMoci\scripts\ の
 # このスクリプトを -Clean -Report で動かして、結果をメッセージで出す(設定画面がないときは、このスクリプトを -Clean -Pause で実行する)。
 #
@@ -32,7 +32,9 @@ param(
     # 昇格し直した側のウィンドウで動いているとき(終わったときに、結果が読めるよう、Enter を待つ。事前の確認は、昇格の前に済んでいる)
     [switch]$Elevated,
     # 窓を出さずに動かすとき(kinamoci-settings.exe --uninstall)
-    [switch]$Report
+    [switch]$Report,
+    # 昇格した側が、段階と記録を書くファイルの名前に使う(昇格した側が書く場所を、引数で変えられないように、形を決める)
+    [ValidatePattern('^([0-9a-f]{32})?$')][string]$RunId = ''
 )
 $ErrorActionPreference = 'Stop'
 . "$PSScriptRoot\common.ps1"
@@ -49,7 +51,14 @@ $ElevatedWarnings = [ordered]@{ leftover = 1; task = 2; startmenu = 4; entry = 8
 
 $elevatedLog = Join-Path (Get-InstallRoot) 'uninstall.log'
 if ($Report) {
-    $log = if ($Elevated) { $elevatedLog } else { Join-Path $env:TEMP 'KinaMoci-uninstall.log' }
+    if ($Elevated) {
+        New-Item -ItemType Directory -Force (Get-InstallRoot) | Out-Null
+        Get-ChildItem -LiteralPath (Get-InstallRoot) -File -Filter 'uninstall-progress-*.txt' | Remove-Item -Force -ErrorAction SilentlyContinue
+        $ReportFile = Join-Path (Get-InstallRoot) "uninstall-progress-$RunId.txt"
+        $log = $elevatedLog
+    } else {
+        $log = Join-Path $env:TEMP 'KinaMoci-uninstall.log'
+    }
     try { Start-Transcript -LiteralPath $log -Force | Out-Null } catch { Write-Host "記録を残せません: $_" }
 }
 
@@ -57,7 +66,8 @@ if ($Report) {
 function Stop-ServerSide {
     if (-not $script:ctl) { return }
     if ((Test-ServerRunning $script:ctl) -eq $true) {
-        if (Stop-KinaMociServer $script:ctl) { Write-Host 'サーバーを止めました。' }
+        Send-Report 'STEP' 'stopserver'
+        if (Stop-KinaMociServer $script:ctl) { Write-Host 'サーバーを止めました。'; Send-Report 'LOG' 'server-stopped' }
         else {
             Write-Host 'サーバーを止められませんでした(固まっているおそれ。タスクマネージャーで kinamoci-server を終了してください)。' -ForegroundColor Yellow
             Add-Warning 'serverstop'
@@ -68,7 +78,7 @@ function Stop-ServerSide {
 # 登録を消したあとの、本人側の後片付け: ログオンのときの起動を外して、サーバーを止める。
 function Remove-ServerSide {
     # タスクは、昇格した側(Invoke-Unregister のあと)で消す。ここは、前の版の Run
-    try { if (Remove-ServerRun) { Write-Host 'ログオンのときの起動を外しました(HKCU の Run)。' } }
+    try { if (Remove-ServerRun) { Write-Host 'ログオンのときの起動を外しました(HKCU の Run)。'; Send-Report 'LOG' 'task-removed' } }
     catch { Write-Host "ログオンのときの起動を外せませんでした: $_" -ForegroundColor Yellow }
     Stop-ServerSide
 }
@@ -88,8 +98,9 @@ function Exit-Script([int]$code) {
 # 解除のあとで、選択中の入力メソッドの記録が、使えないものを指していないかを確かめる(読むだけ)。0 = 問題なし、2 = 注意。
 function Invoke-PostCheck {
     Write-Host '--- 解除後の確認(選択中の入力メソッド)'
+    Send-Report 'STEP' 'verify'
     # ファイル(status.ps1)は呼ばない。-Clean は、インストール先のスクリプトも消すため
-    if (Test-SelectedProfile) { return 0 }
+    if (Test-SelectedProfile) { Send-Report 'LOG' 'selected-ok'; return 0 }
     Add-Warning 'selected'
     Write-Host '  どの入力メソッドも使えなくなったときは、Win+Space で入力メソッドを選び直すか、Win+R で ctfmon を実行してください。'
     return 2
@@ -134,6 +145,7 @@ function Invoke-Unregister {
 $ctl = $null
 try {
     if (-not $Elevated) {
+        Send-Report 'STEP' 'check'
         $ctl = Find-KinaMociCtl
         # 事前の確認は、使っている本人のプロセスで行う(昇格した側の HKCU は、別の管理者のものになりうる)
         $reg = Get-KinaMociRegistration
@@ -146,18 +158,34 @@ try {
             Send-Report 'ERROR' 'noime'
             Exit-Script 1
         }
+        if (($reg.Com -or $reg.Tip) -and -not $Force) { Send-Report 'LOG' 'check-ime' }
     }
     if (-not (Test-Admin)) {
         Write-Host '管理者権限が必要です。昇格して、もう一度実行します...'
         $argList = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$PSCommandPath`"", '-Elevated')
         if ($Clean) { $argList += '-Clean' }
         if ($Force) { $argList += '-Force' }
-        if ($Report) { $argList += '-Report' }
+        if ($Report) {
+            $RunId = [guid]::NewGuid().ToString('N')
+            $argList += @('-Report', '-RunId', $RunId)
+        }
         # -Clean は、サーバーの実行ファイルを消すので、先に止める(動いたままだと、消せない)
         if ($Clean) { Stop-ServerSide }
+        Send-Report 'STEP' 'admin'
         $errorCode = 'uac'
         $child = Start-Elevated $argList -Hidden:$Report
         $errorCode = 'unknown'
+        if ($Report) {
+            # 昇格した側が書いた段階と記録を、順に流す
+            $progress = Join-Path (Get-InstallRoot) "uninstall-progress-$RunId.txt"
+            $shown = 0
+            do {
+                $done = $child.HasExited
+                $lines = @(Read-ReportLines $progress)
+                for (; $shown -lt $lines.Count; $shown++) { Write-Host $lines[$shown] }
+                if (-not $done) { Start-Sleep -Milliseconds 100 }
+            } until ($done)
+        }
         $child.WaitForExit()
         $code = $child.ExitCode
         if ($Report) {
@@ -180,23 +208,28 @@ try {
     }
 
     if (-not $Elevated -and $Clean) { Stop-ServerSide }
+    # ここまで来たのは、管理者の確認が通ったあと
+    Send-Report 'LOG' 'admin-ok'
+    Send-Report 'STEP' 'unregister'
     $errorCode = 'register'
     Invoke-Unregister
     $errorCode = 'unknown'
-    try { if ((Remove-ServerTasks) -gt 0) { Write-Host 'ログオンのときの起動を外しました(タスクスケジューラの \KinaMoci\)。' } }
+    Send-Report 'LOG' 'unregistered'
+    try { if ((Remove-ServerTasks) -gt 0) { Write-Host 'ログオンのときの起動を外しました(タスクスケジューラの \KinaMoci\)。'; Send-Report 'LOG' 'task-removed' } }
     catch {
         Write-Host "ログオンのときの起動のタスクを消せませんでした: $_(タスクスケジューラの KinaMoci フォルダから消してください)" -ForegroundColor Yellow
         Add-Warning 'task'
     }
 
     if ($Clean) {
-        try { Remove-StartMenuShortcuts }
+        Send-Report 'STEP' 'remove'
+        try { Remove-StartMenuShortcuts; Send-Report 'LOG' 'shortcuts-removed' }
         catch {
             Write-Host "スタートメニューのショートカットを消せませんでした: $_" -ForegroundColor Yellow
             Add-Warning 'startmenu'
         }
         $left = Remove-InstallFiles
-        try { if (Remove-UninstallEntry) { Write-Host '「アプリと機能」の項目を消しました。' } }
+        try { if (Remove-UninstallEntry) { Write-Host '「アプリと機能」の項目を消しました。'; Send-Report 'LOG' 'entry-removed' } }
         catch {
             Write-Host "「アプリと機能」の項目を消せませんでした: $_" -ForegroundColor Yellow
             Add-Warning 'entry'
@@ -209,6 +242,9 @@ try {
         if ((Invoke-PostCheck) -ne 0) { Write-RecoveryHint; Exit-Script 2 }
     }
     if ($Elevated -and $Report) {
+        # 親が段階と記録を読み終わるのを待ってから、そのファイルを消す
+        Start-Sleep -Milliseconds 700
+        Remove-Item -LiteralPath $ReportFile -Force -ErrorAction SilentlyContinue
         $mask = 0
         foreach ($w in $warnings) { if ($ElevatedWarnings.Contains($w)) { $mask = $mask -bor $ElevatedWarnings[$w] } }
         if ($mask -ne 0) { exit (16 + $mask) }
