@@ -1,5 +1,8 @@
 //! タスクバーに出す、入力モードのアイコン(「あ」「A」)。GDI で、そのつど描く。
 //!
+//! タスクバーの文字(時計や「日本」)になじむように、標準の太さで、Windows の画面と同じ書体で描く。
+//! 4 倍の大きさで描いてから縮める(小さい字を直接描くより、線の太さがそろう)。
+//!
 //! 黒の文字と透明の背景にする。言語バーの項目に `TF_LBI_STYLE_TEXTCOLORICON` を付けると、
 //! Windows が、タスクバーの明るい・暗いに合わせて、色を塗り替える。
 
@@ -9,29 +12,80 @@ use windows::Win32::Foundation::{COLORREF, RECT};
 use windows::Win32::Graphics::Gdi::{
     ANTIALIASED_QUALITY, BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CreateBitmap, CreateCompatibleDC,
     CreateDIBSection, CreateFontIndirectW, DEFAULT_CHARSET, DIB_RGB_COLORS, DT_CENTER, DT_NOCLIP,
-    DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, DeleteDC, DeleteObject, DrawTextW, GdiFlush, HBITMAP,
-    LOGFONTW, SelectObject, SetBkMode, SetTextColor, TRANSPARENT,
+    DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, DeleteDC, DeleteObject, DrawTextW, FW_NORMAL, GdiFlush,
+    HBITMAP, LOGFONTW, SelectObject, SetBkMode, SetTextColor, TRANSPARENT,
 };
-use windows::Win32::UI::WindowsAndMessaging::{
-    CreateIconIndirect, GetSystemMetrics, HICON, ICONINFO, SM_CXSMICON,
+use windows::Win32::UI::HiDpi::{
+    DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForSystem, GetDpiForWindow,
+    SetThreadDpiAwarenessContext,
 };
+use windows::Win32::UI::WindowsAndMessaging::{CreateIconIndirect, FindWindowW, HICON, ICONINFO};
+use windows::core::{PCWSTR, w};
 
-/// 白で描いた文字の明るさを、黒の文字の不透明度にする(BGRA の順)。
-fn to_black_with_alpha(pixels: &mut [[u8; 4]]) {
-    for pixel in pixels {
-        let alpha = pixel[0].max(pixel[1]).max(pixel[2]);
-        *pixel = [0, 0, 0, alpha];
+/// 縮める前に、何倍の大きさで描くか。
+const SUPERSAMPLE: usize = 4;
+
+/// 100% のとき(16 画素の枠)の、書体と文字の大きさ(em の画素数)。
+///
+/// 仮名は枠いっぱいに字面があるので、欧文より小さくして、見た目の高さをそろえる。
+fn font_of(text: &str) -> (PCWSTR, i32) {
+    if text.is_ascii() {
+        (w!("Segoe UI"), 15)
+    } else {
+        (w!("Yu Gothic UI"), 14)
     }
+}
+
+/// 拡大率(DPI)に合わせた、アイコンの 1 辺の画素数。100% で 16。
+fn size_for(dpi: u32) -> i32 {
+    ((16 * dpi + 48) / 96).clamp(16, 64) as i32
+}
+
+/// タスクバーの DPI。
+///
+/// この DLL は、打っているアプリの中で動くので、そのままだと、拡大率に対応していないアプリでは 96 が返り、
+/// 引き伸ばされてぼやける。聞くあいだだけ、このスレッドを、モニターごとの DPI に対応させる。
+fn taskbar_dpi() -> u32 {
+    // SAFETY: このスレッドの設定を変えて、下で戻す
+    let old = unsafe { SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
+    // SAFETY: 窓を探して、値を読むだけ。見つからなければ(AppContainer など)、システムの DPI
+    let dpi = unsafe {
+        FindWindowW(w!("Shell_TrayWnd"), None)
+            .ok()
+            .map(|taskbar| GetDpiForWindow(taskbar))
+            .filter(|dpi| *dpi > 0)
+            .unwrap_or_else(|| GetDpiForSystem())
+    };
+    if !old.0.is_null() {
+        // SAFETY: 上で受け取った、元の設定
+        unsafe { SetThreadDpiAwarenessContext(old) };
+    }
+    dpi
 }
 
 /// `text`(1 文字)のアイコンを作る。作れなければ `None`。受け取った側が、`DestroyIcon` する。
 pub fn create(text: &str) -> Option<HICON> {
-    // SAFETY: 値を読むだけ
-    let size = unsafe { GetSystemMetrics(SM_CXSMICON) }.max(16);
-    draw(text, size)
+    draw(text, size_for(taskbar_dpi()))
 }
 
 fn draw(text: &str, size: i32) -> Option<HICON> {
+    let big = size as usize * SUPERSAMPLE;
+    let alpha = shrink(&paint(text, size)?, big);
+    let (color, bits) = bitmap(size)?;
+    // SAFETY: `bits` は、`size` × `size` の 32 ビットの画素(`CreateDIBSection` が確保した)
+    let pixels =
+        unsafe { std::slice::from_raw_parts_mut(bits.cast::<[u8; 4]>(), (size * size) as usize) };
+    for (pixel, alpha) in pixels.iter_mut().zip(alpha) {
+        *pixel = [0, 0, 0, alpha];
+    }
+    let icon = combine(size, color);
+    // SAFETY: このモジュールが作って、どの DC にも選んでいないビットマップ(アイコンは、写しを持つ)
+    let _ = unsafe { DeleteObject(color.into()) };
+    icon
+}
+
+/// 上から下へ並ぶ、32 ビットのビットマップを作る(中身は 0)。呼んだ側が、`DeleteObject` する。
+fn bitmap(size: i32) -> Option<(HBITMAP, *mut c_void)> {
     let info = BITMAPINFO {
         bmiHeader: BITMAPINFOHEADER {
             biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
@@ -46,36 +100,37 @@ fn draw(text: &str, size: i32) -> Option<HICON> {
     };
     let mut bits: *mut c_void = std::ptr::null_mut();
     // SAFETY: `info` は有効。`bits` は有効な書き込み先
-    let color: HBITMAP =
+    let bitmap =
         unsafe { CreateDIBSection(None, &info, DIB_RGB_COLORS, &mut bits, None, 0) }.ok()?;
-    let icon = paint(text, size, color, bits).and_then(|()| combine(size, color));
-    // SAFETY: このモジュールが作って、どの DC にも選んでいないビットマップ(アイコンは、写しを持つ)
-    let _ = unsafe { DeleteObject(color.into()) };
-    icon
-}
-
-/// `color` に、文字を描く。
-fn paint(text: &str, size: i32, color: HBITMAP, bits: *mut c_void) -> Option<()> {
     if bits.is_null() {
+        // SAFETY: 上で作ったビットマップ
+        let _ = unsafe { DeleteObject(bitmap.into()) };
         return None;
     }
+    Some((bitmap, bits))
+}
+
+/// `size` の `SUPERSAMPLE` 倍の枠の中央に文字を描いて、画素ごとの濃さを返す。
+fn paint(text: &str, size: i32) -> Option<Vec<u8>> {
+    let big = size * SUPERSAMPLE as i32;
+    let (face, em) = font_of(text);
     let mut logfont = LOGFONTW {
-        lfHeight: -size,
-        lfWeight: 600,
+        lfHeight: -(em * big / 16),
+        lfWeight: FW_NORMAL.0 as i32,
         lfCharSet: DEFAULT_CHARSET,
         lfQuality: ANTIALIASED_QUALITY,
         ..LOGFONTW::default()
     };
-    for (to, from) in logfont
-        .lfFaceName
-        .iter_mut()
-        .zip("Yu Gothic UI".encode_utf16())
-    {
-        *to = from;
+    // SAFETY: `w!` の、0 で終わる文字列
+    for (to, from) in logfont.lfFaceName.iter_mut().zip(unsafe { face.as_wide() }) {
+        *to = *from;
     }
+    let (color, bits) = bitmap(big)?;
     // SAFETY: 画面に合わせた、メモリの DC を作る(下で消す)
     let dc = unsafe { CreateCompatibleDC(None) };
     if dc.is_invalid() {
+        // SAFETY: 上で作ったビットマップ
+        let _ = unsafe { DeleteObject(color.into()) };
         return None;
     }
     // SAFETY: `logfont` は有効
@@ -84,8 +139,8 @@ fn paint(text: &str, size: i32, color: HBITMAP, bits: *mut c_void) -> Option<()>
     let mut rect = RECT {
         left: 0,
         top: 0,
-        right: size,
-        bottom: size,
+        right: big,
+        bottom: big,
     };
     // SAFETY: `dc`・`color`・`font`・`wide`・`rect` は有効。選んだものは、戻してから消す
     unsafe {
@@ -105,11 +160,66 @@ fn paint(text: &str, size: i32, color: HBITMAP, bits: *mut c_void) -> Option<()>
         let _ = DeleteObject(font.into());
         let _ = DeleteDC(dc);
     }
-    // SAFETY: `bits` は、`size` × `size` の 32 ビットの画素(`CreateDIBSection` が確保した)。ビットマップは、まだ生きている
+    // SAFETY: `bits` は、`big` × `big` の 32 ビットの画素。ビットマップは、まだ生きている
     let pixels =
-        unsafe { std::slice::from_raw_parts_mut(bits.cast::<[u8; 4]>(), (size * size) as usize) };
-    to_black_with_alpha(pixels);
-    Some(())
+        unsafe { std::slice::from_raw_parts(bits.cast::<[u8; 4]>(), (big * big) as usize) };
+    // 白で描いたので、明るさがそのまま濃さになる
+    let ink = pixels.iter().map(|p| p[0].max(p[1]).max(p[2])).collect();
+    // SAFETY: このモジュールが作って、どの DC にも選んでいないビットマップ
+    let _ = unsafe { DeleteObject(color.into()) };
+    Some(ink)
+}
+
+/// 描いた字(`big` × `big`)を、字面が枠の中央に来るように置き直して、`1 / SUPERSAMPLE` に縮める。
+///
+/// 字の下の端は、縮めたあとの画素の境目に合わせる(下の線がぼやけないように)。
+fn shrink(ink: &[u8], big: usize) -> Vec<u8> {
+    let size = big / SUPERSAMPLE;
+    let used = |i: &usize| ink[*i] > 0;
+    let rows = || (0..ink.len()).filter(used).map(|i| i / big);
+    let columns = || (0..ink.len()).filter(used).map(|i| i % big);
+    let (Some(top), Some(bottom), Some(left), Some(right)) =
+        (rows().min(), rows().max(), columns().min(), columns().max())
+    else {
+        return vec![0; size * size];
+    };
+    let (width, height) = (right - left + 1, bottom - top + 1);
+    let new_left = (big - width) / 2;
+    let new_bottom = ((big + height) / 2).next_multiple_of(SUPERSAMPLE).min(big);
+    let (dx, dy) = (
+        new_left as isize - left as isize,
+        new_bottom as isize - (bottom + 1) as isize,
+    );
+    let at = |x: isize, y: isize| -> u32 {
+        let inside = |v: isize| (0..big as isize).contains(&v);
+        if inside(x) && inside(y) {
+            u32::from(ink[y as usize * big + x as usize])
+        } else {
+            0
+        }
+    };
+    let area = (SUPERSAMPLE * SUPERSAMPLE) as u32;
+    (0..size * size)
+        .map(|i| {
+            let (x, y) = (i % size * SUPERSAMPLE, i / size * SUPERSAMPLE);
+            let sum: u32 = (0..SUPERSAMPLE * SUPERSAMPLE)
+                .map(|j| {
+                    at(
+                        (x + j % SUPERSAMPLE) as isize - dx,
+                        (y + j / SUPERSAMPLE) as isize - dy,
+                    )
+                })
+                .sum();
+            darken(((sum + area / 2) / area) as u8)
+        })
+        .collect()
+}
+
+/// 縮めると、細い線が薄くなる。画面の文字(ヒンティングで線を画素にそろえる)に濃さを近づけるため、
+/// 半端な濃さを少し濃くする(0 と 255 は、そのまま)。
+fn darken(alpha: u8) -> u8 {
+    let a = f32::from(alpha) / 255.0;
+    (a.powf(0.7) * 255.0).round() as u8
 }
 
 fn combine(size: i32, color: HBITMAP) -> Option<HICON> {
@@ -140,10 +250,53 @@ mod tests {
     use windows::Win32::UI::WindowsAndMessaging::DestroyIcon;
 
     #[test]
-    fn white_text_becomes_black_with_the_same_opacity() {
-        let mut pixels = [[0, 0, 0, 0], [255, 255, 255, 0], [128, 128, 128, 0]];
-        to_black_with_alpha(&mut pixels);
-        assert_eq!(pixels, [[0, 0, 0, 0], [0, 0, 0, 255], [0, 0, 0, 128]]);
+    fn the_size_follows_the_scale_of_the_taskbar() {
+        // 100%・125%・150%・175%・200%
+        let sizes: Vec<i32> = [96, 120, 144, 168, 192].into_iter().map(size_for).collect();
+        assert_eq!(sizes, [16, 20, 24, 28, 32]);
+    }
+
+    #[test]
+    fn the_ink_is_centered_with_its_bottom_on_a_pixel_edge() {
+        // 32 × 32 に、左上へ寄った 8 × 8 の四角を描いた形
+        let big = 32;
+        let ink: Vec<u8> = (0..big * big)
+            .map(|i| {
+                if (1..9).contains(&(i % big)) && (3..11).contains(&(i / big)) {
+                    255
+                } else {
+                    0
+                }
+            })
+            .collect();
+        let small = shrink(&ink, big);
+        // 8 × 8 の中央の 2 × 2 が、ぼやけずに塗られる
+        let expected: Vec<u8> = (0..64)
+            .map(|i| {
+                if (3..5).contains(&(i % 8)) && (3..5).contains(&(i / 8)) {
+                    255
+                } else {
+                    0
+                }
+            })
+            .collect();
+        assert_eq!(small, expected);
+    }
+
+    #[test]
+    fn the_glyph_fits_in_the_icon_at_every_scale() {
+        for text in ["あ", "A"] {
+            for size in [16, 20, 24, 28, 32] {
+                let alpha = shrink(&paint(text, size).unwrap(), size as usize * SUPERSAMPLE);
+                let n = size as usize;
+                assert!(
+                    alpha.iter().any(|a| *a > 128),
+                    "{text} {size}: 字が薄すぎる"
+                );
+                // 左右の端の列まで字が届かない(切れていない)
+                assert!((0..n).all(|y| alpha[y * n] < 64 && alpha[y * n + n - 1] < 64));
+            }
+        }
     }
 
     #[test]
