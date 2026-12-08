@@ -2,7 +2,7 @@
 //!
 //! 画面の値は、スライダーなどで範囲外にならないが、念のため、書く前に直す(`docs/settings.md`)。
 
-use kinamoci_ipc::settings::{Appearance, Settings, Theme};
+use kinamoci_ipc::settings::{Appearance, Settings, SpaceClause, Theme};
 
 /// アクセントの色の選択肢(`docs/settings.md`)。画面の色の並びも、ここから作る。
 pub const ACCENTS: [&str; 5] = ["#8A3B3B", "#5E7A3E", "#8C5A33", "#2F4F7A", "#4A4440"];
@@ -20,6 +20,35 @@ pub struct AppearanceView {
     pub page_size: i32,
     pub glass: bool,
     pub reading: bool,
+}
+
+/// 変換ページの値(画面の `Ui` と、1 対 1)。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ConversionView {
+    pub live: bool,
+    /// ライブ変換中の Space で選ぶ文節。0: 末尾、1: 最初
+    pub live_space: i32,
+}
+
+pub fn conversion_view_of(settings: &Settings) -> ConversionView {
+    let c = &settings.conversion;
+    ConversionView {
+        live: c.live,
+        live_space: match c.live_space {
+            SpaceClause::Last => 0,
+            SpaceClause::First => 1,
+        },
+    }
+}
+
+/// 画面の変換の値を、設定に書き込む。
+pub fn apply_conversion(settings: &mut Settings, view: ConversionView) {
+    settings.conversion.live = view.live;
+    settings.conversion.live_space = if view.live_space == 1 {
+        SpaceClause::First
+    } else {
+        SpaceClause::Last
+    };
 }
 
 /// `#RRGGBB` を、3 つの値にする。
@@ -103,6 +132,25 @@ mod tests {
         let mut back = Settings::default();
         apply(&mut back, &view);
         assert_eq!(back, settings);
+    }
+
+    #[test]
+    fn 変換の値は画面の値になって元に戻る() {
+        let mut settings = Settings::default();
+        assert_eq!(
+            conversion_view_of(&settings),
+            ConversionView {
+                live: false,
+                live_space: 0
+            }
+        );
+        let view = ConversionView {
+            live: true,
+            live_space: 1,
+        };
+        apply_conversion(&mut settings, view);
+        assert_eq!(settings.conversion.live_space, SpaceClause::First);
+        assert_eq!(conversion_view_of(&settings), view);
     }
 
     #[test]

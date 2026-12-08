@@ -388,7 +388,6 @@ impl Settings {
     pub fn to_value(&self) -> Value {
         let mut value = json!({});
         self.apply_to(&mut value);
-        value["conversion"] = serde_json::to_value(self.conversion).expect("JSON にできる");
         value["default_initial_mode"] =
             serde_json::to_value(self.default_initial_mode).expect("文字列");
         value["app_modes"] = serde_json::to_value(&self.app_modes).expect("JSON にできる");
@@ -397,7 +396,7 @@ impl Settings {
 
     /// `raw` の、知っているキーだけを書き換える(知らないキーは、そのまま残す)。
     ///
-    /// `conversion`・`app_modes`・`default_initial_mode` は、**書き換えない**(設定画面に、まだ編集の項目がない。
+    /// `app_modes` と `default_initial_mode` は、**書き換えない**(設定画面に、まだ編集の項目がない。
     /// 書き戻すと、読めなかった行や、新しい版が足した項目を、消してしまうため)。
     pub fn apply_to(&self, raw: &mut Value) {
         if !raw.is_object() {
@@ -421,6 +420,12 @@ impl Settings {
         window.insert("page_size".into(), json!(c.page_size));
         window.insert("frosted_glass".into(), json!(c.frosted_glass));
         window.insert("show_reading".into(), json!(c.show_reading));
+        let conversion = child_object(root, "conversion");
+        conversion.insert("live".into(), json!(self.conversion.live));
+        conversion.insert(
+            "live_space".into(),
+            serde_json::to_value(self.conversion.live_space).expect("文字列"),
+        );
     }
 }
 
@@ -819,9 +824,15 @@ mod tests {
     }
 
     #[test]
-    fn saving_keeps_the_hand_written_conversion_settings() {
-        let mut raw = json!({ "conversion": { "live": true } });
-        Settings::default().apply_to(&mut raw);
-        assert_eq!(raw["conversion"]["live"], true);
+    fn saving_writes_the_conversion_settings_and_keeps_unknown_ones() {
+        let mut raw = json!({ "conversion": { "live": false, "later": 1 } });
+        let mut settings = Settings::default();
+        settings.conversion.live = true;
+        settings.conversion.live_space = SpaceClause::First;
+        settings.apply_to(&mut raw);
+        assert_eq!(
+            raw["conversion"],
+            json!({ "live": true, "live_space": "first", "later": 1 })
+        );
     }
 }

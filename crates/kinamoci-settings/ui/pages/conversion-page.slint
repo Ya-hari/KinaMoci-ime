@@ -6,12 +6,36 @@ import { Switch } from "../components/switch.slint";
 import { Segmented } from "../components/segmented.slint";
 import { IntSlider } from "../components/int-slider.slint";
 
-// 変換。対応する機能ができるまで、無効表示。
+// 変換。ライブ変換のほかは、対応する機能ができるまで、無効表示。
 export component ConversionPage inherits VerticalLayout {
     alignment: start;
     spacing: 4px;
 
-    Notice { }
+    GroupHeader { text: "ライブ変換"; }
+    SettingRow {
+        label: "ライブ変換";
+        sub: "打っている途中から、変換して見せる";
+        Switch {
+            checked <=> Ui.live;
+            animated: Ui.smooth;
+            toggled => { Ui.conversion-changed(); }
+        }
+    }
+    SettingRow {
+        label: "ライブ変換中の Space で選ぶ文節";
+        sub: "Space を押したとき、最初に直せる文節";
+        Segmented {
+            enabled: Ui.live;
+            options: ["末尾", "最初"];
+            current: Ui.live-space;
+            selected(index) => {
+                Ui.live-space = index;
+                Ui.conversion-changed();
+            }
+        }
+    }
+
+    Notice { text: "ここから下の機能はまだ使えません。並べた項目と値は仮の表示です。"; }
 
     GroupHeader { text: "候補の並べ方"; }
     SettingRow {
