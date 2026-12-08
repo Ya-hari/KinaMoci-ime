@@ -28,12 +28,14 @@ pub struct ConversionView {
     pub live: bool,
     /// ライブ変換中の Space で選ぶ文節。0: 末尾、1: 最初
     pub live_space: i32,
+    pub prediction: bool,
 }
 
 pub fn conversion_view_of(settings: &Settings) -> ConversionView {
     let c = &settings.conversion;
     ConversionView {
         live: c.live,
+        prediction: c.prediction,
         live_space: match c.live_space {
             SpaceClause::Last => 0,
             SpaceClause::First => 1,
@@ -44,6 +46,7 @@ pub fn conversion_view_of(settings: &Settings) -> ConversionView {
 /// 画面の変換の値を、設定に書き込む。
 pub fn apply_conversion(settings: &mut Settings, view: ConversionView) {
     settings.conversion.live = view.live;
+    settings.conversion.prediction = view.prediction;
     settings.conversion.live_space = if view.live_space == 1 {
         SpaceClause::First
     } else {
@@ -140,13 +143,15 @@ mod tests {
         assert_eq!(
             conversion_view_of(&settings),
             ConversionView {
-                live: false,
-                live_space: 0
+                live: true,
+                live_space: 0,
+                prediction: true
             }
         );
         let view = ConversionView {
             live: true,
             live_space: 1,
+            prediction: true,
         };
         apply_conversion(&mut settings, view);
         assert_eq!(settings.conversion.live_space, SpaceClause::First);

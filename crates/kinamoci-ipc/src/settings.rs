@@ -422,6 +422,7 @@ impl Settings {
         window.insert("show_reading".into(), json!(c.show_reading));
         let conversion = child_object(root, "conversion");
         conversion.insert("live".into(), json!(self.conversion.live));
+        conversion.insert("prediction".into(), json!(self.conversion.prediction));
         conversion.insert(
             "live_space".into(),
             serde_json::to_value(self.conversion.live_space).expect("文字列"),
@@ -829,10 +830,11 @@ mod tests {
         let mut settings = Settings::default();
         settings.conversion.live = true;
         settings.conversion.live_space = SpaceClause::First;
+        settings.conversion.prediction = true;
         settings.apply_to(&mut raw);
         assert_eq!(
             raw["conversion"],
-            json!({ "live": true, "live_space": "first", "later": 1 })
+            json!({ "live": true, "live_space": "first", "prediction": true, "later": 1 })
         );
     }
 }

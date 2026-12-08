@@ -6,7 +6,7 @@ import { Switch } from "../components/switch.slint";
 import { Segmented } from "../components/segmented.slint";
 import { IntSlider } from "../components/int-slider.slint";
 
-// 変換。ライブ変換のほかは、対応する機能ができるまで、無効表示。
+// 変換。ライブ変換と予測変換のほかは、対応する機能ができるまで、無効表示。
 export component ConversionPage inherits VerticalLayout {
     alignment: start;
     spacing: 4px;
@@ -35,6 +35,17 @@ export component ConversionPage inherits VerticalLayout {
         }
     }
 
+    GroupHeader { text: "予測変換"; }
+    SettingRow {
+        label: "予測変換";
+        sub: "入力中に、変換の候補と続きの予測を出す。Tab で予測を選ぶ";
+        Switch {
+            checked <=> Ui.prediction;
+            animated: Ui.smooth;
+            toggled => { Ui.conversion-changed(); }
+        }
+    }
+
     Notice { text: "ここから下の機能はまだ使えません。並べた項目と値は仮の表示です。"; }
 
     GroupHeader { text: "候補の並べ方"; }
@@ -50,11 +61,6 @@ export component ConversionPage inherits VerticalLayout {
     }
 
     GroupHeader { text: "変換のしかた"; }
-    SettingRow {
-        label: "予測候補を出す";
-        sub: "読みの途中で、続きの候補を出す";
-        Switch { enabled: false; checked: false; }
-    }
     SettingRow {
         label: "Enter で、先頭の候補に変換して確定する";
         sub: "オフのときは、変換せずに、読みのまま確定する(既定はオフ)";

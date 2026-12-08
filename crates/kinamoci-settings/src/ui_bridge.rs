@@ -78,6 +78,7 @@ fn show_conversion(ui: &Ui<'_>, settings: &Settings) {
     let v = model::conversion_view_of(settings);
     ui.set_live(v.live);
     ui.set_live_space(v.live_space);
+    ui.set_prediction(v.prediction);
 }
 
 fn show_status(ui: &Ui<'_>, s: StatusView) {
@@ -220,6 +221,7 @@ pub fn install(app: &App) -> Bridge {
             let view = ConversionView {
                 live: ui.get_live(),
                 live_space: ui.get_live_space(),
+                prediction: ui.get_prediction(),
             };
             model::apply_conversion(&mut settings, view);
             let _ = commands.send(Command::Save(settings.clone()));
