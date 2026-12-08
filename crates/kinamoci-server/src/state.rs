@@ -51,6 +51,8 @@ pub struct ServerState {
     /// 待ち受けているパイプの名前(終了のとき、待ち受けを起こすために、全部につなぐ)
     pipes: Mutex<Vec<String>>,
     shutdown: AtomicBool,
+    /// 予測の索引を、作り始めたか
+    preparing_prediction: AtomicBool,
 }
 
 fn now_secs() -> u64 {
@@ -80,6 +82,7 @@ impl ServerState {
             }),
             pipes: Mutex::new(Vec::new()),
             shutdown: AtomicBool::new(false),
+            preparing_prediction: AtomicBool::new(false),
         }
     }
 
@@ -140,6 +143,24 @@ impl ServerState {
             .unwrap_or_else(|e| e.into_inner())
             .converter
             .clone()
+    }
+
+    /// 予測の索引がまだなら、裏で作り始める(予測をオンにしている人の分だけ、メモリを使う)。
+    pub fn ensure_prediction_ready(&self) {
+        let Some(converter) = self.engine() else {
+            return;
+        };
+        if converter.prediction_ready()
+            || !converter.has_language_model()
+            || self.preparing_prediction.swap(true, Ordering::SeqCst)
+        {
+            return;
+        }
+        std::thread::spawn(move || {
+            let started = Instant::now();
+            converter.prepare_prediction();
+            crate::log!("prediction index built in {:?}", started.elapsed());
+        });
     }
 
     pub fn engine_state(&self) -> EngineState {

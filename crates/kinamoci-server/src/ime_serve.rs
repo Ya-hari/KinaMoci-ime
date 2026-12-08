@@ -131,6 +131,18 @@ fn reply_of(session: &Session, output: session::Output) -> ime::Output {
                     ..ime::Candidates::default()
                 }
             });
+    // 入力中は、予測の窓(あれば)
+    if wire.candidates.is_none() {
+        wire.candidates = session.suggestions().map(|s| ime::Candidates {
+            items: s.items,
+            selected: s.selected.unwrap_or(0),
+            clause_start: s.start,
+            clause_len: s.len,
+            kind: ime::CandidatesKind::Input,
+            prediction_start: s.prediction_start,
+            unselected: s.selected.is_none(),
+        });
+    }
     wire
 }
 
@@ -274,7 +286,12 @@ impl ImeConnection {
                     // 変換器は、呼び出しごとに、いま使えるものを渡す(読み込み中なら、None)
                     let engine = state.engine();
                     // 設定の読み直しが、次のキーから効く
-                    s.set_live(to_live_options(state.conversion_settings()));
+                    let conversion = state.conversion_settings();
+                    s.set_live(to_live_options(conversion));
+                    s.set_prediction(conversion.prediction);
+                    if conversion.prediction {
+                        state.ensure_prediction_ready();
+                    }
                     ok(id, &{
                         let out = s.send_key(&to_core_event(&params), engine.as_deref());
                         reply_of(s, out)

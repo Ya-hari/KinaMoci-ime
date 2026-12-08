@@ -14,6 +14,7 @@ use kinamoci_dict::kana;
 use crate::alnum;
 use crate::bunsetsu;
 use crate::live::{self, LiveClause, LiveConversion};
+use crate::predict;
 use crate::romaji::{Composer, RomajiTable};
 use crate::{Conversion, Converter};
 
@@ -542,6 +543,11 @@ enum Action {
     CommitInputSwallow,
     /// 何も変えずに、そのキーは捨てる
     Swallow,
+    /// 次・前の予測を選ぶ
+    NextPrediction,
+    PrevPrediction,
+    /// 予測を選ぶのをやめる
+    UnselectPrediction,
     NextCandidate,
     PrevCandidate,
     /// いまのページの、何番目(0 から)かの候補を選ぶ
@@ -624,12 +630,162 @@ impl Live {
     }
 }
 
+/// 入力中の窓に出す、変換候補と予測の数の上限(それぞれ)。
+const SUGGESTIONS: usize = 3;
+
+/// 入力中の窓の内容。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Suggestions {
+    /// 変換候補のあとに、予測(予測は、置き換える部分の語だけ)
+    pub items: Vec<String>,
+    /// `items` の何番目から予測か
+    pub prediction_start: usize,
+    /// 選んでいる予測の、`items` の中の番号
+    pub selected: Option<usize>,
+    /// 予測が置き換える末尾の部分の、`preedit.text` の中の始まりと長さ(文字の数)
+    pub start: usize,
+    pub len: usize,
+}
+
+struct Predicted {
+    /// 置き換える部分の語
+    word: String,
+    /// 確定する全体
+    text: String,
+    /// `text` の中の、`word` の前の文字の数
+    head: usize,
+    /// 読みの中の、置き換える部分の前の文字の数
+    head_reading: usize,
+}
+
+/// 予測変換の、入力中の状態。
+#[derive(Default)]
+struct Suggest {
+    enabled: bool,
+    /// ライブ変換がオフのときに、長い読みの前の部分を固定する(打鍵ごとの時間を抑えるため)
+    conversion: LiveConversion,
+    /// 予測を引いた読み(保留中のローマ字を除く)
+    reading: String,
+    /// 変換候補(ライブ変換がオンなら、空)
+    conversions: Vec<String>,
+    predictions: Vec<Predicted>,
+    /// 選んでいる予測
+    selected: Option<usize>,
+}
+
+/// `shown` の文節のうち、読みの先頭から `bytes` バイトまでの表記。そこが文節の切れ目でなければ `None`。
+fn surfaces_until(shown: &[LiveClause], bytes: usize) -> Option<String> {
+    let mut length = 0;
+    let mut text = String::new();
+    for clause in shown {
+        if length >= bytes {
+            break;
+        }
+        length += clause.reading.len();
+        text.push_str(&clause.surface);
+    }
+    (length == bytes).then_some(text)
+}
+
+impl Suggest {
+    fn clear(&mut self) {
+        self.conversion.clear();
+        self.reading.clear();
+        self.conversions.clear();
+        self.predictions.clear();
+        self.selected = None;
+    }
+
+    /// 打った・消したあとに、内容を作り直す。
+    fn update(&mut self, buffer: &InputBuffer, engine: Option<&Converter>, live: &Live) {
+        let Some(converter) = engine.filter(|_| self.enabled && buffer.after.is_empty()) else {
+            self.clear();
+            return;
+        };
+        let reading = buffer.settled_reading();
+        if reading.chars().count() < predict::MIN_READING {
+            self.clear();
+            return;
+        }
+        if self.reading == reading || !converter.prediction_ready() {
+            return;
+        }
+        // 長い読みは、固定した文節より後ろだけを見る
+        let fixed = if live.options.enabled {
+            live.conversion.fixed()
+        } else {
+            self.conversion.update(converter, &reading);
+            self.conversion.fixed()
+        };
+        let done: usize = fixed.iter().map(|c| c.reading.len()).sum();
+        let done = if reading.is_char_boundary(done) && done <= reading.len() {
+            done
+        } else {
+            0
+        };
+        let fixed_text: String = if done == 0 {
+            String::new()
+        } else {
+            fixed.iter().map(|c| c.surface.as_str()).collect()
+        };
+        let tail = &reading[done..];
+        let predictions: Vec<Predicted> =
+            predict::predict(converter, tail, SUGGESTIONS, predict::CHAIN)
+                .into_iter()
+                .map(|p| {
+                    let start = done + p.start;
+                    // ライブ変換で見せている前の部分は、そのままにする
+                    let head = surfaces_until(&live.shown, start)
+                        .unwrap_or_else(|| format!("{fixed_text}{}", p.head));
+                    Predicted {
+                        head: head.chars().count(),
+                        head_reading: reading[..start].chars().count(),
+                        text: format!("{head}{}", p.word),
+                        word: p.word,
+                    }
+                })
+                .collect();
+        let mut conversions: Vec<String> = Vec::new();
+        if !live.options.enabled && !predictions.is_empty() {
+            for conversion in converter.ranked(tail, NBEST) {
+                let text = format!("{fixed_text}{}", conversion.text());
+                if !conversions.contains(&text) {
+                    conversions.push(text);
+                }
+                if conversions.len() == SUGGESTIONS {
+                    break;
+                }
+            }
+        }
+        self.reading = reading;
+        self.conversions = conversions;
+        self.predictions = predictions;
+        self.selected = None;
+    }
+
+    /// 次(`forward`)・前の予測を選ぶ。端の先は、選ばない状態。
+    fn step(&mut self, forward: bool) {
+        let last = self.predictions.len().checked_sub(1);
+        self.selected = match (self.selected, forward) {
+            (None, true) => last.map(|_| 0),
+            (None, false) => last,
+            (Some(i), true) => (Some(i) < last).then_some(i + 1),
+            (Some(i), false) => i.checked_sub(1),
+        };
+    }
+
+    fn selected_text(&self) -> Option<&str> {
+        self.selected.map(|i| self.predictions[i].text.as_str())
+    }
+}
+
 /// 入力中の状態。1 つの入力の窓口(スレッド)につき 1 つ。
 pub struct Session {
     table: Arc<RomajiTable>,
     state: State,
     mode: Mode,
     live: Live,
+    suggest: Suggest,
 }
 
 impl Session {
@@ -639,7 +795,41 @@ impl Session {
             state: State::Direct,
             mode: Mode::default(),
             live: Live::default(),
+            suggest: Suggest::default(),
         }
+    }
+
+    /// 予測変換を使うか。
+    pub fn set_prediction(&mut self, enabled: bool) {
+        self.suggest.enabled = enabled;
+        if !enabled {
+            self.suggest.clear();
+        }
+    }
+
+    /// 入力中の窓の内容(予測がなければ `None`)。
+    pub fn suggestions(&self) -> Option<Suggestions> {
+        let State::Input(_) = &self.state else {
+            return None;
+        };
+        let first = self.suggest.predictions.first()?;
+        let prediction_start = self.suggest.conversions.len();
+        let mut items = self.suggest.conversions.clone();
+        items.extend(self.suggest.predictions.iter().map(|p| p.word.clone()));
+        let length = self.preedit()?.text.chars().count();
+        let start = match self.suggest.selected {
+            Some(i) => self.suggest.predictions[i].head,
+            None if self.live.shown.is_empty() => first.head_reading,
+            None => first.head,
+        }
+        .min(length);
+        Some(Suggestions {
+            items,
+            prediction_start,
+            selected: self.suggest.selected.map(|i| prediction_start + i),
+            start,
+            len: length - start,
+        })
     }
 
     /// ライブ変換の設定を決める。オフにしたら、入力中の表示は、かなに戻る。
@@ -682,9 +872,13 @@ impl Session {
         match &self.state {
             State::Direct => None,
             State::Input(buffer) => {
-                let text = with_shown(&self.live.shown, &buffer.text());
-                // 変換して見せている間は、カーソルは末尾(←→ を押すと、かなに戻る)
-                let cursor = if self.live.shown.is_empty() {
+                let selected = self.suggest.selected_text();
+                let text = match selected {
+                    Some(text) => text.to_string(),
+                    None => with_shown(&self.live.shown, &buffer.text()),
+                };
+                // 変換や予測を見せている間は、カーソルは末尾(←→ を押すと、かなに戻る)
+                let cursor = if selected.is_none() && self.live.shown.is_empty() {
                     buffer.cursor()
                 } else {
                     text.chars().count()
@@ -745,7 +939,24 @@ impl Session {
                 if event.ctrl_or_alt() {
                     return Action::CommitInputSwallow;
                 }
+                if self.suggest.selected.is_some() {
+                    return match event.key {
+                        Key::Tab | Key::Space if shift => Action::PrevPrediction,
+                        Key::Tab | Key::Space | Key::Down => Action::NextPrediction,
+                        Key::Up => Action::PrevPrediction,
+                        Key::Enter => Action::CommitInput,
+                        Key::Escape | Key::Backspace => Action::UnselectPrediction,
+                        Key::Char(c) if event.modifiers.keypad && !c.is_control() => {
+                            Action::CommitSelectedWith(c)
+                        }
+                        Key::Char(c) if !c.is_control() => Action::CommitSelectedThenAppend(c),
+                        _ => Action::CommitInputSwallow,
+                    };
+                }
                 match event.key {
+                    Key::Tab if !shift && !self.suggest.predictions.is_empty() => {
+                        Action::NextPrediction
+                    }
                     Key::Char(c) if !c.is_control() => Action::Append(c),
                     Key::Backspace => Action::Backspace,
                     Key::Delete => Action::Delete,
@@ -820,6 +1031,14 @@ impl Session {
             }
             Action::Pass => Output::passed(),
             Action::Swallow => self.shown(),
+            Action::NextPrediction | Action::PrevPrediction => {
+                self.suggest.step(action == Action::NextPrediction);
+                self.shown()
+            }
+            Action::UnselectPrediction => {
+                self.suggest.selected = None;
+                self.shown()
+            }
             Action::Append(c) => {
                 match &mut self.state {
                     State::Input(buffer) => buffer.push(c),
@@ -831,6 +1050,7 @@ impl Session {
                 }
                 if let State::Input(buffer) = &self.state {
                     self.live.after_typing(buffer, engine);
+                    self.suggest.update(buffer, engine, &self.live);
                 }
                 self.shown()
             }
@@ -840,8 +1060,10 @@ impl Session {
                     if buffer.is_empty() {
                         self.state = State::Direct;
                         self.live.clear();
+                        self.suggest.clear();
                     } else {
                         self.live.after_backspace(buffer);
+                        self.suggest.update(buffer, engine, &self.live);
                     }
                 }
                 self.shown()
@@ -853,6 +1075,7 @@ impl Session {
                 {
                     buffer.delete_forward();
                     self.live.clear();
+                    self.suggest.clear();
                     if buffer.is_empty() {
                         self.state = State::Direct;
                     }
@@ -862,6 +1085,7 @@ impl Session {
             Action::MoveLeft | Action::MoveRight | Action::MoveHome | Action::MoveEnd => {
                 // カーソルを動かすときは、全部かなに戻す
                 self.live.clear();
+                self.suggest.clear();
                 if let State::Input(buffer) = &mut self.state {
                     match action {
                         Action::MoveLeft => buffer.move_left(),
@@ -884,6 +1108,7 @@ impl Session {
                 } else {
                     self.live.clear();
                 }
+                self.suggest.clear();
                 self.shown()
             }
             Action::NextCandidate | Action::PrevCandidate => {
@@ -945,6 +1170,7 @@ impl Session {
                 let mut buffer = InputBuffer::new(Arc::clone(&self.table));
                 buffer.push(c);
                 self.live.after_typing(&buffer, engine);
+                self.suggest.update(&buffer, engine, &self.live);
                 self.state = State::Input(buffer);
                 let mut output = self.shown();
                 output.committed = committed;
@@ -974,11 +1200,13 @@ impl Session {
                     (split_clauses(converter, &reading, true), 0)
                 };
                 self.live.clear();
+                self.suggest.clear();
                 self.state = State::Converting { clauses, focus };
                 self.shown()
             }
             None => {
                 self.live.clear();
+                self.suggest.clear();
                 self.state = State::Direct;
                 Output {
                     consumed: true,
@@ -1034,13 +1262,17 @@ impl Session {
     fn take_committed(&mut self) -> Option<String> {
         let committed = match &self.state {
             State::Direct => None,
-            State::Input(buffer) => Some(with_shown(&self.live.shown, &buffer.reading())),
+            State::Input(buffer) => Some(match self.suggest.selected_text() {
+                Some(text) => text.to_string(),
+                None => with_shown(&self.live.shown, &buffer.reading()),
+            }),
             State::Converting { clauses, .. } => {
                 Some(clauses.iter().map(Clause::surface).collect())
             }
         };
         self.state = State::Direct;
         self.live.clear();
+        self.suggest.clear();
         committed
     }
 
@@ -1070,6 +1302,7 @@ impl Session {
     pub fn reset(&mut self) {
         self.state = State::Direct;
         self.live.clear();
+        self.suggest.clear();
     }
 
     /// いま画面に出ている内容で確定する(フォーカスの移動などで、DLL が確定させたいとき)。
@@ -2299,5 +2532,120 @@ mod tests {
         type_str(&mut s, TYPED, Some(&engine));
         s.set_live(LiveOptions::default());
         assert_eq!(s.preedit().unwrap().text, READING);
+    }
+
+    /// 「天気」「天ぷら」を知っている言語モデルを付けた変換器。
+    fn predicting_engine() -> Converter {
+        use kinamoci_dict::ngram::{NgramBuilder, NgramModel, vocab_key};
+
+        let mut vocab = ["<unk>", "<s>", "</s>"].map(String::from).to_vec();
+        vocab.push(vocab_key("天気", "てんき"));
+        vocab.push(vocab_key("天ぷら", "てんぷら"));
+        let mut builder = NgramBuilder::new(vocab).unwrap();
+        builder.set_unigram(3, 0.3, 0.1);
+        builder.set_unigram(4, 0.1, 0.1);
+        let model = NgramModel::from_bytes(builder.build().unwrap()).unwrap();
+        let engine = crate::testutil::mini();
+        assert!(engine.attach_language_model(model, 0.5));
+        engine.prepare_prediction();
+        engine
+    }
+
+    fn predicting_session(live: bool) -> Session {
+        let mut s = session();
+        s.set_prediction(true);
+        s.set_live(LiveOptions {
+            enabled: live,
+            space: SpaceClause::Last,
+        });
+        s
+    }
+
+    #[test]
+    fn prediction_is_off_by_default() {
+        let engine = predicting_engine();
+        let mut s = session();
+        type_str(&mut s, "kyouhaten", Some(&engine));
+        assert_eq!(s.suggestions(), None);
+        // 予測がなければ、Tab は、読みを確定する(今まで通り)
+        let out = key(&mut s, Key::Tab, Some(&engine));
+        assert_eq!(out.committed.as_deref(), Some("きょうはてん"));
+    }
+
+    #[test]
+    fn suggests_conversions_and_predictions_while_typing() {
+        let engine = predicting_engine();
+        let mut s = predicting_session(false);
+        // 末尾の n は保留中なので、nn で「ん」にする
+        let out = type_str(&mut s, "kyouhatenn", Some(&engine));
+        assert_eq!(preedit_text(&out), "きょうはてん");
+        let shown = s.suggestions().unwrap();
+        assert!((1..=SUGGESTIONS).contains(&shown.prediction_start));
+        assert_eq!(&shown.items[shown.prediction_start..], ["天気", "天ぷら"]);
+        assert_eq!(shown.selected, None);
+        assert_eq!((shown.start, shown.len), (4, 2));
+    }
+
+    #[test]
+    fn tab_selects_a_prediction_and_enter_commits_what_is_shown() {
+        let engine = predicting_engine();
+        for live in [false, true] {
+            let mut s = predicting_session(live);
+            let typed = preedit_text(&type_str(&mut s, "kyouhatenn", Some(&engine)));
+            if live {
+                assert_eq!(s.suggestions().unwrap().prediction_start, 0);
+            }
+            let first = preedit_text(&key(&mut s, Key::Tab, Some(&engine)));
+            assert!(first.ends_with("天気"), "{first}");
+            let shown = s.suggestions().unwrap();
+            assert_eq!(shown.selected, Some(shown.prediction_start));
+            assert_eq!(shown.start + shown.len, first.chars().count());
+            // Space・↓ は次の予測、その先は選ばない状態
+            let second = preedit_text(&key(&mut s, Key::Space, Some(&engine)));
+            assert!(second.ends_with("天ぷら"), "{second}");
+            let none = preedit_text(&key(&mut s, Key::Down, Some(&engine)));
+            assert_eq!(none, typed);
+            key(&mut s, Key::Tab, Some(&engine));
+            let out = key(&mut s, Key::Enter, Some(&engine));
+            assert_eq!(out.committed, Some(first));
+            assert!(!s.is_composing());
+            assert_eq!(s.suggestions(), None);
+        }
+    }
+
+    #[test]
+    fn escape_unselects_and_typing_commits_the_prediction() {
+        let engine = predicting_engine();
+        let mut s = predicting_session(false);
+        type_str(&mut s, "tenn", Some(&engine));
+        key(&mut s, Key::Tab, Some(&engine));
+        let out = key(&mut s, Key::Escape, Some(&engine));
+        assert_eq!(preedit_text(&out), "てん");
+        assert_eq!(s.suggestions().unwrap().selected, None);
+
+        key(&mut s, Key::Tab, Some(&engine));
+        let out = type_str(&mut s, "a", Some(&engine));
+        assert_eq!(out.committed.as_deref(), Some("天気"));
+        assert_eq!(preedit_text(&out), "あ");
+        assert_eq!(s.suggestions(), None);
+    }
+
+    #[test]
+    fn space_without_a_selection_converts_as_before() {
+        let engine = predicting_engine();
+        let mut s = predicting_session(false);
+        type_str(&mut s, "tenn", Some(&engine));
+        let out = key(&mut s, Key::Space, Some(&engine));
+        assert_eq!(out.preedit.unwrap().state, PreeditState::Converting);
+        assert_eq!(s.suggestions(), None);
+    }
+
+    #[test]
+    fn no_suggestions_while_the_cursor_is_inside_the_reading() {
+        let engine = predicting_engine();
+        let mut s = predicting_session(false);
+        type_str(&mut s, "tenn", Some(&engine));
+        key(&mut s, Key::Left, Some(&engine));
+        assert_eq!(s.suggestions(), None);
     }
 }

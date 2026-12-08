@@ -357,6 +357,11 @@ impl NgramModel {
         })
     }
 
+    /// 読みの索引を、作り終えたか。
+    pub fn reading_index_ready(&self) -> bool {
+        self.reading_index.get().is_some()
+    }
+
     /// 読みの索引を、先に作る(作るのに時間がかかるので、使う前に裏で呼ぶ)。
     pub fn prepare_reading_index(&self) {
         self.index();

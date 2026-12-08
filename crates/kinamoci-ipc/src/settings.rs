@@ -131,6 +131,8 @@ pub struct Conversion {
     /// ライブ変換(打っている途中の読みを、変換して見せる)。既定はオン
     pub live: bool,
     pub live_space: SpaceClause,
+    /// 予測変換(入力中に、変換候補と、読みの続きの予測を出す)。既定はオン
+    pub prediction: bool,
 }
 
 impl Default for Conversion {
@@ -138,6 +140,7 @@ impl Default for Conversion {
         Conversion {
             live: true,
             live_space: SpaceClause::default(),
+            prediction: true,
         }
     }
 }
@@ -328,6 +331,12 @@ impl Settings {
             "conversion.live",
             &["conversion", "live"],
             &mut settings.conversion.live,
+            &mut warnings,
+        );
+        flag(
+            "conversion.prediction",
+            &["conversion", "prediction"],
+            &mut settings.conversion.prediction,
             &mut warnings,
         );
         if let Some(value) = lookup(root, &["conversion", "live_space"]) {
@@ -784,6 +793,11 @@ mod tests {
     fn reads_the_conversion_settings() {
         assert!(Settings::default().conversion.live);
         assert_eq!(Settings::default().conversion.live_space, SpaceClause::Last);
+        assert!(Settings::default().conversion.prediction);
+        let off = load_json(
+            r#"{"format":"kinamoci-settings","version":1,"conversion":{"prediction":false}}"#,
+        );
+        assert!(!off.settings.conversion.prediction);
 
         let loaded = load_json(
             r#"{"format":"kinamoci-settings","version":1,"conversion":{"live":true,"live_space":"first"}}"#,
