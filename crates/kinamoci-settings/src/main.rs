@@ -2,6 +2,7 @@
 #![windows_subsystem = "windows"]
 
 mod model;
+mod open;
 mod ui_bridge;
 mod worker;
 
@@ -9,6 +10,9 @@ slint::include_modules!();
 
 fn main() -> Result<(), slint::PlatformError> {
     let app = App::new()?;
+    if let Some(page) = open::page_from_args(std::env::args().skip(1)) {
+        app.global::<Ui>().set_page(page);
+    }
     let bridge = ui_bridge::install(&app);
     let result = app.run();
     // 画面を閉じる直前の変更も、書いてから終わる
