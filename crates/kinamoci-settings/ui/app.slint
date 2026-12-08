@@ -11,7 +11,7 @@ import { InputPage } from "pages/input-page.slint";
 import { ConversionPage } from "pages/conversion-page.slint";
 import { DictionariesPage } from "pages/dictionaries-page.slint";
 import { LearningPage } from "pages/learning-page.slint";
-import { ShortcutsPage } from "pages/shortcuts-page.slint";
+import { UsagePage } from "pages/usage-page.slint";
 import { AboutPage } from "pages/about-page.slint";
 
 // Rust 側(src/ui_bridge.rs)が、設定や状態を読み書きするために使う
@@ -27,7 +27,8 @@ export component App inherits Window {
     background: Theme.sidebar;
     default-font-family: "Yu Gothic UI";
 
-    property <[string]> pages: ["ホーム", "見た目", "入力", "変換", "辞書パック", "学習", "ショートカット", "KinaMoci について"];
+    property <[string]> pages: ["ホーム", "使い方", "見た目", "入力", "変換", "辞書パック", "学習", "KinaMoci について"];
+    // ショートカットのページ(pages/shortcuts-page.slint)は、割り当てが変えられるようになるまで、一覧に出さない
 
     HorizontalLayout {
         // サイドバー
@@ -83,7 +84,7 @@ export component App inherits Window {
                         }
                         Rectangle { horizontal-stretch: 1; }
                         SearchField { }
-                        if Ui.page == 1: Button { text: "初期値に戻す"; clicked => { Ui.reset-appearance(); } }
+                        if Ui.page == 2: Button { text: "初期値に戻す"; clicked => { Ui.reset-appearance(); } }
                     }
 
                     // 真ん中: ページとプレビュー
@@ -95,16 +96,16 @@ export component App inherits Window {
                             padding-right: 28px;
                             padding-top: 4px;
                             if Ui.page == 0: HomePage { }
-                            if Ui.page == 1: AppearancePage { }
-                            if Ui.page == 2: InputPage { }
-                            if Ui.page == 3: ConversionPage { }
-                            if Ui.page == 4: DictionariesPage { }
-                            if Ui.page == 5: LearningPage { }
-                            if Ui.page == 6: ShortcutsPage { }
+                            if Ui.page == 1: UsagePage { }
+                            if Ui.page == 2: AppearancePage { }
+                            if Ui.page == 3: InputPage { }
+                            if Ui.page == 4: ConversionPage { }
+                            if Ui.page == 5: DictionariesPage { }
+                            if Ui.page == 6: LearningPage { }
                             if Ui.page == 7: AboutPage { }
                         }
                         // プレビューは、見た目ページだけ(右に固定)
-                        if Ui.page == 1: VerticalLayout {
+                        if Ui.page == 2: VerticalLayout {
                             width: 320px;
                             padding-top: 14px;
                             padding-right: 20px;

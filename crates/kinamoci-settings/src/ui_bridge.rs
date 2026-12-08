@@ -214,6 +214,13 @@ pub fn install(app: &App) -> Bridge {
             let _ = commands.send(Command::Save(settings.clone()));
         });
     }
+    let recovery = crate::open::recovery_script();
+    ui.set_recovery_available(recovery.is_some());
+    ui.on_open_recovery(move || {
+        if let Some(script) = &recovery {
+            crate::open::run_like_a_double_click(script);
+        }
+    });
     {
         let commands = commands.clone();
         ui.on_restart_engine(move || {
