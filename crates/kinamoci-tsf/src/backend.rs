@@ -520,8 +520,18 @@ fn to_ipc_key(key: Key) -> ime::Key {
 }
 
 fn to_ipc_mods(event: &KeyEvent) -> ime::Modifiers {
-    let Modifiers { ctrl, alt, shift } = event.modifiers;
-    ime::Modifiers { ctrl, alt, shift }
+    let Modifiers {
+        ctrl,
+        alt,
+        shift,
+        keypad,
+    } = event.modifiers;
+    ime::Modifiers {
+        ctrl,
+        alt,
+        shift,
+        keypad,
+    }
 }
 
 fn from_ipc_output(out: ime::Output) -> Output {

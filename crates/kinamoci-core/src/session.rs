@@ -11,6 +11,7 @@ use std::sync::Arc;
 
 use kinamoci_dict::kana;
 
+use crate::alnum;
 use crate::bunsetsu;
 use crate::romaji::{Composer, RomajiTable};
 use crate::{Conversion, Converter};
@@ -59,6 +60,8 @@ pub struct Modifiers {
     pub ctrl: bool,
     pub alt: bool,
     pub shift: bool,
+    /// テンキーの数字・記号。入力中でなければ、アプリに渡す(入力を始めない)
+    pub keypad: bool,
 }
 
 /// キー 1 回の入力。
@@ -314,7 +317,7 @@ impl InputBuffer {
     fn text(&self) -> String {
         let mut text = self.head_text();
         text.extend(&self.after);
-        text
+        alnum::ascii_in_context(&text)
     }
 
     /// カーソルより左の読み。保留中のローマ字も確定させる。
@@ -331,13 +334,13 @@ impl InputBuffer {
     fn reading(&self) -> String {
         let mut reading = self.head_reading();
         reading.extend(&self.after);
-        reading
+        alnum::ascii_in_context(&reading)
     }
 }
 
-/// 入力中でないとき、このキーから入力を始めるか。英字と、ローマ字の表で記号になるもの。数字や空白は、アプリに渡す。
+/// 入力中でないとき、このキーから入力を始めるか。英字・数字・記号。空白は、アプリに渡す。
 fn starts_input(c: char) -> bool {
-    c.is_ascii_alphabetic() || matches!(c, ',' | '.' | '-' | '[' | ']' | '/' | '?' | '!' | '~')
+    c.is_ascii_graphic()
 }
 
 /// 変換の候補の一覧: 変換器の N-best(同じ表記は 1 つ)→ 読みのひらがな → カタカナ(まだ入っていないもの)。
@@ -412,8 +415,8 @@ fn split_clauses(converter: &Converter, reading: &str, whole_input: bool) -> Vec
                 }
             }
             Clause {
+                candidates: alnum::arrange(&clause_reading, candidates),
                 reading: clause_reading,
-                candidates,
                 selected: 0,
             }
         })
@@ -424,7 +427,7 @@ fn split_clauses(converter: &Converter, reading: &str, whole_input: bool) -> Vec
 fn single_clause(converter: &Converter, reading: &str) -> Clause {
     Clause {
         reading: reading.to_string(),
-        candidates: candidate_list(converter, reading),
+        candidates: alnum::arrange(reading, candidate_list(converter, reading)),
         selected: 0,
     }
 }
@@ -479,6 +482,8 @@ enum Action {
     BackToInput,
     /// 選んでいる候補で確定して、その文字から、新しい入力を始める
     CommitSelectedThenAppend(char),
+    /// 選んでいる候補で確定して、その文字も確定する(テンキー)
+    CommitSelectedWith(char),
     /// 選んでいる候補で確定して、そのキーは捨てる
     CommitSelectedSwallow,
     /// 入力モードを切り替える(入力中なら、画面に出ているとおりに確定してから)
@@ -576,7 +581,11 @@ impl Session {
         }
         match &self.state {
             State::Direct => match event.key {
-                Key::Char(c) if !event.ctrl_or_alt() && starts_input(c) => Action::Append(c),
+                Key::Char(c)
+                    if !event.ctrl_or_alt() && !event.modifiers.keypad && starts_input(c) =>
+                {
+                    Action::Append(c)
+                }
                 _ => Action::Pass,
             },
             State::Input(_) => {
@@ -621,6 +630,9 @@ impl Session {
                     Key::Enter => Action::CommitSelected,
                     Key::Escape | Key::Backspace => Action::BackToInput,
                     Key::Char(c @ '1'..='9') => Action::SelectOnPage(c as usize - '1' as usize),
+                    Key::Char(c) if event.modifiers.keypad && !c.is_control() => {
+                        Action::CommitSelectedWith(c)
+                    }
                     Key::Char(c) if !c.is_control() => Action::CommitSelectedThenAppend(c),
                     _ => Action::CommitSelectedSwallow,
                 }
@@ -749,6 +761,11 @@ impl Session {
                 }
                 self.shown()
             }
+            Action::CommitSelectedWith(c) => {
+                let mut output = self.commit_now();
+                output.committed.get_or_insert_with(String::new).push(c);
+                output
+            }
             Action::CommitSelectedThenAppend(c) => {
                 let committed = self.take_committed();
                 let mut buffer = InputBuffer::new(Arc::clone(&self.table));
@@ -869,7 +886,7 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testutil::mini;
+    use crate::testutil::{mini, mini_with};
 
     fn session() -> Session {
         Session::new(Arc::new(RomajiTable::builtin()))
@@ -902,7 +919,8 @@ mod tests {
         assert!(s.test_key(&KeyEvent::char('k')));
         assert!(s.test_key(&KeyEvent::char('-')));
         for passed in [
-            KeyEvent::char('1'),
+            keypad('1'),
+            keypad('-'),
             KeyEvent::new(Key::Space),
             KeyEvent::new(Key::Enter),
             KeyEvent::new(Key::Backspace),
@@ -1822,5 +1840,101 @@ mod tests {
         let mut s = session();
         s.set_mode(Mode::Direct);
         assert_eq!(s.commit().mode, Some(Mode::Direct));
+    }
+
+    fn keypad(c: char) -> KeyEvent {
+        KeyEvent::with(
+            Key::Char(c),
+            Modifiers {
+                keypad: true,
+                ..Modifiers::default()
+            },
+        )
+    }
+
+    #[test]
+    fn digits_and_symbols_on_the_main_keys_start_input_as_halfwidth() {
+        for (typed, shown) in [
+            ("123", "123"),
+            ("(", "("),
+            ("->", "->"),
+            ("<-", "<-"),
+            ("3.14", "3.14"),
+            ("1,000", "1,000"),
+            ("090-1234", "090-1234"),
+            ("-5", "-5"),
+        ] {
+            let mut s = session();
+            let out = type_str(&mut s, typed, None);
+            assert_eq!(preedit_text(&out), shown, "{typed}");
+            let out = key(&mut s, Key::Enter, None);
+            assert_eq!(out.committed.as_deref(), Some(shown), "{typed}");
+        }
+    }
+
+    #[test]
+    fn a_period_after_a_digit_turns_ascii_only_when_a_digit_follows() {
+        let mut s = session();
+        assert_eq!(preedit_text(&type_str(&mut s, "3.", None)), "3。");
+        let out = type_str(&mut s, "1", None);
+        assert_eq!(preedit_text(&out), "3.1");
+        assert_eq!(out.preedit.unwrap().cursor, 3);
+        // カーソルを動かしても、Backspace でも、同じ決まり
+        key(&mut s, Key::Left, None);
+        assert_eq!(s.preedit().unwrap().text, "3.1");
+        key(&mut s, Key::End, None);
+        assert_eq!(preedit_text(&key(&mut s, Key::Backspace, None)), "3。");
+    }
+
+    #[test]
+    fn keypad_keys_are_appended_only_while_composing() {
+        let mut s = session();
+        assert!(!s.send_key(&keypad('1'), None).consumed);
+        assert!(!s.is_composing());
+        type_str(&mut s, "a", None);
+        assert_eq!(preedit_text(&s.send_key(&keypad('1'), None)), "あ1");
+    }
+
+    #[test]
+    fn a_keypad_key_while_converting_commits_it_with_the_candidate() {
+        let engine = mini();
+        let mut s = session();
+        type_str(&mut s, "kyouha", Some(&engine));
+        let shown = key(&mut s, Key::Space, Some(&engine));
+        let text = preedit_text(&shown);
+        let out = s.send_key(&keypad('0'), Some(&engine));
+        assert_eq!(out.committed, Some(format!("{text}0")));
+        assert!(!s.is_composing());
+    }
+
+    /// 打って、Space を押したときの、候補の一覧と文節の数。
+    fn converted(engine: &Converter, typed: &str) -> (Vec<String>, usize) {
+        let mut s = session();
+        type_str(&mut s, typed, Some(engine));
+        key(&mut s, Key::Space, Some(engine));
+        let candidates = s.candidates().unwrap().0.to_vec();
+        (candidates, s.clauses().unwrap().0.len())
+    }
+
+    #[test]
+    fn consecutive_letters_digits_and_symbols_are_one_clause() {
+        let engine = mini();
+        let (candidates, clauses) = converted(&engine, "ctrl");
+        assert_eq!(clauses, 1);
+        assert_eq!(candidates, ["ctrl", "ｃｔｒｌ", "Ctrl", "CTRL"]);
+        let (candidates, clauses) = converted(&engine, "123");
+        assert_eq!(clauses, 1);
+        assert_eq!(candidates, ["123", "１２３", "百二十三", "一二三"]);
+        let (candidates, clauses) = converted(&engine, "->");
+        assert_eq!(clauses, 1);
+        assert_eq!(candidates, ["->", "→", "⇒", "－＞"]);
+    }
+
+    #[test]
+    fn dictionary_words_inside_a_run_do_not_split_it() {
+        // 「23」の語があっても、「123」は分けない。まとまりの先頭から後ろへ続く語は、使える
+        let engine = mini_with(&[("23", 1, 1, 100, "二三"), ("3がつ", 1, 1, 100, "3月")]);
+        assert_eq!(engine.convert("123").segments.len(), 1);
+        assert_eq!(engine.convert("3がつ").text(), "3月");
     }
 }

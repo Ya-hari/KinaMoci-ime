@@ -86,6 +86,8 @@ pub struct Converter {
     unknown: UnknownWord,
     penalties: Penalties,
     pos_kinds: PosKinds,
+    /// 算用数字の品詞 ID(品詞の一覧になければ `None`)
+    number_id: Option<u16>,
     /// 並べ替えに使う言語モデルと重み。あとから 1 度だけ付ける(`crate::rerank`)
     pub(crate) language_model: OnceLock<(NgramModel, f64)>,
 }
@@ -123,6 +125,13 @@ impl Converter {
         }
         Ok(Converter {
             pos_kinds: PosKinds::from_connection(&connection),
+            number_id: (0..connection.pos_name_count())
+                .map(|id| id as u16)
+                .find(|&id| {
+                    connection
+                        .pos_name(id)
+                        .is_some_and(|name| name.starts_with("名詞,数,アラビア数字"))
+                }),
             dictionaries,
             connection,
             unknown,
@@ -156,20 +165,28 @@ impl Converter {
         &self.dictionaries
     }
 
-    /// 読みのラティスを作る。節点のペナルティ(記号など)もここで足す。
+    /// 変換に使う、読みのラティスを作る。英数字・記号のまとまりは 1 語にする。節点のペナルティもここで足す。
     pub fn lattice(&self, reading: &str) -> Lattice {
-        self.lattice_filtered(reading, &|_| true)
+        let mut lattice =
+            Lattice::build_filtered(reading, &self.dictionaries, self.unknown, &|_| true);
+        lattice.isolate_runs(self.number_id, self.unknown);
+        self.add_penalties(&mut lattice);
+        lattice
     }
 
     /// 表記が `keep` に合う辞書の語だけで、読みのラティスを作る([`Lattice::build_filtered`])。
     pub fn lattice_filtered(&self, reading: &str, keep: &dyn Fn(&str) -> bool) -> Lattice {
         let mut lattice = Lattice::build_filtered(reading, &self.dictionaries, self.unknown, keep);
+        self.add_penalties(&mut lattice);
+        lattice
+    }
+
+    fn add_penalties(&self, lattice: &mut Lattice) {
         let len = lattice.len();
         for node in lattice.nodes_mut() {
             let whole = node.start == 0 && node.end == len;
             node.penalty = self.penalties.node(node, whole);
         }
-        lattice
     }
 
     /// 読み(ひらがな)を変換し、1位の並び方を返す。
