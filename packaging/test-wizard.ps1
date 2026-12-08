@@ -20,6 +20,10 @@ $ok = (Test-Path -LiteralPath $Dll) -and (Test-Path -LiteralPath $Server) -and (
 # 知らない行があっても、ウィザードは止まらないこと
 Write-Output '##STEP check'
 Write-Output '##STEP something-new'
+Write-Output '##LOG copied kinamoci_tsf.dll'
+Write-Output '##LOG no-such-code x'
+Write-Output '##DATA 2/4'
+Write-Output '##LOG'
 Write-Output '##WARN logonrun'
 if ($env:KINAMOCI_WIZARD_CODE -eq '1') { Write-Output '##ERROR noime' }
 Set-Content -LiteralPath $env:KINAMOCI_WIZARD_RESULT -Value "paths=$ok bits=$([IntPtr]::Size * 8) report=$Report lang=$Language logon=$LogonStart menu=$StartMenu"

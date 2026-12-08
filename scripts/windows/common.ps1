@@ -151,7 +151,8 @@ function Write-RecoveryHint {
 $ReportEnabled = $false
 $ReportFile = $null
 
-# 種類は STEP(段階)・WARN(注意)・ERROR(失敗の理由)。値は英数字とハイフンだけ。
+# 種類は STEP(段階)・DATA(辞書の何番目か)・LOG(記録の欄の 1 行)・WARN(注意)・ERROR(失敗の理由)。
+# 値は ASCII だけ(コードと、必要ならファイル名)。画面の文は、受け取る側が付ける。
 function Send-Report([string]$kind, [string]$code) {
     if (-not $script:ReportEnabled) { return }
     $line = "##$kind $code"

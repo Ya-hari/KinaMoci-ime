@@ -68,8 +68,12 @@ function Assert-FreeSpace([string]$dir, [long]$needed) {
 function Sync-ServerData([string]$srcDir, [string]$destDir) {
     $copied = @()
     New-Item -ItemType Directory -Force $destDir | Out-Null
+    $i = 0
     foreach ($n in $DataFileNames) {
-        if (Copy-FileAtomic (Join-Path $srcDir $n) (Join-Path $destDir $n)) { $copied += $n }
+        $i++
+        Send-Report 'DATA' "$i/$($DataFileNames.Count)"
+        if (Copy-FileAtomic (Join-Path $srcDir $n) (Join-Path $destDir $n)) { $copied += $n; Send-Report 'LOG' "copied $n" }
+        else { Send-Report 'LOG' "same $n" }
     }
     return , $copied
 }

@@ -2,7 +2,7 @@
 ;
 ; このウィザードは殻。中身の確認・昇格・コピー・登録・巻き戻しは、scripts\windows\install.ps1 が行う。
 ; ここでは、zip と同じ中身を一時フォルダに展開して、install.ps1 を窓を出さずに動かし、
-; 出力の「##STEP・##WARN・##ERROR」の行を画面の文にして、終了コードを画面に出すだけ。
+; 出力の「##STEP・##DATA・##LOG・##WARN・##ERROR」の行を画面の文にして、終了コードを画面に出すだけ。
 ;   0 = 登録して、サーバーも動いた / 1 = 失敗(元に戻した)/ 2 = 登録したが、サーバーは動いていない
 ;
 ; 昇格しない(PrivilegesRequired=lowest)。install.ps1 は、昇格する前の、使っている本人のプロセスで確認をして、
@@ -75,14 +75,57 @@ japanese.StepStopServer=動いているサーバーを止めています…
 english.StepStopServer=Stopping the running server...
 japanese.StepAdmin=管理者の確認を待っています…
 english.StepAdmin=Waiting for administrator permission...
-japanese.StepCopy=ファイルをコピーしています(辞書が大きいので、少し時間がかかります)…
-english.StepCopy=Copying files (the dictionaries are large, so this takes a moment)...
-japanese.StepRegister=入力方式を登録しています…
+japanese.StepCopy=プログラムをコピーしています…
+english.StepCopy=Copying the program files...
+japanese.StepData=辞書をコピーしています(%1)…
+english.StepData=Copying the dictionaries (%1)...
+japanese.StepRegister=IME を登録しています…
 english.StepRegister=Registering the input method...
 japanese.StepFinish=仕上げをしています…
 english.StepFinish=Finishing up...
 japanese.StepServer=サーバーを起動しています…
 english.StepServer=Starting the server...
+
+japanese.LogExtract=ファイルを展開しました
+english.LogExtract=Extracted the files
+japanese.LogCheckFiles=確認: 必要なファイルがそろっています
+english.LogCheckFiles=Check: all files are present
+japanese.LogCheckSpace=確認: 空き容量は足りています
+english.LogCheckSpace=Check: enough free disk space
+japanese.LogCheckIme=確認: Microsoft IME が日本語の言語リストにあります
+english.LogCheckIme=Check: Microsoft IME is in the Japanese language list
+japanese.LogServerStopped=動いていたサーバーを止めました
+english.LogServerStopped=Stopped the running server
+japanese.LogAdminOk=管理者の確認が許可されました
+english.LogAdminOk=Administrator permission granted
+japanese.LogCopied=コピー: %1
+english.LogCopied=Copied: %1
+japanese.LogSame=同じ内容なので、コピーしません: %1
+english.LogSame=Unchanged, not copied: %1
+japanese.LogRegCom=登録: COM のクラス
+english.LogRegCom=Registered: COM class
+japanese.LogRegTip=登録: 入力方式(TSF)
+english.LogRegTip=Registered: text service (TSF)
+japanese.LogRegProfile=登録: 日本語のプロファイル
+english.LogRegProfile=Registered: Japanese language profile
+japanese.LogRegCategory=登録: 入力方式の分類(カテゴリ)
+english.LogRegCategory=Registered: text service categories
+japanese.LogTaskOn=登録: ログオン時のサーバーの起動
+english.LogTaskOn=Registered: start the server at sign-in
+japanese.LogTaskOff=ログオン時の起動は、登録しません
+english.LogTaskOff=Start at sign-in is not set up
+japanese.LogEntry=登録: インストールされているアプリ
+english.LogEntry=Registered: Installed apps
+japanese.LogShortcutRecovery=登録: スタートメニューの「KinaMoci の復旧」
+english.LogShortcutRecovery=Added to the Start menu: recovery
+japanese.LogShortcutSettings=登録: スタートメニューの「KinaMoci の設定」
+english.LogShortcutSettings=Added to the Start menu: settings
+japanese.LogServerRunning=確認: サーバーが動いています
+english.LogServerRunning=Check: the server is running
+japanese.LogWarning=注意: %1
+english.LogWarning=Warning: %1
+japanese.LogError=エラー: %1
+english.LogError=Error: %1
 
 japanese.ErrorStart=PowerShell を起動できませんでした:
 english.ErrorStart=Could not start PowerShell:
@@ -122,6 +165,8 @@ japanese.Finished=KinaMoci を登録しました。Win+Space で「日本語 - K
 english.Finished=KinaMoci is registered. Press Win+Space and choose KinaMoci under Japanese.%n%nYour default input method was not changed. You can remove KinaMoci from Settings > Apps > Installed apps.
 japanese.FinishedNoServer=KinaMoci を登録しましたが、サーバーが動いていません。ひらがなは打てますが、変換できません。%n%nログ: %LOCALAPPDATA%\KinaMoci\log\server.log
 english.FinishedNoServer=KinaMoci is registered, but its server is not running. You can type hiragana, but conversion does not work.%n%nLog: %LOCALAPPDATA%\KinaMoci\log\server.log
+japanese.OpenUsage=使い方を開く
+english.OpenUsage=Open the usage guide (in Japanese)
 
 [Tasks]
 ; IME の登録そのものは、選べない(このウィザードの目的なので)
@@ -133,17 +178,19 @@ Source: "{#PackageDir}\*"; DestDir: "{tmp}\pkg"; Flags: dontcopy recursesubdirs
 
 [Run]
 ; 完了画面の「使い方を開く」。入れた DLL と同じフォルダの設定画面を開く(静かなインストールでは、開かない)
-Filename: "{code:SettingsExe}"; Parameters: "--page usage"; Description: "使い方を開く"; Flags: postinstall nowait skipifsilent; Check: CanOpenUsage
+Filename: "{code:SettingsExe}"; Parameters: "--page usage"; Description: "{cm:OpenUsage}"; Flags: postinstall nowait skipifsilent; Check: CanOpenUsage
 
 [Code]
 const
   UninstallKey = 'SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\KinaMoci';
-  StepCount = 8;
+  { 進み具合のバーの目盛り: 展開・確認・管理者の確認・プログラム・辞書 4 つ・登録・仕上げ・サーバー }
+  StepCount = 12;
 
 var
   InstallCode: Integer;
   ErrorText, Warnings: String;
   Progress: TOutputProgressWizardPage;
+  LogBox: TNewMemo;
   TasksPreset: Boolean;
 
 { 登録されている DLL と同じフォルダの、設定画面。分からなければ空。キーは scripts\windows\common.ps1 と同じ }
@@ -188,27 +235,88 @@ begin
     WizardSelectTasks('!' + Task);
 end;
 
+{ 記録の欄に 1 行足して、いちばん下を見せる }
+procedure AddLog(const Line: String);
+begin
+  LogBox.Lines.Add(Line);
+  SendMessage(LogBox.Handle, $0115 { WM_VSCROLL }, 7 { SB_BOTTOM }, 0);
+end;
+
 procedure Step(const Name: String; const Position: Integer);
 begin
   Progress.SetText(CustomMessage(Name), '');
   Progress.SetProgress(Position, StepCount);
 end;
 
+{ 辞書は大きいので、何番目かを出す。値は「2/4」の形 }
+procedure DataStep(const Value: String);
+var
+  Index: Integer;
+begin
+  Index := StrToIntDef(Copy(Value, 1, Pos('/', Value) - 1), 1);
+  Progress.SetText(FmtMessage(CustomMessage('StepData'), [Value]), '');
+  Progress.SetProgress(4 + Index, StepCount);
+end;
+
 procedure Warn(const Name: String);
 begin
   Warnings := Warnings + #13#10#13#10 + CustomMessage(Name);
+  AddLog(FmtMessage(CustomMessage('LogWarning'), [CustomMessage(Name)]));
+end;
+
+{ 「##LOG コード 名前」の「コード 名前」の部分を、記録の欄に出す。知らないコードは、何もしない }
+procedure LogReport(const Value: String);
+var
+  Code, Arg, Name: String;
+  Space: Integer;
+begin
+  Space := Pos(' ', Value);
+  if Space = 0 then
+  begin
+    Code := Value;
+    Arg := '';
+  end
+  else
+  begin
+    Code := Copy(Value, 1, Space - 1);
+    Arg := Copy(Value, Space + 1, Length(Value));
+  end;
+  case Code of
+    'check-files': Name := 'LogCheckFiles';
+    'check-space': Name := 'LogCheckSpace';
+    'check-ime': Name := 'LogCheckIme';
+    'server-stopped': Name := 'LogServerStopped';
+    'admin-ok': Name := 'LogAdminOk';
+    'copied': Name := 'LogCopied';
+    'same': Name := 'LogSame';
+    'reg-com': Name := 'LogRegCom';
+    'reg-tip': Name := 'LogRegTip';
+    'reg-profile': Name := 'LogRegProfile';
+    'reg-category': Name := 'LogRegCategory';
+    'task-on': Name := 'LogTaskOn';
+    'task-off': Name := 'LogTaskOff';
+    'entry': Name := 'LogEntry';
+    'shortcut-recovery': Name := 'LogShortcutRecovery';
+    'shortcut-settings': Name := 'LogShortcutSettings';
+    'server-running': Name := 'LogServerRunning';
+  else
+    exit;
+  end;
+  AddLog(FmtMessage(CustomMessage(Name), [Arg]));
 end;
 
 { install.ps1 の「##種類 値」の行を、画面の文にする。知らない値は、何もしない }
 procedure OnOutput(const S: String; const Error, FirstLine: Boolean);
 begin
-  if S = '##STEP check' then Step('StepCheck', 2)
+  if Pos('##LOG ', S) = 1 then LogReport(Copy(S, 7, Length(S)))
+  else if Pos('##DATA ', S) = 1 then DataStep(Copy(S, 8, Length(S)))
+  else if S = '##STEP check' then Step('StepCheck', 2)
   else if S = '##STEP stopserver' then Step('StepStopServer', 2)
   else if S = '##STEP admin' then Step('StepAdmin', 3)
   else if S = '##STEP copy' then Step('StepCopy', 4)
-  else if S = '##STEP register' then Step('StepRegister', 5)
-  else if S = '##STEP finish' then Step('StepFinish', 6)
-  else if S = '##STEP server' then Step('StepServer', 7)
+  else if S = '##STEP register' then Step('StepRegister', 9)
+  else if S = '##STEP finish' then Step('StepFinish', 10)
+  else if S = '##STEP server' then Step('StepServer', 11)
   else if S = '##WARN logonrun' then Warn('WarnLogonRun')
   else if S = '##WARN logon' then Warn('WarnLogon')
   else if S = '##WARN taskdisabled' then Warn('WarnTaskDisabled')
@@ -239,10 +347,18 @@ begin
   Progress := CreateOutputProgressPage(CustomMessage('ProgressTitle'), CustomMessage('ProgressSubtitle'));
   Progress.SetText(CustomMessage('StepExtract'), '');
   Progress.SetProgress(0, StepCount);
+  LogBox := TNewMemo.Create(Progress);
+  LogBox.Parent := Progress.Surface;
+  LogBox.Top := Progress.ProgressBar.Top + Progress.ProgressBar.Height + ScaleY(12);
+  LogBox.Width := Progress.SurfaceWidth;
+  LogBox.Height := Progress.SurfaceHeight - LogBox.Top;
+  LogBox.ReadOnly := True;
+  LogBox.ScrollBars := ssVertical;
   Progress.Show;
   try
     ExtractTemporaryFiles('{tmp}\pkg\*');
     Progress.SetProgress(1, StepCount);
+    AddLog(CustomMessage('LogExtract'));
     Package := ExpandConstant('{tmp}\pkg');
     Params := '-NoProfile -ExecutionPolicy Bypass -File ' + AddQuotes(Package + '\scripts\windows\install.ps1') +
       ' -Dll ' + AddQuotes(Package + '\bin\kinamoci_tsf.dll') +
@@ -264,6 +380,12 @@ begin
       if ErrorText = '' then ErrorText := CustomMessage('ErrorUnknown');
       Result := ErrorText + #13#10#13#10 + CustomMessage('ErrorLog') + ' ' + GetEnv('TEMP') + '\KinaMoci-setup.log';
     end;
+    { 失敗したら、記録の欄に、エラーと記録の場所を足す。欄の中身は、次の画面に残す(CurPageChanged) }
+    if Result <> '' then
+    begin
+      ErrorText := Result;
+      AddLog(FmtMessage(CustomMessage('LogError'), [Result]));
+    end;
   finally
     Progress.Hide;
   end;
@@ -276,6 +398,20 @@ begin
     TasksPreset := True;
     PresetTask('KinaMociLogonStart', 'logonstart');
     PresetTask('KinaMociStartMenu', 'startmenu');
+  end;
+  { 失敗の画面。上に理由、下に、それまでの記録 }
+  if (CurPageID = wpPreparing) and (ErrorText <> '') then
+  begin
+    WizardForm.PreparingLabel.AdjustHeight;
+    WizardForm.PreparingMemo.Top := WizardForm.PreparingLabel.Top + WizardForm.PreparingLabel.Height + ScaleY(12);
+    WizardForm.PreparingMemo.Left := WizardForm.PreparingLabel.Left;
+    WizardForm.PreparingMemo.Width := WizardForm.PreparingLabel.Width;
+    WizardForm.PreparingMemo.Height := WizardForm.PreparingPage.ClientHeight - WizardForm.PreparingMemo.Top;
+    WizardForm.PreparingMemo.ScrollBars := ssVertical;
+    WizardForm.PreparingMemo.WordWrap := True;
+    WizardForm.PreparingMemo.Lines.Text := LogBox.Lines.Text;
+    WizardForm.PreparingMemo.Visible := True;
+    SendMessage(WizardForm.PreparingMemo.Handle, $0115, 7, 0);
   end;
   if CurPageID <> wpFinished then
     exit;

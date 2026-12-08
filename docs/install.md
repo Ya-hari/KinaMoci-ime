@@ -31,7 +31,7 @@ gh attestation verify .\KinaMoci-<版>-windows-x64.zip --repo Ya-hari/KinaMoci-i
 
 ウィザードは、`setup.exe` をそのままダブルクリックします(「管理者として実行」にはしません)。zip は、展開したフォルダの `install.cmd` をダブルクリックします。管理者の確認が出ます。
 
-- ウィザード: 最初に言語(日本語か英語)を選びます。PowerShell の画面は出ず、進み具合と結果はウィザードに表示されます。失敗したときの記録は `%TEMP%\KinaMoci-setup.log` です
+- ウィザード: 最初に言語(日本語か英語)を選びます。PowerShell の画面は出ず、今の段階、進み具合、記録(コピーしたファイル、登録した項目、確認の結果)と、結果はウィザードに表示されます。失敗したときの記録は `%TEMP%\KinaMoci-setup.log` です
 - zip: PowerShell の画面に結果が表示されます
 
 ウィザードの「追加タスク」では、次の 2 つを選べます(どちらも既定でオン。入れ直すときは、前の選択のままです)。zip では `install.cmd -LogonStart off -StartMenu off` のように指定します。
