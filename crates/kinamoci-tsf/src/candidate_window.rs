@@ -275,7 +275,8 @@ impl CandidateWindow {
                 .collect();
             c.selected = selected - page.start;
             c.footer = (items.len() > candidate_layout::PAGE_SIZE).then(|| {
-                format!("{}/{}", selected + 1, items.len())
+                // ページの番号と間違えないように、「候補」を付ける
+                format!("候補 {}/{}", selected + 1, items.len())
                     .encode_utf16()
                     .collect()
             });
@@ -492,7 +493,8 @@ mod tests {
             let content = content_of(hwnd).unwrap().borrow();
             assert_eq!(content.rows.len(), 3);
             assert_eq!(content.selected, 1);
-            assert!(content.footer.is_some());
+            let footer = content.footer.as_deref().map(String::from_utf16_lossy);
+            assert_eq!(footer.as_deref(), Some("候補 11/12"));
         }
         paint(hwnd);
         window.hide();
