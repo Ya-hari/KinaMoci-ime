@@ -24,6 +24,15 @@ Set-Content -LiteralPath (Join-Path $pkg 'scripts\windows\install.ps1') -Value $
 
 $failed = 0
 try {
+    # 同意の画面の文に、本体のライセンスの全文がそのまま入っていること(BOM がないと、画面で文字化けする)
+    $licensePage = Join-Path $PSScriptRoot 'wizard-license.txt'
+    $head = [IO.File]::ReadAllBytes($licensePage)[0..2] -join ','
+    if ($head -ne '239,187,191') { throw 'wizard-license.txt を、BOM 付きの UTF-8 で保存してください' }
+    $shown = [IO.File]::ReadAllText($licensePage).Replace("`r`n", "`n")
+    foreach ($name in 'LICENSE-MIT', 'LICENSE-APACHE') {
+        $full = [IO.File]::ReadAllText((Join-Path $PSScriptRoot "..\$name")).Replace("`r`n", "`n").Trim("`n")
+        if (-not $shown.Contains($full)) { throw "wizard-license.txt の中身が、$name と違います" }
+    }
     & $Iscc /Q "/DAppVersion=0.0.0" "/DPackageDir=$pkg" "/O$WorkDir" (Join-Path $PSScriptRoot 'kinamoci.iss')
     if ($LASTEXITCODE -ne 0) { throw "コンパイルに失敗しました(終了コード $LASTEXITCODE)" }
     $setup = Join-Path $WorkDir 'KinaMoci-0.0.0-setup.exe'

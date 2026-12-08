@@ -26,9 +26,10 @@ while IFS= read -r f || [ -n "$f" ]; do
     packaging/check-version-info.ps1) rust=true scripts=true installer=true ;; # test (windows) も使う
     packaging/* | scripts/windows/*) scripts=true installer=true ;;
     assets/brand/kinamoci.ico | assets/brand/icons/*) installer=true ;; # setup.exe の画像
+    LICENSE-MIT | LICENSE-APACHE) installer=true ;;                     # ウィザードの同意の画面と同じ文
     # data/ と sources.toml は、テストが読む
     crates/* | build-support/* | data/* | .cargo/* | rustfmt.toml | sources.toml | *.rs | *.slint) rust=true ;;
-    *.md | docs/* | assets/* | LICENSE-* | scripts/fetch/* | scripts/corpus/*) ;;
+    *.md | docs/* | assets/* | scripts/fetch/* | scripts/corpus/*) ;;
     .gitignore | renovate.json | release-please-config.json | .release-please-manifest.json) ;;
     *) all ;;
   esac

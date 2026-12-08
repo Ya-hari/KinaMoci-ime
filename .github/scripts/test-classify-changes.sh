@@ -16,7 +16,9 @@ expect() {
   fi
 }
 
-expect "" README.md docs/ci.md ROADMAP.md LICENSE-MIT assets/brand/og.png
+expect "" README.md docs/ci.md ROADMAP.md assets/brand/og.png
+expect "installer" LICENSE-MIT
+expect "installer" LICENSE-APACHE
 expect "" CHANGELOG.md .release-please-manifest.json
 expect "" .github/workflows/release.yml scripts/fetch/mozc.sh
 expect "rust codeql_rust" crates/kinamoci-core/src/lib.rs
