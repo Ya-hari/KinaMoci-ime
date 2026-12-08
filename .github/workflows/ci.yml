@@ -1,19 +1,59 @@
 name: CI
 
+# PR では、変わったファイルを見て、要るジョブだけを動かす(.github/scripts/classify-changes.sh)。
+# main への push では全部、週 1 回の定期実行では脆弱性の確認だけを動かす。
+# マージの必須条件は、結果をまとめる ci-ok(と Attribution の attribution)。ジョブを足したら、ci-ok の needs にも足す。
 on:
   push:
     branches: [main]
   pull_request:
+  schedule:
+    - cron: '17 18 * * 0' # 月曜の 3:17(日本時間)
 
 permissions:
   contents: read
+
+# 同じ PR に新しい push が来たら、古い実行を止める。main の実行は止めない
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
 
 env:
   CARGO_TERM_COLOR: always
   RUSTFLAGS: -D warnings
 
 jobs:
+  changes:
+    runs-on: ubuntu-latest
+    outputs:
+      rust: ${{ steps.filter.outputs.rust }}
+      scripts: ${{ steps.filter.outputs.scripts }}
+      installer: ${{ steps.filter.outputs.installer }}
+      deps: ${{ steps.filter.outputs.deps }}
+      advisories: ${{ steps.filter.outputs.advisories }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2 # PR では、マージした結果と、その元(HEAD^1)を比べる
+      - id: filter
+        shell: bash # pipefail が効く。git diff が失敗したら、何も動かさずに通ることがないようにする
+        name: 動かすジョブを決める
+        run: |
+          bash .github/scripts/test-classify-changes.sh
+          case "$GITHUB_EVENT_NAME" in
+            pull_request)
+              flags="$(git -c core.quotePath=false diff --name-only --no-renames HEAD^1 HEAD | tee /dev/stderr | bash .github/scripts/classify-changes.sh)"
+              flags="$flags"$'\n'"advisories=$(sed -n 's/^deps=//p' <<< "$flags")" ;;
+            schedule)
+              flags=advisories=true ;;
+            *)
+              flags="$(printf '%s=true\n' rust scripts installer deps advisories)" ;;
+          esac
+          echo "$flags" | tee -a "$GITHUB_OUTPUT"
+
   fmt:
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -24,11 +64,13 @@ jobs:
 
   clippy:
     # Windows 専用のコード(kinamoci-tsf)は、Windows でしか検査されないので、両方で動かす
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
-    runs-on: ${{ matrix.os }}
+        os: [linux, windows]
+    runs-on: ${{ matrix.os == 'windows' && 'windows-latest' || 'ubuntu-latest' }}
     steps:
       - uses: actions/checkout@v4
       - name: Slint のビルドに要るパッケージ(Linux)
@@ -38,14 +80,19 @@ jobs:
         with:
           components: clippy
       - uses: Swatinem/rust-cache@v2
+        with:
+          # キャッシュの上限(10GB)を超えないように、保存は main だけ。PR は main のものを使う
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo clippy --workspace --all-targets
 
   test:
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
-    runs-on: ${{ matrix.os }}
+        os: [linux, windows]
+    runs-on: ${{ matrix.os == 'windows' && 'windows-latest' || 'ubuntu-latest' }}
     steps:
       - uses: actions/checkout@v4
       - name: Slint のビルドに要るパッケージ(Linux)
@@ -53,17 +100,44 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y libfontconfig1-dev
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
+        with:
+          # キャッシュの上限(10GB)を超えないように、保存は main だけ。PR は main のものを使う
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo test --workspace
       - name: 実行ファイルと DLL に、版の情報(製品名・版・説明・著作権)が入っていることを確かめる
-        if: matrix.os == 'windows-latest'
+        if: runner.os == 'Windows'
         shell: powershell
         run: |
           cargo build -p kinamoci-tsf -p kinamoci-server -p kinamoci-settings
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $version = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"' | Select-Object -First 1).Matches[0].Groups[1].Value
           packaging/check-version-info.ps1 -Version $version -Dir target/debug
+
+  msrv:
+    # Cargo.toml の rust-version(1.95)でビルドできるかを確かめる
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Slint のビルドに要るパッケージ(Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libfontconfig1-dev
+      - uses: dtolnay/rust-toolchain@1.95
+      - uses: Swatinem/rust-cache@v2
+        with:
+          # キャッシュの上限(10GB)を超えないように、保存は main だけ。PR は main のものを使う
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - run: cargo check --workspace
+
+  scripts:
+    # Rust をビルドせずに、PowerShell のスクリプトを確かめる
+    needs: changes
+    if: needs.changes.outputs.scripts == 'true'
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
       - name: PowerShell スクリプトの構文を、Windows PowerShell 5.1 で確かめる(BOM なしの UTF-8 だと、日本語が化けて構文エラーになる)
-        if: matrix.os == 'windows-latest'
         shell: powershell
         # run の中身は、BOM なしの一時ファイルとして 5.1 に渡される。日本語を書くと文字化けするので、ASCII だけにする
         run: |
@@ -77,28 +151,16 @@ jobs:
           }
           if ($bad -gt 0) { exit 1 }
       - name: サーバーまわりのスクリプトの関数を確かめる(一時のフォルダと一時のレジストリのキーだけを使う。登録はしない)
-        if: matrix.os == 'windows-latest'
         shell: powershell
         run: scripts/windows/test-server.ps1
       - name: 登録から「アプリと機能」での解除までを、偽の登録で通しで確かめる(何も登録しない)
-        if: matrix.os == 'windows-latest'
         shell: powershell
         run: scripts/windows/test-install.ps1
 
-  msrv:
-    # Cargo.toml の rust-version(1.95)でビルドできるかを確かめる
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - name: Slint のビルドに要るパッケージ(Linux)
-        if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libfontconfig1-dev
-      - uses: dtolnay/rust-toolchain@1.95
-      - uses: Swatinem/rust-cache@v2
-      - run: cargo check --workspace
-
-  wizard:
+  installer:
     # インストールのウィザードを、偽の中身で作って動かす(何も登録しない)
+    needs: changes
+    if: needs.changes.outputs.installer == 'true'
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -108,17 +170,39 @@ jobs:
       - shell: powershell
         run: packaging/test-wizard.ps1 -Iscc "$env:RUNNER_TEMP\inno\ISCC.exe"
 
-  deny:
-    # 依存のライセンス・入手先・脆弱性を調べる(設定は deny.toml)
-    strategy:
-      fail-fast: false
-      matrix:
-        checks: [bans licenses sources, advisories]
+  deps:
+    # 依存のライセンスと入手先を調べる(設定は deny.toml)
+    needs: changes
+    if: needs.changes.outputs.deps == 'true'
     runs-on: ubuntu-latest
-    # 脆弱性の情報は、コードを変えなくても増える。見えるようにはするが、関係ない PR は止めない
-    continue-on-error: ${{ matrix.checks == 'advisories' }}
     steps:
       - uses: actions/checkout@v4
       - uses: EmbarkStudios/cargo-deny-action@v2
         with:
-          command: check ${{ matrix.checks }}
+          command: check bans licenses sources
+
+  advisories:
+    # 脆弱性の情報は、コードを変えなくても増える。PR と main では見えるようにするだけで、止めない。
+    # 定期実行では失敗にして、気づけるようにする
+    needs: changes
+    if: needs.changes.outputs.advisories == 'true'
+    runs-on: ubuntu-latest
+    continue-on-error: ${{ github.event_name != 'schedule' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          command: check advisories
+
+  ci-ok:
+    # マージの必須条件。飛ばしたジョブは成功と扱い、失敗か中止があれば失敗する
+    needs: [changes, fmt, clippy, test, msrv, scripts, installer, deps]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: ジョブの結果をまとめる
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          jq -r 'to_entries[] | "\(.key): \(.value.result)"' <<< "$NEEDS"
+          jq -e '.changes.result == "success" and all(.[]; .result == "success" or .result == "skipped")' <<< "$NEEDS" > /dev/null

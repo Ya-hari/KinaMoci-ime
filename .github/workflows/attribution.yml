@@ -9,7 +9,7 @@ permissions:
   contents: read
 
 jobs:
-  check:
+  attribution: # マージの必須条件。名前を変えるときは、ルールセットも直す
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

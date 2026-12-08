@@ -1,0 +1,72 @@
+name: CodeQL
+
+# 詳細のセットアップ。リポジトリの「既定のセットアップ」は、無効にしておく(有効だと、結果を受け付けない)。
+# PR では、Rust の解析(十数分かかる)は、.rs・Cargo.toml・Cargo.lock が変わったときだけ。
+# main への push と週 1 回の定期実行では、必ず解析する。マージの必須条件にはしない。
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  schedule:
+    - cron: '43 18 * * 0' # 月曜の 3:43(日本時間)
+
+permissions:
+  contents: read
+
+concurrency:
+  group: codeql-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  changes:
+    runs-on: ubuntu-latest
+    outputs:
+      rust: ${{ steps.filter.outputs.rust }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+      - id: filter
+        shell: bash # pipefail が効く。git diff が失敗したら、何も動かさずに通ることがないようにする
+        name: Rust の解析が要るかを決める
+        run: |
+          rust=true
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            rust="$(git -c core.quotePath=false diff --name-only --no-renames HEAD^1 HEAD | bash .github/scripts/classify-changes.sh | sed -n 's/^codeql_rust=//p')"
+          fi
+          echo "rust=$rust" | tee -a "$GITHUB_OUTPUT"
+
+  actions:
+    name: codeql (actions)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      security-events: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: github/codeql-action/init@v4
+        with:
+          languages: actions
+          build-mode: none
+      - uses: github/codeql-action/analyze@v4
+        with:
+          category: /language:actions
+
+  rust:
+    name: codeql (rust)
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      security-events: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: github/codeql-action/init@v4
+        with:
+          languages: rust
+          build-mode: none
+      - uses: github/codeql-action/analyze@v4
+        with:
+          category: /language:rust
