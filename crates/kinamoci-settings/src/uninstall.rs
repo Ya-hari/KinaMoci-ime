@@ -8,6 +8,12 @@
 //!    出力の「##種類 値」の行を画面に流し、終了コードと合わせて、結果の文を作る。画面を作れなければ、結果をメッセージで出す。
 //!
 //! コピーは昇格しない。一時フォルダは本人の権限で書き換えられるので、昇格は、管理者だけが書ける場所の uninstall.ps1 が行う。
+//!
+//! どんな失敗でも、必ず終わって閉じられるようにする:
+//! - スクリプトには時間切れ(`SCRIPT_TIMEOUT`)がある。過ぎたら止めて、失敗として出す
+//! - スクリプトが終わったら、出力の残りは少しだけ(`DRAIN_TIMEOUT`)待つ(出力の管を、ほかのプロセスが持ったままでも進む)
+//! - 画面が結果を受け取らない(固まった)ときは、`UI_TIMEOUT` のあとで、結果をメッセージで出して、プロセスを終える
+//! - この画面には、入力メソッドを読み込ませない。解除する KinaMoci の DLL が、この画面の中で使用中にならないようにするため
 
 use std::ffi::OsString;
 use std::io::{BufRead, BufReader};
@@ -16,6 +22,8 @@ use std::process::{Command, Stdio};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, RecvTimeoutError};
+use std::time::{Duration, Instant};
 
 use slint::{CloseRequestResponse, ComponentHandle, Model, SharedString, VecModel};
 
@@ -26,6 +34,12 @@ const COPY_PREFIX: &str = "KinaMoci-uninstall-";
 const EXE_NAME: &str = "kinamoci-settings.exe";
 /// 進み具合のバーの目盛りの数。
 const STEPS: u8 = 9;
+/// スクリプト全体の時間切れ(管理者の確認を待つ時間も含む。ふつうは 30 秒もかからない)。
+const SCRIPT_TIMEOUT: Duration = Duration::from_secs(5 * 60);
+/// スクリプトが終わったあと、出力の残りを待つ時間。
+const DRAIN_TIMEOUT: Duration = Duration::from_secs(3);
+/// 結果を送ってから、画面が受け取るのを待つ時間。
+const UI_TIMEOUT: Duration = Duration::from_secs(10);
 
 #[derive(Debug, PartialEq)]
 pub struct Request {
@@ -69,11 +83,14 @@ pub fn run(request: &Request) -> i32 {
             Ok(()) => return 0,
             Err(error) => (start_failure(&error, english), Kind::Failed),
         },
-        Some(root) => match UninstallWindow::new() {
-            Ok(window) => return run_with_window(&window, root.clone(), english),
-            // 画面を作れなくても、解除はする
-            Err(_) => uninstall(root, english, |_| {}),
-        },
+        Some(root) => {
+            disable_input_method();
+            match UninstallWindow::new() {
+                Ok(window) => return run_with_window(&window, root.clone(), english),
+                // 画面を作れなくても、解除はする
+                Err(_) => uninstall(root, english, |_| {}),
+            }
+        }
     };
     show(&text, kind);
     i32::from(kind == Kind::Failed)
@@ -81,8 +98,11 @@ pub fn run(request: &Request) -> i32 {
 
 /// 解除して、結果の文を返す。`on_line` には、スクリプトの出力が 1 行ずつ届く。
 fn uninstall(root: &Path, english: bool, on_line: impl FnMut(&str)) -> (String, Kind) {
-    match run_script(root, on_line) {
+    match run_script(root, SCRIPT_TIMEOUT, on_line) {
         Ok((output, code)) => result_message(&output, code, english),
+        Err(error) if error.kind() == std::io::ErrorKind::TimedOut => {
+            (timeout_message(english), Kind::Failed)
+        }
         Err(error) => (start_failure(&error, english), Kind::Failed),
     }
 }
@@ -126,12 +146,24 @@ fn run_with_window(window: &UninstallWindow, root: PathBuf, english: bool) -> i3
                 let _ = weak.upgrade_in_event_loop(move |window| apply(&window, &line, english));
             });
             failed.store(kind == Kind::Failed, Ordering::SeqCst);
-            let result = (text.clone(), kind);
+            let received = Arc::new(AtomicBool::new(false));
+            let result = (text.clone(), kind, Arc::clone(&received));
             let posted = weak.upgrade_in_event_loop(move |window| {
                 finish(&window, &result.0, result.1, english);
+                result.2.store(true, Ordering::SeqCst);
             });
             if posted.is_err() {
                 show(&text, kind);
+                return;
+            }
+            let deadline = Instant::now() + UI_TIMEOUT;
+            while !received.load(Ordering::SeqCst) && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            if !received.load(Ordering::SeqCst) {
+                // 画面が固まっている。結果はメッセージで出して、終える(閉じられない画面を残さない)
+                show(&text, kind);
+                std::process::exit(i32::from(kind == Kind::Failed));
             }
         })
     };
@@ -298,7 +330,8 @@ fn script_path(root: &Path) -> PathBuf {
 
 fn run_script(
     root: &Path,
-    mut on_line: impl FnMut(&str),
+    timeout: Duration,
+    on_line: impl FnMut(&str),
 ) -> std::io::Result<(String, Option<i32>)> {
     let system = std::env::var_os("SystemRoot").map_or_else(|| r"C:\Windows".into(), PathBuf::from);
     let mut command = Command::new(system.join(r"System32\WindowsPowerShell\v1.0\powershell.exe"));
@@ -306,8 +339,16 @@ fn run_script(
         .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"])
         .arg(script_path(root))
         .args(["-Clean", "-Report"])
-        .current_dir(&system)
-        .stdin(Stdio::null());
+        .current_dir(&system);
+    run_with_timeout(command, timeout, on_line)
+}
+
+/// 窓を出さずに動かし、出力を 1 行ずつ `on_line` に渡す。`timeout` を過ぎたら止めて、`TimedOut` のエラーを返す。
+fn run_with_timeout(
+    mut command: Command,
+    timeout: Duration,
+    mut on_line: impl FnMut(&str),
+) -> std::io::Result<(String, Option<i32>)> {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -315,23 +356,86 @@ fn run_script(
         command.creation_flags(CREATE_NO_WINDOW);
     }
     let mut child = command
+        .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()?;
-    let mut output = String::new();
+    // 読むのは別のスレッド。出力の管が閉じなくても(子が管を持ったまま残る、など)、ここは時間で進める
+    let (sender, receiver) = mpsc::channel::<String>();
     if let Some(stdout) = child.stdout.take() {
-        let mut reader = BufReader::new(stdout);
-        let mut bytes = Vec::new();
-        // 日本語の行は UTF-8 ではないことがあるので、バイトで読む(使う「##」の行は ASCII)
-        while reader.read_until(b'\n', &mut bytes)? > 0 {
-            let line = String::from_utf8_lossy(&bytes).trim_end().to_owned();
-            on_line(&line);
-            output.push_str(&line);
-            output.push('\n');
-            bytes.clear();
+        std::thread::spawn(move || {
+            let mut reader = BufReader::new(stdout);
+            let mut bytes = Vec::new();
+            // 日本語の行は UTF-8 ではないことがあるので、バイトで読む(使う「##」の行は ASCII)
+            while reader.read_until(b'\n', &mut bytes).is_ok_and(|n| n > 0) {
+                let line = String::from_utf8_lossy(&bytes).trim_end().to_owned();
+                if sender.send(line).is_err() {
+                    break;
+                }
+                bytes.clear();
+            }
+        });
+    }
+    let deadline = Instant::now() + timeout;
+    let mut output = String::new();
+    let mut reading = true;
+    let mut exited: Option<(Option<i32>, Instant)> = None;
+    loop {
+        if reading {
+            match receiver.recv_timeout(Duration::from_millis(100)) {
+                Ok(line) => {
+                    on_line(&line);
+                    output.push_str(&line);
+                    output.push('\n');
+                    continue;
+                }
+                Err(RecvTimeoutError::Disconnected) => reading = false,
+                Err(RecvTimeoutError::Timeout) => {}
+            }
+        } else {
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        if exited.is_none()
+            && let Some(status) = child.try_wait()?
+        {
+            exited = Some((status.code(), Instant::now()));
+        }
+        if let Some((code, at)) = exited
+            && (!reading || at.elapsed() >= DRAIN_TIMEOUT)
+        {
+            return Ok((output, code));
+        }
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(std::io::Error::from(std::io::ErrorKind::TimedOut));
         }
     }
-    Ok((output, child.wait()?.code()))
+}
+
+/// この画面に、入力メソッド(KinaMoci を含む)を読み込ませない。文字を打つ場所はないので、困らない。
+/// 失敗しても、続ける。
+#[cfg(windows)]
+fn disable_input_method() {
+    use windows::Win32::UI::Input::Ime::ImmDisableIME;
+    // SAFETY: このプロセスの全スレッドの入力メソッドを止めるだけで、ポインタは渡さない。ウィンドウを作る前に呼ぶ
+    let _ = unsafe { ImmDisableIME(u32::MAX) };
+}
+
+#[cfg(not(windows))]
+fn disable_input_method() {}
+
+fn timeout_message(english: bool) -> String {
+    let minutes = SCRIPT_TIMEOUT.as_secs() / 60;
+    if english {
+        format!(
+            "Uninstalling did not finish within {minutes} minutes, so it was stopped. Part of it may have been done.\n\nSign out or restart, then uninstall again. If you cannot type, press Win+Space and choose another input method.\n\nDetails (in Japanese): %TEMP%\\KinaMoci-uninstall.log"
+        )
+    } else {
+        format!(
+            "解除が {minutes} 分たっても終わらなかったので、止めました。途中まで進んでいるかもしれません。\n\nサインアウトか再起動のあとで、もう一度アンインストールしてください。打てないときは、Win+Space で別の入力メソッドを選んでください。\n\n詳しい記録: %TEMP%\\KinaMoci-uninstall.log"
+        )
+    }
 }
 
 fn start_failure(error: &std::io::Error, english: bool) -> String {
@@ -559,6 +663,62 @@ mod tests {
             Some("Removed start at sign-in")
         );
         assert_eq!(log_text("no-such x", false), None);
+    }
+
+    #[cfg(windows)]
+    fn cmd(line: &str) -> Command {
+        let mut command = Command::new("cmd.exe");
+        command.args(["/d", "/c", line]);
+        command
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn script_output_and_exit_code_are_returned() {
+        let mut seen = Vec::new();
+        let (output, code) = run_with_timeout(
+            cmd("echo ##STEP check& echo ##LOG check-ime& exit 3"),
+            Duration::from_secs(30),
+            |line| seen.push(line.to_owned()),
+        )
+        .unwrap();
+        assert_eq!(seen, ["##STEP check", "##LOG check-ime"]);
+        assert_eq!(output, "##STEP check\n##LOG check-ime\n");
+        assert_eq!(code, Some(3));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_script_that_does_not_end_is_stopped() {
+        let started = Instant::now();
+        let error = run_with_timeout(
+            cmd("echo ##STEP check& ping -n 30 127.0.0.1 >nul"),
+            Duration::from_secs(1),
+            |_| {},
+        )
+        .unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::TimedOut);
+        assert!(started.elapsed() < Duration::from_secs(10));
+        assert!(
+            timeout_message(false).contains("KinaMoci-uninstall.log")
+                && timeout_message(true).contains("5 minutes")
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn it_does_not_wait_for_a_process_that_keeps_the_output_open() {
+        // cmd は終わるが、start /b の ping が出力の管を持ったまま残る
+        let started = Instant::now();
+        let (output, code) = run_with_timeout(
+            cmd("start /b ping -n 12 127.0.0.1 >nul& echo ##LOG done& exit 0"),
+            Duration::from_secs(60),
+            |_| {},
+        )
+        .unwrap();
+        assert!(output.contains("##LOG done"));
+        assert_eq!(code, Some(0));
+        assert!(started.elapsed() < Duration::from_secs(9));
     }
 
     #[test]

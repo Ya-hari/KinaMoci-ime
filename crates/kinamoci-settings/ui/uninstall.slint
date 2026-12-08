@@ -5,6 +5,8 @@ import { Button } from "components/button.slint";
 
 export component UninstallWindow inherits Window {
     title: "KinaMoci";
+    // 窓の左上とタスクバーのアイコン(kinamoci.ico と同じ絵。ビルドのときに埋め込まれる)
+    icon: @image-url("../../../assets/brand/icons/kinamoci-64.png");
     preferred-width: 560px;
     preferred-height: 400px;
     min-width: 420px;
