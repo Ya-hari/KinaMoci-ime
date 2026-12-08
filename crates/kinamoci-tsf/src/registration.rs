@@ -2,7 +2,7 @@
 //!
 //! 登録するもの:
 //! 1. COM のクラス: `HKLM\SOFTWARE\Classes\CLSID\{クラス ID}\InprocServer32`(DLL のパスと、`ThreadingModel = Apartment`)
-//! 2. TSF のプロファイル: 日本語(0x0411)の「KinaMoci」
+//! 2. TSF のプロファイル: 日本語(0x0411)の「KinaMoci」。アイコンは、この DLL の中のもの(`build.rs` が入れる)
 //! 3. TSF のカテゴリ: キーボードの入力メソッドであること、入力中の文字列の見た目(下線)を提供すること、ストアアプリ(AppContainer)でも使えること
 //!
 //! HKLM に書くので、管理者権限が必要(`scripts/windows/install.ps1` が、昇格して実行する)。
@@ -149,12 +149,14 @@ pub fn register_server() -> Result<()> {
     call!(profiles.Register(&CLSID_KINAMOCI))?;
     let manager: ITfInputProcessorProfileMgr = profiles.cast()?;
     let description: Vec<u16> = PROFILE_DESCRIPTION.encode_utf16().collect();
+    let icon_file: Vec<u16> = path.encode_utf16().collect();
     call!(manager.RegisterProfile(
         &CLSID_KINAMOCI,
         LANGID_JAPANESE,
         &GUID_PROFILE,
         &description,
-        &[],
+        &icon_file,
+        // DLL の中の、最初のアイコン
         0,
         HKL::default(),
         0,
@@ -288,6 +290,7 @@ fn key_exists(subkey: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use windows::Win32::UI::Shell::ExtractIconExW;
 
     #[test]
     fn guid_is_formatted_like_a_registry_key() {
@@ -320,6 +323,16 @@ mod tests {
         // どの Windows にもあるキーと、ないキー(読むだけ)
         assert!(key_exists("SOFTWARE\\Microsoft"));
         assert!(!key_exists("SOFTWARE\\KinaMociTest\\NoSuchKey"));
+    }
+
+    #[test]
+    fn the_icon_is_embedded_in_the_module() {
+        // テストの実行ファイルにも、DLL と同じリソースが入る。番号 0 のアイコンが取り出せることを確かめる
+        let exe = std::env::current_exe().unwrap();
+        let exe = wide_z(&exe.to_string_lossy());
+        // SAFETY: `exe` は 0 で終わる文字列。番号に -1 を渡すと、数を返すだけ(何も書かない)
+        let count = unsafe { ExtractIconExW(PCWSTR(exe.as_ptr()), -1, None, None, 0) };
+        assert_eq!(count, 1);
     }
 
     #[test]
