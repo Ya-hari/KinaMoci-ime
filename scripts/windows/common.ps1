@@ -144,3 +144,38 @@ function Write-RecoveryHint {
     Write-Host '  復旧: Win+Space で別の入力メソッドを選ぶ / スタートメニューの「KinaMoci の復旧」か recover.cmd(まず、状態の表示だけが出る)/ 手順は docs\recovery.md' -ForegroundColor Yellow
     if (-not $found) { Write-Host '  (recover.cmd が見つかりません。展開した zip か、リポジトリの scripts\windows にあります)' }
 }
+
+# ---- インストーラー(setup.exe)への報告と、昇格 ----
+# setup.exe は、このスクリプトを窓を出さずに動かし、出力の「##種類 値」の行を読んで、画面の文にする(packaging\kinamoci.iss)。
+# 昇格した側の出力は、親に届かないので、インストール先のファイルに書き、親が読んで流す。
+$ReportEnabled = $false
+$ReportFile = $null
+
+# 種類は STEP(段階)・WARN(注意)・ERROR(失敗の理由)。値は英数字とハイフンだけ。
+function Send-Report([string]$kind, [string]$code) {
+    if (-not $script:ReportEnabled) { return }
+    $line = "##$kind $code"
+    if (-not $script:ReportFile) { Write-Host $line; return }
+    $stream = New-Object IO.FileStream($script:ReportFile, [IO.FileMode]::Append, [IO.FileAccess]::Write, [IO.FileShare]::ReadWrite)
+    try {
+        $bytes = [Text.Encoding]::ASCII.GetBytes("$line`r`n")
+        $stream.Write($bytes, 0, $bytes.Length)
+    } finally { $stream.Dispose() }
+}
+
+# 書いている途中でも読めるように開いて、改行まで書けた行だけを返す。
+function Read-ReportLines([string]$path) {
+    if (-not (Test-Path -LiteralPath $path)) { return }
+    $stream = New-Object IO.FileStream($path, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::ReadWrite)
+    try { $text = (New-Object IO.StreamReader($stream)).ReadToEnd() } finally { $stream.Dispose() }
+    $end = $text.LastIndexOf("`n")
+    if ($end -ge 0) { $text.Substring(0, $end) -split "`r?`n" }
+}
+
+# 昇格して、PowerShell を動かす。終了コードを読めるように、プロセスを返す(待たない)。
+function Start-Elevated([string[]]$argList, [switch]$Hidden) {
+    $style = if ($Hidden) { 'Hidden' } else { 'Normal' }
+    $p = Start-Process powershell -Verb RunAs -ArgumentList $argList -WindowStyle $style -PassThru
+    $null = $p.Handle
+    return $p
+}

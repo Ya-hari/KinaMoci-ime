@@ -1,7 +1,8 @@
-﻿; KinaMoci のインストールのウィザード(Inno Setup 6.7.4)。
+﻿; KinaMoci のインストールのウィザード(Inno Setup 6.7.4)。日本語と英語。
 ;
 ; このウィザードは殻。中身の確認・昇格・コピー・登録・巻き戻しは、scripts\windows\install.ps1 が行う。
-; ここでは、zip と同じ中身を一時フォルダに展開して、install.ps1 を呼び、終了コードを画面に出すだけ。
+; ここでは、zip と同じ中身を一時フォルダに展開して、install.ps1 を窓を出さずに動かし、
+; 出力の「##STEP・##WARN・##ERROR」の行を画面の文にして、終了コードを画面に出すだけ。
 ;   0 = 登録して、サーバーも動いた / 1 = 失敗(元に戻した)/ 2 = 登録したが、サーバーは動いていない
 ;
 ; 昇格しない(PrivilegesRequired=lowest)。install.ps1 は、昇格する前の、使っている本人のプロセスで確認をして、
@@ -38,10 +39,8 @@ Uninstallable=no
 ArchitecturesAllowed=x64os
 ArchitecturesInstallIn64BitMode=x64os
 MinVersion=10.0
+ShowLanguageDialog=yes
 DisableWelcomePage=no
-; 同意の画面は、本体(MIT OR Apache-2.0)の全文。LICENSE-MIT・LICENSE-APACHE とそろっていることは test-wizard.ps1 が確かめる
-LicenseFile=wizard-license.txt
-InfoBeforeFile=wizard-info.txt
 SetupIconFile=..\assets\brand\kinamoci.ico
 WizardStyle=modern
 ; 絵は assets\brand から。左の大きい絵は make-wizard-images.ps1 で作る。画面の拡大率に合うものが選ばれる
@@ -51,7 +50,83 @@ Compression=lzma2
 SolidCompression=yes
 
 [Languages]
-Name: "japanese"; MessagesFile: "compiler:Languages\Japanese.isl"
+; 同意の画面は、本体(MIT OR Apache-2.0)の全文。LICENSE-MIT・LICENSE-APACHE とそろっていることは test-wizard.ps1 が確かめる
+Name: "japanese"; MessagesFile: "compiler:Languages\Japanese.isl"; LicenseFile: "wizard-license.txt"; InfoBeforeFile: "wizard-info.txt"
+Name: "english"; MessagesFile: "compiler:Default.isl"; LicenseFile: "wizard-license-en.txt"; InfoBeforeFile: "wizard-info-en.txt"
+
+[CustomMessages]
+japanese.TaskLogonStart=ログオン時に KinaMoci のサーバーを起動する(オフでも、入力を始めると起動します。検索窓などでは、それまで変換できないことがあります)
+english.TaskLogonStart=Start the KinaMoci server when I sign in (if off, it starts when you begin typing; until then, conversion may not work in places such as the search box)
+japanese.TaskStartMenu=スタートメニューに「KinaMoci の設定」を登録する(「KinaMoci の復旧」は常に登録します)
+english.TaskStartMenu=Add "KinaMoci Settings" to the Start menu (the recovery shortcut is always added)
+
+japanese.AdminWarning=管理者として起動されています。ふつうは、ダブルクリックでそのまま起動してください(必要なときに、昇格を求めます)。%n%nこのまま続けますか?
+english.AdminWarning=Setup was started as administrator. Normally, just double-click it; it asks for permission when needed.%n%nContinue anyway?
+
+japanese.ProgressTitle=インストールしています
+english.ProgressTitle=Installing
+japanese.ProgressSubtitle=途中で、管理者の確認が出ます。「はい」を選んでください。
+english.ProgressSubtitle=Windows will ask for administrator permission. Choose Yes.
+japanese.StepExtract=ファイルを展開しています…
+english.StepExtract=Extracting files...
+japanese.StepCheck=この PC の状態を確かめています…
+english.StepCheck=Checking this PC...
+japanese.StepStopServer=動いているサーバーを止めています…
+english.StepStopServer=Stopping the running server...
+japanese.StepAdmin=管理者の確認を待っています…
+english.StepAdmin=Waiting for administrator permission...
+japanese.StepCopy=ファイルをコピーしています(辞書が大きいので、少し時間がかかります)…
+english.StepCopy=Copying files (the dictionaries are large, so this takes a moment)...
+japanese.StepRegister=入力方式を登録しています…
+english.StepRegister=Registering the input method...
+japanese.StepFinish=仕上げをしています…
+english.StepFinish=Finishing up...
+japanese.StepServer=サーバーを起動しています…
+english.StepServer=Starting the server...
+
+japanese.ErrorStart=PowerShell を起動できませんでした:
+english.ErrorStart=Could not start PowerShell:
+japanese.ErrorUnknown=インストールできませんでした。
+english.ErrorUnknown=KinaMoci could not be installed.
+japanese.ErrorFiles=インストールに必要なファイルがそろっていません。何も変更していません。もう一度ダウンロードしてください。
+english.ErrorFiles=Some files needed for installation are missing. Nothing was changed. Please download the installer again.
+japanese.ErrorSpace=空き容量が足りません(約 300 MB 要ります)。何も変更していません。
+english.ErrorSpace=There is not enough free disk space (about 300 MB is needed). Nothing was changed.
+japanese.ErrorNoIme=Microsoft IME が日本語の言語リストにないため、何も変更せずに止めました。%n%n「設定 > 時刻と言語 > 言語と地域 > 日本語 > 言語のオプション > キーボードの追加」で Microsoft IME を足してから、もう一度実行してください。
+english.ErrorNoIme=Microsoft IME is not in the Japanese language list, so Setup stopped without changing anything.%n%nAdd it under Settings > Time & language > Language & region > Japanese > Language options > Add a keyboard, then run Setup again.
+japanese.ErrorServerStop=動いている KinaMoci のサーバーを止められないため、何も変更せずに止めました。タスク マネージャーで kinamoci-server を終了してから、もう一度実行してください。
+english.ErrorServerStop=The running KinaMoci server could not be stopped, so nothing was changed. End kinamoci-server in Task Manager, then run Setup again.
+japanese.ErrorUac=管理者の確認が許可されなかったため、何も変更していません。
+english.ErrorUac=Administrator permission was not granted. Nothing was changed.
+japanese.ErrorCopy=ファイルをコピーできませんでした。登録は変更していません。
+english.ErrorCopy=Files could not be copied. The registration was not changed.
+japanese.ErrorRegister=入力方式の登録に失敗しました。元の状態に戻しています。
+english.ErrorRegister=Registering the input method failed. The previous state was restored.
+japanese.ErrorUnrecovered=入力方式の登録に失敗し、元の状態に戻せませんでした。%n%nWin+Space で Microsoft IME を選んでください。戻し方は、スタートメニューの「KinaMoci の復旧」か、GitHub の docs/recovery.md にあります。
+english.ErrorUnrecovered=Registering the input method failed, and the previous state could not be restored.%n%nPress Win+Space and choose Microsoft IME. To recover, use the KinaMoci recovery shortcut in the Start menu, or see docs/recovery.md on GitHub.
+japanese.ErrorLog=詳しい記録:
+english.ErrorLog=Details (in Japanese):
+
+japanese.WarnLogonRun=ログオン時の起動は、代わりの方法で登録しました(ログオンの数分後に起動することがあります)。
+english.WarnLogonRun=Start at sign-in was set up another way; it may start a few minutes after you sign in.
+japanese.WarnLogon=ログオン時の起動を登録できませんでした。
+english.WarnLogon=Start at sign-in could not be set up.
+japanese.WarnTaskDisabled=ログオン時の起動のタスクは、無効のままです。
+english.WarnTaskDisabled=The sign-in task is still disabled, as you left it.
+japanese.WarnEntry=「インストールされているアプリ」に登録できませんでした。
+english.WarnEntry=KinaMoci could not be added to Installed apps.
+japanese.WarnStartMenu=スタートメニューに登録できませんでした。
+english.WarnStartMenu=The Start menu shortcuts could not be created.
+
+japanese.Finished=KinaMoci を登録しました。Win+Space で「日本語 - KinaMoci」を選んで使います。%n%n既定の入力方式は、変えていません。解除は「設定 > アプリ > インストールされているアプリ」からできます。
+english.Finished=KinaMoci is registered. Press Win+Space and choose KinaMoci under Japanese.%n%nYour default input method was not changed. You can remove KinaMoci from Settings > Apps > Installed apps.
+japanese.FinishedNoServer=KinaMoci を登録しましたが、サーバーが動いていません。ひらがなは打てますが、変換できません。%n%nログ: %LOCALAPPDATA%\KinaMoci\log\server.log
+english.FinishedNoServer=KinaMoci is registered, but its server is not running. You can type hiragana, but conversion does not work.%n%nLog: %LOCALAPPDATA%\KinaMoci\log\server.log
+
+[Tasks]
+; IME の登録そのものは、選べない(このウィザードの目的なので)
+Name: "logonstart"; Description: "{cm:TaskLogonStart}"
+Name: "startmenu"; Description: "{cm:TaskStartMenu}"
 
 [Files]
 Source: "{#PackageDir}\*"; DestDir: "{tmp}\pkg"; Flags: dontcopy recursesubdirs
@@ -61,8 +136,15 @@ Source: "{#PackageDir}\*"; DestDir: "{tmp}\pkg"; Flags: dontcopy recursesubdirs
 Filename: "{code:SettingsExe}"; Parameters: "--page usage"; Description: "使い方を開く"; Flags: postinstall nowait skipifsilent; Check: CanOpenUsage
 
 [Code]
+const
+  UninstallKey = 'SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\KinaMoci';
+  StepCount = 8;
+
 var
   InstallCode: Integer;
+  ErrorText, Warnings: String;
+  Progress: TOutputProgressWizardPage;
+  TasksPreset: Boolean;
 
 { 登録されている DLL と同じフォルダの、設定画面。分からなければ空。キーは scripts\windows\common.ps1 と同じ }
 function SettingsExe(Param: String): String;
@@ -84,9 +166,67 @@ begin
   Result := True;
   { 管理者として起動すると、install.ps1 の事前の確認が、使っている本人ではなく管理者の設定を見ることがある }
   if IsAdmin() then
-    Result := SuppressibleMsgBox(
-      '管理者として起動されています。ふつうは、ダブルクリックでそのまま起動してください(必要なときに、昇格を求めます)。' + #13#10#13#10 +
-      'このまま続けますか?', mbConfirmation, MB_YESNO or MB_DEFBUTTON2, IDYES) = IDYES;
+    Result := SuppressibleMsgBox(CustomMessage('AdminWarning'), mbConfirmation, MB_YESNO or MB_DEFBUTTON2, IDYES) = IDYES;
+end;
+
+function HasTasksParameter(): Boolean;
+var
+  I: Integer;
+begin
+  Result := False;
+  for I := 1 to ParamCount do
+    if Pos('/TASKS=', Uppercase(ParamStr(I))) = 1 then
+      Result := True;
+end;
+
+{ 入れ直すときは、前の選択にしておく(install.ps1 が「アプリと機能」の項目に残す) }
+procedure PresetTask(const Value, Task: String);
+var
+  Stored: Cardinal;
+begin
+  if RegQueryDWordValue(HKLM64, UninstallKey, Value, Stored) and (Stored = 0) then
+    WizardSelectTasks('!' + Task);
+end;
+
+procedure Step(const Name: String; const Position: Integer);
+begin
+  Progress.SetText(CustomMessage(Name), '');
+  Progress.SetProgress(Position, StepCount);
+end;
+
+procedure Warn(const Name: String);
+begin
+  Warnings := Warnings + #13#10#13#10 + CustomMessage(Name);
+end;
+
+{ install.ps1 の「##種類 値」の行を、画面の文にする。知らない値は、何もしない }
+procedure OnOutput(const S: String; const Error, FirstLine: Boolean);
+begin
+  if S = '##STEP check' then Step('StepCheck', 2)
+  else if S = '##STEP stopserver' then Step('StepStopServer', 2)
+  else if S = '##STEP admin' then Step('StepAdmin', 3)
+  else if S = '##STEP copy' then Step('StepCopy', 4)
+  else if S = '##STEP register' then Step('StepRegister', 5)
+  else if S = '##STEP finish' then Step('StepFinish', 6)
+  else if S = '##STEP server' then Step('StepServer', 7)
+  else if S = '##WARN logonrun' then Warn('WarnLogonRun')
+  else if S = '##WARN logon' then Warn('WarnLogon')
+  else if S = '##WARN taskdisabled' then Warn('WarnTaskDisabled')
+  else if S = '##WARN entry' then Warn('WarnEntry')
+  else if S = '##WARN startmenu' then Warn('WarnStartMenu')
+  else if S = '##ERROR files' then ErrorText := CustomMessage('ErrorFiles')
+  else if S = '##ERROR space' then ErrorText := CustomMessage('ErrorSpace')
+  else if S = '##ERROR noime' then ErrorText := CustomMessage('ErrorNoIme')
+  else if S = '##ERROR serverstop' then ErrorText := CustomMessage('ErrorServerStop')
+  else if S = '##ERROR uac' then ErrorText := CustomMessage('ErrorUac')
+  else if S = '##ERROR copy' then ErrorText := CustomMessage('ErrorCopy')
+  else if S = '##ERROR register' then ErrorText := CustomMessage('ErrorRegister')
+  else if S = '##ERROR unrecovered' then ErrorText := CustomMessage('ErrorUnrecovered');
+end;
+
+function OnOff(const Selected: Boolean): String;
+begin
+  if Selected then Result := 'on' else Result := 'off';
 end;
 
 function PrepareToInstall(var NeedsRestart: Boolean): String;
@@ -94,34 +234,55 @@ var
   Package, Params: String;
 begin
   Result := '';
-  ExtractTemporaryFiles('{tmp}\pkg\*');
-  Package := ExpandConstant('{tmp}\pkg');
-  Params := '-NoProfile -ExecutionPolicy Bypass -File ' + AddQuotes(Package + '\scripts\windows\install.ps1') +
-    ' -Dll ' + AddQuotes(Package + '\bin\kinamoci_tsf.dll') +
-    ' -Server ' + AddQuotes(Package + '\bin\kinamoci-server.exe') +
-    ' -Ctl ' + AddQuotes(Package + '\bin\kinamoci-ctl.exe') +
-    ' -DataDir ' + AddQuotes(Package + '\data');
-  { 作業フォルダは system32 にする(起動したサーバーが、一時フォルダを開いたままにしないように) }
-  if not Exec(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'), Params, ExpandConstant('{sys}'),
-    SW_SHOWNORMAL, ewWaitUntilTerminated, InstallCode) then
-    Result := 'PowerShell を起動できませんでした: ' + SysErrorMessage(InstallCode)
-  else if (InstallCode <> 0) and (InstallCode <> 2) then
-    Result := 'インストールできませんでした(終了コード ' + IntToStr(InstallCode) + ')。変更は元に戻しています。' +
-      '理由は、PowerShell の画面に出た内容を見てください。';
+  ErrorText := '';
+  Warnings := '';
+  Progress := CreateOutputProgressPage(CustomMessage('ProgressTitle'), CustomMessage('ProgressSubtitle'));
+  Progress.SetText(CustomMessage('StepExtract'), '');
+  Progress.SetProgress(0, StepCount);
+  Progress.Show;
+  try
+    ExtractTemporaryFiles('{tmp}\pkg\*');
+    Progress.SetProgress(1, StepCount);
+    Package := ExpandConstant('{tmp}\pkg');
+    Params := '-NoProfile -ExecutionPolicy Bypass -File ' + AddQuotes(Package + '\scripts\windows\install.ps1') +
+      ' -Dll ' + AddQuotes(Package + '\bin\kinamoci_tsf.dll') +
+      ' -Server ' + AddQuotes(Package + '\bin\kinamoci-server.exe') +
+      ' -Ctl ' + AddQuotes(Package + '\bin\kinamoci-ctl.exe') +
+      ' -DataDir ' + AddQuotes(Package + '\data') +
+      ' -Report';
+    if ActiveLanguage = 'english' then Params := Params + ' -Language en' else Params := Params + ' -Language ja';
+    { 画面のないインストールで /TASKS の指定がなければ、渡さない(install.ps1 が、前の選択を引き継ぐ) }
+    if (not WizardSilent) or HasTasksParameter() then
+      Params := Params + ' -LogonStart ' + OnOff(WizardIsTaskSelected('logonstart')) +
+        ' -StartMenu ' + OnOff(WizardIsTaskSelected('startmenu'));
+    { 出力を読むので、PowerShell の窓は出ない。作業フォルダは system32 にする(起動したサーバーが、一時フォルダを開いたままにしないように) }
+    if not ExecAndLogOutput(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'), Params, ExpandConstant('{sys}'),
+      SW_SHOWNORMAL, ewWaitUntilTerminated, InstallCode, @OnOutput) then
+      Result := CustomMessage('ErrorStart') + ' ' + SysErrorMessage(InstallCode)
+    else if (InstallCode <> 0) and (InstallCode <> 2) then
+    begin
+      if ErrorText = '' then ErrorText := CustomMessage('ErrorUnknown');
+      Result := ErrorText + #13#10#13#10 + CustomMessage('ErrorLog') + ' ' + GetEnv('TEMP') + '\KinaMoci-setup.log';
+    end;
+  finally
+    Progress.Hide;
+  end;
 end;
 
 procedure CurPageChanged(CurPageID: Integer);
 begin
+  if (CurPageID = wpSelectTasks) and not TasksPreset and not HasTasksParameter() then
+  begin
+    TasksPreset := True;
+    PresetTask('KinaMociLogonStart', 'logonstart');
+    PresetTask('KinaMociStartMenu', 'startmenu');
+  end;
   if CurPageID <> wpFinished then
     exit;
   if InstallCode = 2 then
-    WizardForm.FinishedLabel.Caption :=
-      'KinaMoci を登録しましたが、サーバーが動いていません。ひらがなは打てますが、変換できません。' + #13#10#13#10 +
-      'ログ: %LOCALAPPDATA%\KinaMoci\log\server.log'
+    WizardForm.FinishedLabel.Caption := CustomMessage('FinishedNoServer') + Warnings
   else
-    WizardForm.FinishedLabel.Caption :=
-      'KinaMoci を登録しました。Win+Space で「日本語 - KinaMoci」を選んで使います。' + #13#10#13#10 +
-      '既定の入力方式は、変えていません。解除は「設定 > アプリ > インストールされているアプリ」からできます。';
+    WizardForm.FinishedLabel.Caption := CustomMessage('Finished') + Warnings;
   { ラベルの高さは、元の文に合わせてある。直さないと、長い文は下が切れる }
   WizardForm.FinishedLabel.AdjustHeight;
   { 文が伸びた分、「使い方を開く」のチェックを下げる(重ならないように) }

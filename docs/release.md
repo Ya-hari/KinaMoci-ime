@@ -46,6 +46,6 @@ packaging\package.ps1 -Version 0.1.0 -ThirdPartyLicenses THIRD-PARTY-LICENSES.ht
 
 ## ウィザード(Inno Setup 6.7.4)
 
-[packaging/kinamoci.iss](../packaging/kinamoci.iss) は、zip と同じ中身を一時フォルダに展開して `install.ps1` を呼ぶだけの殻。ライセンスの同意の画面の文は [packaging/wizard-license.txt](../packaging/wizard-license.txt)(`LICENSE-MIT`・`LICENSE-APACHE` を変えたら、ここも直す)。`install.ps1` の呼び方と終了コードの扱いは、[packaging/test-wizard.ps1](../packaging/test-wizard.ps1) が、偽の中身で確かめる(CI でも動く)。
+[packaging/kinamoci.iss](../packaging/kinamoci.iss) は、zip と同じ中身を一時フォルダに展開して `install.ps1` を呼ぶだけの殻。ライセンスの同意の画面の文は [packaging/wizard-license.txt](../packaging/wizard-license.txt)(`LICENSE-MIT`・`LICENSE-APACHE` を変えたら、ここも直す)。同意と「情報」の画面の文は、日本語と英語の 2 つがある。ウィザードは `install.ps1 -Report` を窓を出さずに動かし、出力の `##STEP`・`##WARN`・`##ERROR` の行を画面の文にする(行を足すときは、`kinamoci.iss` の両方の言語にも足す)。`install.ps1` の呼び方と終了コードの扱いは、[packaging/test-wizard.ps1](../packaging/test-wizard.ps1) が、偽の中身で確かめる(CI でも動く)。
 
 「アプリと機能」の項目は、ウィザードではなく `install.ps1` が作る。登録から解除までの流れは、[scripts/windows/test-install.ps1](../scripts/windows/test-install.ps1) が、偽の登録で確かめる(CI でも動く)。

@@ -62,8 +62,18 @@ function Copy-InstalledFiles([string]$scriptDir, [string]$installRoot) {
     }
 }
 
+# 前に入れたときの選択(「アプリと機能」の項目に残す)。なければ、既定(どちらもオン、日本語)。
+function Get-InstallChoices([string]$key = $UninstallKeyPath) {
+    $p = Get-ItemProperty -Path $key -ErrorAction SilentlyContinue
+    return [pscustomobject]@{
+        LogonStart = $(if ($p -and $p.KinaMociLogonStart -eq 0) { 'off' } else { 'on' })
+        StartMenu  = $(if ($p -and $p.KinaMociStartMenu -eq 0) { 'off' } else { 'on' })
+        Language   = $(if ($p -and $p.KinaMociLanguage -eq 'en') { 'en' } else { 'ja' })
+    }
+}
+
 # 「アプリと機能」の項目を書く(管理者で呼ぶ)。
-function Set-UninstallEntry([string]$installRoot, [string]$version, [string]$key = $UninstallKeyPath) {
+function Set-UninstallEntry([string]$installRoot, [string]$version, [string]$key = $UninstallKeyPath, $choices = $null) {
     $powershell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
     $uninstall = Join-Path $installRoot 'scripts\uninstall.ps1'
     $size = (Get-ChildItem -LiteralPath $installRoot -Recurse -File -ErrorAction SilentlyContinue | Measure-Object -Property Length -Sum).Sum
@@ -79,9 +89,14 @@ function Set-UninstallEntry([string]$installRoot, [string]$version, [string]$key
     }
     $icon = Join-Path $installRoot 'kinamoci.ico'
     if (Test-Path -LiteralPath $icon) { $strings.DisplayIcon = $icon }
+    if ($choices) { $strings.KinaMociLanguage = $choices.Language }
     if (-not (Test-Path $key)) { New-Item -Path $key -Force | Out-Null }
     foreach ($n in $strings.Keys) { New-ItemProperty -Path $key -Name $n -Value $strings[$n] -PropertyType String -Force | Out-Null }
     $numbers = @{ NoModify = 1; NoRepair = 1; EstimatedSize = [int]([math]::Ceiling([double]$size / 1KB)) }
+    if ($choices) {
+        $numbers.KinaMociLogonStart = [int]($choices.LogonStart -eq 'on')
+        $numbers.KinaMociStartMenu = [int]($choices.StartMenu -eq 'on')
+    }
     foreach ($n in $numbers.Keys) { New-ItemProperty -Path $key -Name $n -Value $numbers[$n] -PropertyType DWord -Force | Out-Null }
 }
 
@@ -129,6 +144,9 @@ function Remove-InstallFiles([string]$installRoot = (Get-InstallRoot)) {
     }
     $icon = Join-Path $installRoot 'kinamoci.ico'
     if (Test-Path -LiteralPath $icon) { Remove-Item -LiteralPath $icon -Force -ErrorAction SilentlyContinue }
+    # インストールのときの記録(install.ps1 -Report)
+    Get-ChildItem -LiteralPath $installRoot -File -Filter 'install*' | Where-Object { $_.Name -eq 'install.log' -or $_.Name -like 'install-progress-*.txt' } |
+        Remove-Item -Force -ErrorAction SilentlyContinue
     if (-not (Get-ChildItem -LiteralPath $installRoot -Force)) { Remove-Item -LiteralPath $installRoot -Force -ErrorAction SilentlyContinue }
     return , $left
 }

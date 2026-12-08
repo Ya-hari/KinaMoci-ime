@@ -32,7 +32,17 @@ $env:ProgramData = Join-Path $env:KINAMOCI_TEST_ROOT 'ProgramData'
 $ClsidKinaMoci = '{00000000-7E57-4000-8000-000000000000}'
 $UninstallKeyPath = "$env:KINAMOCI_TEST_KEY\Uninstall"
 $StateFile = Join-Path $env:KINAMOCI_TEST_ROOT 'registered.txt'
-function Test-Admin { return $true }
+$env:TEMP = $env:KINAMOCI_TEST_ROOT
+function Test-Admin { return -not $env:KINAMOCI_TEST_UNELEVATED }
+# 昇格の代わりに、同じ権限の別のプロセスで動かす(子は、昇格した側として扱う)
+function Start-Elevated([string[]]$argList, [switch]$Hidden) {
+    if ($env:KINAMOCI_TEST_UAC_CANCELLED) { throw 'The operation was canceled by the user.' }
+    $env:KINAMOCI_TEST_UNELEVATED = $null
+    $p = Start-Process powershell -ArgumentList $argList -WindowStyle Hidden -PassThru
+    $null = $p.Handle
+    $env:KINAMOCI_TEST_UNELEVATED = '1'
+    return $p
+}
 function Test-MicrosoftImeAvailable { return $true }
 function Get-OtherJapaneseImeCount { if ($env:KINAMOCI_TEST_NO_OTHER_IME) { return 0 }; return 1 }
 function Test-SelectedProfile { return $true }
@@ -46,7 +56,8 @@ function Invoke-Regsvr32([string]$dllPath, [switch]$Unregister) {
     Set-Content -LiteralPath $StateFile -Value $dllPath -Encoding UTF8
     return 0
 }
-function Register-ServerTask([string]$serverExe, [string]$userSid) { }
+function Register-ServerTask([string]$serverExe, [string]$userSid) { Set-Content -LiteralPath (Join-Path $env:KINAMOCI_TEST_ROOT 'task.txt') -Value $serverExe }
+function Remove-ServerTask([string]$userSid) { Remove-Item -LiteralPath (Join-Path $env:KINAMOCI_TEST_ROOT 'task.txt') -ErrorAction SilentlyContinue }
 function Remove-ServerTasks { return 0 }
 function Get-ServerTask { return $null }
 function Set-ServerRun([string]$serverExe) { }
@@ -67,12 +78,15 @@ function Invoke-Child([string[]]$childArgs, [string]$stdin = $null) {
     return $LASTEXITCODE
 }
 
-function Install-Package {
+function Install-Package([string[]]$extra = @()) {
     $a = @('-File', (Join-Path $pkg 'scripts\windows\install.ps1'),
         '-Dll', (Join-Path $pkg 'bin\kinamoci_tsf.dll'), '-Server', (Join-Path $pkg 'bin\kinamoci-server.exe'),
         '-Ctl', (Join-Path $pkg 'bin\kinamoci-ctl.exe'), '-DataDir', (Join-Path $pkg 'data'))
-    return Invoke-Child $a
+    return Invoke-Child ($a + $extra)
 }
+
+# setup.exe が読む「##」の行
+function Get-Reports { return @($script:output -split "`r?`n" | Where-Object { $_ -like '##*' }) -join ', ' }
 
 # 「アプリと機能」の項目の UninstallString を、そのまま使う(-Pause を除くと、入力を待たない)
 function Uninstall-FromEntry([string[]]$extra = @(), [string]$stdin = $null, [switch]$KeepPause) {
@@ -175,9 +189,48 @@ try {
             Check (Test-Path -LiteralPath (Join-Path $tmp 'registered.txt')) '登録した'
         } finally { $streams | ForEach-Object { $_.Dispose() } }
     }
+
+    Write-Host '== 追加のタスクを外して入れる'
+    $settingsLink = Join-Path $startMenu 'KinaMoci の設定.lnk'
+    $recoveryLink = Join-Path $startMenu 'KinaMoci の復旧.lnk'
+    $taskFile = Join-Path $tmp 'task.txt'
+    Check ((Install-Package @('-LogonStart', 'off', '-StartMenu', 'off', '-Language', 'en')) -eq 0) '終了コード 0'
+    Check (-not (Test-Path -LiteralPath $taskFile)) 'ログオンのときの起動を登録しない(前のものは消す)'
+    Check (-not (Test-Path -LiteralPath $settingsLink)) '設定のショートカットを出さない'
+    Check (Test-Path -LiteralPath $recoveryLink) '復旧のショートカットは出す'
+    $entry = Get-ItemProperty "$testKey\Uninstall"
+    Check (($entry.KinaMociLogonStart -eq 0) -and ($entry.KinaMociStartMenu -eq 0) -and ($entry.KinaMociLanguage -eq 'en')) '選択を記録する'
+    Check ((Install-Package) -eq 0) '指定せずに入れ直す'
+    Check (-not (Test-Path -LiteralPath $taskFile) -and -not (Test-Path -LiteralPath $settingsLink)) '前の選択のまま'
+    Check ((Install-Package @('-LogonStart', 'on', '-StartMenu', 'on')) -eq 0) '両方オンにして入れる'
+    Check ((Test-Path -LiteralPath $taskFile) -and (Test-Path -LiteralPath $settingsLink)) '登録と設定のショートカットが戻る'
+
+    Write-Host '== setup.exe から(昇格した側の段階を中継する)'
+    $env:KINAMOCI_TEST_UNELEVATED = '1'
+    $code = Install-Package @('-Report')
+    Check ($code -eq 0) "終了コード 0($code)"
+    if ($code -ne 0) { Write-Host $script:output }
+    Check ((Get-Reports) -eq '##STEP check, ##STEP admin, ##STEP copy, ##STEP register, ##STEP finish, ##WARN logonrun, ##STEP server') "段階: $(Get-Reports)"
+    Check (Test-Path -LiteralPath (Join-Path $tmp 'KinaMoci-setup.log')) '記録が残る'
+    Check ($script:output -match '\[admin\]') '記録に、昇格した側の分も入る'
+    $env:KINAMOCI_TEST_REGSVR_FAILS = '1'
+    $code = Install-Package @('-Report')
+    Check ($code -eq 1) "登録に失敗: 終了コード 1($code)"
+    # 偽の regsvr32 は、前の DLL の登録し直しにも失敗するので、「戻せなかった」になる
+    Check ((Get-Reports) -match '##ERROR unrecovered$') "理由: $(Get-Reports)"
+    Remove-Item Env:KINAMOCI_TEST_REGSVR_FAILS
+    $env:KINAMOCI_TEST_UAC_CANCELLED = '1'
+    $code = Install-Package @('-Report')
+    Check (($code -eq 1) -and ((Get-Reports) -match '##ERROR uac$')) "管理者の確認を断った: $(Get-Reports)"
+    Remove-Item Env:KINAMOCI_TEST_UAC_CANCELLED
+    Remove-Item Env:KINAMOCI_TEST_UNELEVATED
+
+    Write-Host '== 解除で、インストールの記録も消える'
+    Check ((Uninstall-FromEntry) -eq 0) '解除'
+    Check (-not (Test-Path -LiteralPath $installRoot)) 'インストール先が消えた'
 }
 finally {
-    Remove-Item Env:KINAMOCI_TEST_ROOT, Env:KINAMOCI_TEST_KEY, Env:KINAMOCI_TEST_REGSVR_FAILS, Env:KINAMOCI_TEST_NO_OTHER_IME -ErrorAction SilentlyContinue
+    Remove-Item Env:KINAMOCI_TEST_ROOT, Env:KINAMOCI_TEST_KEY, Env:KINAMOCI_TEST_REGSVR_FAILS, Env:KINAMOCI_TEST_NO_OTHER_IME, Env:KINAMOCI_TEST_UNELEVATED, Env:KINAMOCI_TEST_UAC_CANCELLED -ErrorAction SilentlyContinue
     Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue
     Remove-Item -Path $testKey -Recurse -Force -ErrorAction SilentlyContinue
 }
