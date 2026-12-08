@@ -3,7 +3,7 @@
 ## 流れ
 
 1. `main` にマージすると、[release-please](https://github.com/googleapis/release-please) がリリースの PR を作る(または更新する)。版と `CHANGELOG.md` は、Conventional Commits の題から決まる
-2. その PR をマージすると、タグとリリース(0.x は pre-release)ができる
+2. その PR をマージすると、タグとリリースができる(0.x でも、Pre-release にしない正式なリリース。`release-please-config.json` の `prerelease`)
 3. 同じワークフロー([release.yml](../.github/workflows/release.yml))が、Windows でビルドして、zip・`setup.exe`・`SHA256SUMS.txt`・ビルドの証明を付ける
 
 ワークフローは、リリースのページの本文の末尾に、[コード署名の方針](../README.md#コード署名の方針-code-signing-policy)へのリンクも足す。
@@ -46,6 +46,6 @@ packaging\package.ps1 -Version 0.1.0 -ThirdPartyLicenses THIRD-PARTY-LICENSES.ht
 
 ## ウィザード(Inno Setup 6.7.4)
 
-[packaging/kinamoci.iss](../packaging/kinamoci.iss) は、zip と同じ中身を一時フォルダに展開して `install.ps1` を呼ぶだけの殻。`install.ps1` の呼び方と終了コードの扱いは、[packaging/test-wizard.ps1](../packaging/test-wizard.ps1) が、偽の中身で確かめる(CI でも動く)。
+[packaging/kinamoci.iss](../packaging/kinamoci.iss) は、zip と同じ中身を一時フォルダに展開して `install.ps1` を呼ぶだけの殻。ライセンスの同意の画面の文は [packaging/wizard-license.txt](../packaging/wizard-license.txt)(`LICENSE-MIT`・`LICENSE-APACHE` を変えたら、ここも直す)。`install.ps1` の呼び方と終了コードの扱いは、[packaging/test-wizard.ps1](../packaging/test-wizard.ps1) が、偽の中身で確かめる(CI でも動く)。
 
 「アプリと機能」の項目は、ウィザードではなく `install.ps1` が作る。登録から解除までの流れは、[scripts/windows/test-install.ps1](../scripts/windows/test-install.ps1) が、偽の登録で確かめる(CI でも動く)。

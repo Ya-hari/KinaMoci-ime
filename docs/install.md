@@ -11,7 +11,7 @@
 
 ## 1. 取得して、確かめる
 
-[リリースのページ](https://github.com/Ya-hari/KinaMoci-ime/releases)から、ウィザード(`KinaMoci-<版>-setup.exe`)か zip(`KinaMoci-<版>-windows-x64.zip`)のどちらかと、`SHA256SUMS.txt` を取得します。入るものは同じです。0.x は pre-release です。
+[リリースのページ](https://github.com/Ya-hari/KinaMoci-ime/releases)から、ウィザード(`KinaMoci-<版>-setup.exe`)か zip(`KinaMoci-<版>-windows-x64.zip`)のどちらかと、`SHA256SUMS.txt` を取得します。入るものは同じです。
 
 ```powershell
 Get-FileHash .\KinaMoci-<版>-windows-x64.zip -Algorithm SHA256   # SHA256SUMS.txt の値と同じことを確かめる

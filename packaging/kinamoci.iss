@@ -39,6 +39,8 @@ ArchitecturesAllowed=x64os
 ArchitecturesInstallIn64BitMode=x64os
 MinVersion=10.0
 DisableWelcomePage=no
+; 同意の画面は、本体(MIT OR Apache-2.0)の全文。LICENSE-MIT・LICENSE-APACHE とそろっていることは test-wizard.ps1 が確かめる
+LicenseFile=wizard-license.txt
 InfoBeforeFile=wizard-info.txt
 SetupIconFile=..\assets\brand\kinamoci.ico
 WizardStyle=modern
