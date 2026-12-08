@@ -73,10 +73,18 @@ function Get-InstallChoices([string]$key = $UninstallKeyPath) {
 }
 
 # 「アプリと機能」の項目を書く(管理者で呼ぶ)。
-function Set-UninstallEntry([string]$installRoot, [string]$version, [string]$key = $UninstallKeyPath, $choices = $null) {
+# $settingsExe があれば、「アンインストール」は、その解除のモードを使う(窓を出さず、結果をメッセージで出す)。
+function Set-UninstallEntry([string]$installRoot, [string]$version, [string]$key = $UninstallKeyPath, $choices = $null, [string]$settingsExe = '') {
     $powershell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
     $uninstall = Join-Path $installRoot 'scripts\uninstall.ps1'
     $size = (Get-ChildItem -LiteralPath $installRoot -Recurse -File -ErrorAction SilentlyContinue | Measure-Object -Property Length -Sum).Sum
+    if ($settingsExe -and (Test-Path -LiteralPath $settingsExe)) {
+        $language = if ($choices) { $choices.Language } else { 'ja' }
+        $command = "`"$settingsExe`" --uninstall --lang $language"
+    } else {
+        # -Pause: 終わったときに、結果が読めるよう、Enter を待つ
+        $command = "`"$powershell`" -NoProfile -ExecutionPolicy Bypass -File `"$uninstall`" -Clean -Pause"
+    }
     $strings = [ordered]@{
         DisplayName     = 'KinaMoci'
         DisplayVersion  = $version
@@ -84,8 +92,7 @@ function Set-UninstallEntry([string]$installRoot, [string]$version, [string]$key
         URLInfoAbout    = 'https://github.com/Ya-hari/KinaMoci-ime'
         InstallLocation = $installRoot
         InstallDate     = (Get-Date -Format 'yyyyMMdd')
-        # -Pause: 終わったときに、結果が読めるよう、Enter を待つ
-        UninstallString = "`"$powershell`" -NoProfile -ExecutionPolicy Bypass -File `"$uninstall`" -Clean -Pause"
+        UninstallString = $command
     }
     $icon = Join-Path $installRoot 'kinamoci.ico'
     if (Test-Path -LiteralPath $icon) { $strings.DisplayIcon = $icon }
@@ -144,8 +151,8 @@ function Remove-InstallFiles([string]$installRoot = (Get-InstallRoot)) {
     }
     $icon = Join-Path $installRoot 'kinamoci.ico'
     if (Test-Path -LiteralPath $icon) { Remove-Item -LiteralPath $icon -Force -ErrorAction SilentlyContinue }
-    # インストールのときの記録(install.ps1 -Report)
-    Get-ChildItem -LiteralPath $installRoot -File -Filter 'install*' | Where-Object { $_.Name -eq 'install.log' -or $_.Name -like 'install-progress-*.txt' } |
+    # インストールと解除の記録(-Report)。いま書いている解除の記録は、消せないので、呼んだ側が消す
+    Get-ChildItem -LiteralPath $installRoot -File | Where-Object { $_.Name -eq 'install.log' -or $_.Name -eq 'uninstall.log' -or $_.Name -like 'install-progress-*.txt' } |
         Remove-Item -Force -ErrorAction SilentlyContinue
     if (-not (Get-ChildItem -LiteralPath $installRoot -Force)) { Remove-Item -LiteralPath $installRoot -Force -ErrorAction SilentlyContinue }
     return , $left

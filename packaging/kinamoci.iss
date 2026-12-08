@@ -7,7 +7,7 @@
 ;
 ; 昇格しない(PrivilegesRequired=lowest)。install.ps1 は、昇格する前の、使っている本人のプロセスで確認をして、
 ; 必要なところだけ昇格し直すため。ウィザード自身は、何も入れない(アンインストーラーも作らない)。
-; 「アプリと機能」の項目とスタートメニューは、install.ps1 が作る。解除は、インストール先の uninstall.ps1 が行う。
+; 「アプリと機能」の項目とスタートメニューは、install.ps1 が作る。解除は、設定画面の解除のモード(--uninstall)が、インストール先の uninstall.ps1 を動かして行う。
 ;
 ; 使い方: ISCC /DAppVersion=0.1.0 /DPackageDir=<package.ps1 が作ったフォルダ> /O<出力先> packaging\kinamoci.iss
 #ifndef AppVersion

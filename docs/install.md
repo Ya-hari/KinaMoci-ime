@@ -59,7 +59,7 @@ gh attestation verify .\KinaMoci-<版>-windows-x64.zip --repo Ya-hari/KinaMoci-i
 |---|---|
 | 状態を調べる | zip の `status.cmd` |
 | 新しい版にする | 新しい版の `setup.exe` か `install.cmd` を実行する |
-| 解除する | 「設定 > アプリ > インストールされているアプリ」で、KinaMoci の「アンインストール」(zip の `uninstall.cmd` でも同じ) |
+| 解除する | 「設定 > アプリ > インストールされているアプリ」で、KinaMoci の「アンインストール」。出るのは管理者の確認と、終わったあとの結果のメッセージだけです(失敗したときの記録は `%TEMP%\KinaMoci-uninstall.log`)。zip の `uninstall.cmd` でも解除できます |
 
 解除すると、登録、サーバーの自動起動、`%ProgramFiles%\KinaMoci` にコピーしたもの、スタートメニューの項目が消えます。使用中で消せなかったフォルダは、サインアウトか再起動のあとで、手で消せます。
 

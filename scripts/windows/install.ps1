@@ -159,6 +159,11 @@ try {
             Assert-FreeSpace $env:ProgramFiles $need
         }
         $errorCode = 'unknown'
+        # 前の解除で一時フォルダに残った、設定画面のコピー(kinamoci-settings.exe --uninstall)を消す
+        Get-ChildItem -LiteralPath $env:TEMP -Directory -Filter 'KinaMoci-uninstall-*' -ErrorAction SilentlyContinue | ForEach-Object {
+            Remove-Item -LiteralPath (Join-Path $_.FullName 'kinamoci-settings.exe') -Force -ErrorAction SilentlyContinue
+            if (-not (Get-ChildItem -LiteralPath $_.FullName -Force)) { Remove-Item -LiteralPath $_.FullName -Force -ErrorAction SilentlyContinue }
+        }
         if (-not $AllowNoMicrosoftIme -and -not (Test-MicrosoftImeAvailable)) {
             Write-Host '止めました(何も変更していません): Microsoft IME が、日本語の言語リストにありません。' -ForegroundColor Red
             Write-Host '  KinaMoci を解除したあとの戻り先がなくなり、どの入力メソッドも使えなくなるおそれがあります。'
@@ -334,7 +339,8 @@ try {
     $installRoot = Get-InstallRoot
     try {
         Copy-InstalledFiles $PSScriptRoot $installRoot
-        Set-UninstallEntry $installRoot (Get-KinaMociVersion (Join-Path $PSScriptRoot '..\..')) -choices ([pscustomobject]@{ LogonStart = $LogonStart; StartMenu = $StartMenu; Language = $Language })
+        $settingsInstalled = if ($settings) { Join-Path $dest 'kinamoci-settings.exe' } else { '' }
+        Set-UninstallEntry $installRoot (Get-KinaMociVersion (Join-Path $PSScriptRoot '..\..')) -choices ([pscustomobject]@{ LogonStart = $LogonStart; StartMenu = $StartMenu; Language = $Language }) -settingsExe $settingsInstalled
         Write-Host '「設定 > アプリ > インストールされているアプリ」から、解除できます。'
     } catch {
         Write-Host "「アプリと機能」に出せませんでした: $_(解除は、uninstall.ps1 でできます)" -ForegroundColor Yellow

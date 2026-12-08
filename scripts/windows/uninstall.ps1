@@ -5,7 +5,9 @@
 #   scripts\windows\uninstall.ps1 -Clean   # さらに、コピーしたもの・スタートメニュー・「アプリと機能」の項目も消す(使用中のものは残る)
 #   scripts\windows\uninstall.ps1 -Force   # KinaMoci 以外に使える日本語の入力メソッドがなくても、消す
 #   scripts\windows\uninstall.ps1 -Pause   # 終わったときに、Enter を待つ(「アプリと機能」から実行するとき)
-# 「アプリと機能」の「アンインストール」は、%ProgramFiles%\KinaMoci\scripts\ のこのスクリプトを、-Clean -Pause で実行する。
+#   -Report: 窓を出さずに昇格し、失敗の理由と注意を「##」の行で出す。Enter を待たない。記録は %TEMP%\KinaMoci-uninstall.log に残る。
+# 「アプリと機能」の「アンインストール」は、kinamoci-settings.exe --uninstall を実行する。それが %ProgramFiles%\KinaMoci\scripts\ の
+# このスクリプトを -Clean -Report で動かして、結果をメッセージで出す(設定画面がないときは、このスクリプトを -Clean -Pause で実行する)。
 #
 # 入力できなくならないための決まり:
 #  - 始める前に(昇格する前の、使っている本人のプロセスで)、KinaMoci 以外に使える日本語の入力メソッドがあるかを確かめる。
@@ -18,6 +20,7 @@
 #  - 登録が消えたら、ログオンのときの起動(タスクスケジューラの \KinaMoci\ と、HKCU の Run)を外して、サーバーを止める。設定(%APPDATA%\KinaMoci)は消さない
 #
 # 終了コード: 0 = 消えた / 1 = 失敗(登録が残った、など)/ 2 = 消えたが、選択中の入力メソッドの記録に注意がある
+# -Report で昇格した側だけは、親に結果を伝えるために、3 = 登録が残った / 16 以上 = 消えたが注意がある(下の $ElevatedWarnings の和)
 #
 # 注意: このファイルは「BOM 付きの UTF-8」で保存すること(install.ps1 の説明を参照)。
 param(
@@ -27,19 +30,38 @@ param(
     # 終わったときに、使っている本人のウィンドウで、Enter を待つ
     [switch]$Pause,
     # 昇格し直した側のウィンドウで動いているとき(終わったときに、結果が読めるよう、Enter を待つ。事前の確認は、昇格の前に済んでいる)
-    [switch]$Elevated
+    [switch]$Elevated,
+    # 窓を出さずに動かすとき(kinamoci-settings.exe --uninstall)
+    [switch]$Report
 )
 $ErrorActionPreference = 'Stop'
 . "$PSScriptRoot\common.ps1"
 . "$PSScriptRoot\server.ps1"
 . "$PSScriptRoot\appentry.ps1"
 
+$ReportEnabled = [bool]$Report
+# 失敗したときの理由(##ERROR)
+$errorCode = 'unknown'
+$warnings = @()
+function Add-Warning([string]$code) { if ($script:warnings -notcontains $code) { $script:warnings += $code } }
+# 昇格した側の注意は、終了コードで親に伝える(インストール先を消すので、ファイルは置かない)
+$ElevatedWarnings = [ordered]@{ leftover = 1; task = 2; startmenu = 4; entry = 8 }
+
+$elevatedLog = Join-Path (Get-InstallRoot) 'uninstall.log'
+if ($Report) {
+    $log = if ($Elevated) { $elevatedLog } else { Join-Path $env:TEMP 'KinaMoci-uninstall.log' }
+    try { Start-Transcript -LiteralPath $log -Force | Out-Null } catch { Write-Host "記録を残せません: $_" }
+}
+
 # 本人のサーバーを止める(使っている本人のプロセスで。ほかのユーザーのサーバーは、そのユーザーが止める)。
 function Stop-ServerSide {
     if (-not $script:ctl) { return }
     if ((Test-ServerRunning $script:ctl) -eq $true) {
         if (Stop-KinaMociServer $script:ctl) { Write-Host 'サーバーを止めました。' }
-        else { Write-Host 'サーバーを止められませんでした(固まっているおそれ。タスクマネージャーで kinamoci-server を終了してください)。' -ForegroundColor Yellow }
+        else {
+            Write-Host 'サーバーを止められませんでした(固まっているおそれ。タスクマネージャーで kinamoci-server を終了してください)。' -ForegroundColor Yellow
+            Add-Warning 'serverstop'
+        }
     }
 }
 
@@ -52,11 +74,14 @@ function Remove-ServerSide {
 }
 
 function Wait-Enter {
-    if ($Elevated) { Read-Host '結果を読んだら、Enter を押すと閉じます' | Out-Null }
+    if ($Elevated -and -not $Report) { Read-Host '結果を読んだら、Enter を押すと閉じます' | Out-Null }
 }
 
 function Exit-Script([int]$code) {
-    if ($Pause -and -not $Elevated) { Read-Host '結果を読んだら、Enter を押すと閉じます' | Out-Null }
+    if (-not $Elevated) {
+        foreach ($w in $script:warnings) { Send-Report 'WARN' $w }
+        if ($Pause -and -not $Report) { Read-Host '結果を読んだら、Enter を押すと閉じます' | Out-Null }
+    }
     exit $code
 }
 
@@ -65,6 +90,7 @@ function Invoke-PostCheck {
     Write-Host '--- 解除後の確認(選択中の入力メソッド)'
     # ファイル(status.ps1)は呼ばない。-Clean は、インストール先のスクリプトも消すため
     if (Test-SelectedProfile) { return 0 }
+    Add-Warning 'selected'
     Write-Host '  どの入力メソッドも使えなくなったときは、Win+Space で入力メソッドを選び直すか、Win+R で ctfmon を実行してください。'
     return 2
 }
@@ -117,6 +143,7 @@ try {
             Write-Host '  先に、Microsoft IME を足してください(「設定 > 時刻と言語 > 言語と地域 > 日本語 > 言語のオプション > キーボードの追加」、'
             Write-Host '  または、スタートメニューの「KinaMoci の復旧」の段 2)。承知のうえで進めるときは、-Force を付けてください。'
             Write-Host '  KinaMoci を止めるだけなら、%LOCALAPPDATA%\KinaMoci\disable というファイルを作ります(docs\recovery.md)。'
+            Send-Report 'ERROR' 'noime'
             Exit-Script 1
         }
     }
@@ -125,10 +152,27 @@ try {
         $argList = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$PSCommandPath`"", '-Elevated')
         if ($Clean) { $argList += '-Clean' }
         if ($Force) { $argList += '-Force' }
+        if ($Report) { $argList += '-Report' }
         # -Clean は、サーバーの実行ファイルを消すので、先に止める(動いたままだと、消せない)
         if ($Clean) { Stop-ServerSide }
-        $child = Start-Process powershell -Verb RunAs -ArgumentList $argList -Wait -PassThru
-        if ($child.ExitCode -ne 0) { Exit-Script $child.ExitCode }
+        $errorCode = 'uac'
+        $child = Start-Elevated $argList -Hidden:$Report
+        $errorCode = 'unknown'
+        $child.WaitForExit()
+        $code = $child.ExitCode
+        if ($Report) {
+            # 昇格した側の記録を、本人の記録にまとめる(注意のないときは、消されている)
+            Get-Content -LiteralPath $elevatedLog -ErrorAction SilentlyContinue | ForEach-Object { Write-Host "  [admin] $_" }
+            if ($code -ge 16) {
+                foreach ($w in $ElevatedWarnings.Keys) { if (($code - 16) -band $ElevatedWarnings[$w]) { Add-Warning $w } }
+                $code = 0
+            }
+            if ($code -ne 0) {
+                Send-Report 'ERROR' $(if ($code -eq 3) { 'register' } else { 'unknown' })
+                Exit-Script 1
+            }
+        }
+        if ($code -ne 0) { Exit-Script $code }
         Remove-ServerSide
         # 解除の後の確認は、昇格する前の、使っている本人のプロセスで行う
         if ((Invoke-PostCheck) -ne 0) { Write-RecoveryHint; Exit-Script 2 }
@@ -136,21 +180,44 @@ try {
     }
 
     if (-not $Elevated -and $Clean) { Stop-ServerSide }
+    $errorCode = 'register'
     Invoke-Unregister
+    $errorCode = 'unknown'
     try { if ((Remove-ServerTasks) -gt 0) { Write-Host 'ログオンのときの起動を外しました(タスクスケジューラの \KinaMoci\)。' } }
-    catch { Write-Host "ログオンのときの起動のタスクを消せませんでした: $_(タスクスケジューラの KinaMoci フォルダから消してください)" -ForegroundColor Yellow }
+    catch {
+        Write-Host "ログオンのときの起動のタスクを消せませんでした: $_(タスクスケジューラの KinaMoci フォルダから消してください)" -ForegroundColor Yellow
+        Add-Warning 'task'
+    }
 
     if ($Clean) {
         try { Remove-StartMenuShortcuts }
-        catch { Write-Host "スタートメニューのショートカットを消せませんでした: $_" -ForegroundColor Yellow }
+        catch {
+            Write-Host "スタートメニューのショートカットを消せませんでした: $_" -ForegroundColor Yellow
+            Add-Warning 'startmenu'
+        }
         $left = Remove-InstallFiles
         try { if (Remove-UninstallEntry) { Write-Host '「アプリと機能」の項目を消しました。' } }
-        catch { Write-Host "「アプリと機能」の項目を消せませんでした: $_" -ForegroundColor Yellow }
+        catch {
+            Write-Host "「アプリと機能」の項目を消せませんでした: $_" -ForegroundColor Yellow
+            Add-Warning 'entry'
+        }
         foreach ($p in $left) { Write-Host "使用中のため残しました: $p(サインアウトか再起動のあとで、手で消せます)" -ForegroundColor Yellow }
+        if ($left.Count -gt 0) { Add-Warning 'leftover' }
     }
     if (-not $Elevated) {
         Remove-ServerSide
         if ((Invoke-PostCheck) -ne 0) { Write-RecoveryHint; Exit-Script 2 }
+    }
+    if ($Elevated -and $Report) {
+        $mask = 0
+        foreach ($w in $warnings) { if ($ElevatedWarnings.Contains($w)) { $mask = $mask -bor $ElevatedWarnings[$w] } }
+        if ($mask -ne 0) { exit (16 + $mask) }
+        # 注意がなければ、記録は残さない。残っていると、インストール先のフォルダが消えない
+        try { Stop-Transcript | Out-Null } catch { }
+        Remove-Item -LiteralPath $elevatedLog -Force -ErrorAction SilentlyContinue
+        $root = Get-InstallRoot
+        if ((Test-Path -LiteralPath $root) -and -not (Get-ChildItem -LiteralPath $root -Force)) { Remove-Item -LiteralPath $root -Force -ErrorAction SilentlyContinue }
+        exit 0
     }
     Wait-Enter
     Exit-Script 0
@@ -158,6 +225,8 @@ try {
 catch {
     Write-Host "失敗しました: $_" -ForegroundColor Red
     Write-Host $_.ScriptStackTrace
+    if ($Elevated -and $Report -and $errorCode -eq 'register') { exit 3 }
+    Send-Report 'ERROR' $errorCode
     Wait-Enter
     Exit-Script 1
 }
