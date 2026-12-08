@@ -30,6 +30,7 @@ cargo deny check          # 依存のライセンス・入手先・脆弱性。c
 
 - 作業はブランチで行い、`main` には Pull Request でまとめます
 - コミットと Pull Request の題は [Conventional Commits](https://www.conventionalcommits.org/ja/) の形にします(`feat(core): ...`、`fix(windows): ...`、`docs: ...` など)。説明は日本語で構いません
+- CI は、変わったファイルを見て、要るジョブだけを動かします([classify-changes.sh](.github/scripts/classify-changes.sh))。マージに必要なのは、`ci-ok` と `attribution` です
 - `scripts/windows/` の PowerShell は、BOM 付きの UTF-8 で保存します(Windows PowerShell 5.1 のため。CI が確かめます)
 - IME の登録・解除は、普段使いの PC で試さないでください。手順は [docs/windows-safety-checklist.md](docs/windows-safety-checklist.md) です
 

@@ -1,0 +1,37 @@
+#!/usr/bin/env bash
+# 変わったファイル(1 行に 1 つ)を標準入力から読んで、どのジョブを動かすかを「名前=true|false」で出す。
+# 分類できないファイルがあれば、全部動かす。条件を変えたら、test-classify-changes.sh も直す。
+set -euo pipefail
+
+rust=false scripts=false installer=false deps=false codeql_rust=false
+
+all() { rust=true scripts=true installer=true deps=true; }
+
+while IFS= read -r f || [ -n "$f" ]; do
+  [ -n "$f" ] || continue
+
+  # CodeQL の Rust の解析は、Rust のコードと依存が変わったときだけ(解析の仕組み自体を変えたときも)
+  case "$f" in
+    *.rs | Cargo.toml | */Cargo.toml | Cargo.lock | */Cargo.lock | .github/workflows/codeql.yml | .github/scripts/*)
+      codeql_rust=true ;;
+  esac
+
+  # 上から順に、最初に当てはまったものを使う
+  case "$f" in
+    .github/workflows/ci.yml | .github/scripts/*) all ;;
+    .github/*) ;;
+    experiments/*) ;; # ワークスペースの外で、CI は扱わない
+    Cargo.toml | */Cargo.toml | Cargo.lock) rust=true deps=true ;;
+    deny.toml | about.toml) deps=true ;;
+    packaging/check-version-info.ps1) rust=true scripts=true installer=true ;; # test (windows) も使う
+    packaging/* | scripts/windows/*) scripts=true installer=true ;;
+    assets/brand/kinamoci.ico | assets/brand/icons/*) installer=true ;; # setup.exe の画像
+    # data/ と sources.toml は、テストが読む
+    crates/* | build-support/* | data/* | .cargo/* | rustfmt.toml | sources.toml | *.rs | *.slint) rust=true ;;
+    *.md | docs/* | assets/* | LICENSE-* | scripts/fetch/* | scripts/corpus/*) ;;
+    .gitignore | renovate.json | release-please-config.json | .release-please-manifest.json) ;;
+    *) all ;;
+  esac
+done
+
+printf '%s\n' "rust=$rust" "scripts=$scripts" "installer=$installer" "deps=$deps" "codeql_rust=$codeql_rust"

@@ -22,7 +22,7 @@
 
 ## リリースの PR の CI
 
-既定のトークン(`GITHUB_TOKEN`)で作った PR の CI は、承認待ちになる。PR の画面の「Approve workflows to run」を押すと動く(release-please が PR を更新するたび)。
+既定のトークン(`GITHUB_TOKEN`)で作った PR の CI は、承認待ちになる。PR の画面の「Approve workflows to run」を押すと動く(release-please が PR を更新するたび)。マージには `ci-ok` と `attribution` の成功が要るので、押さないとマージできない。
 
 押すのをやめたいときは、fine-grained の個人アクセストークンを作り、シークレット `RELEASE_PLEASE_TOKEN` に入れる(ワークフローは、あれば使う)。
 
