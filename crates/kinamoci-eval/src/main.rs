@@ -17,6 +17,7 @@ mod coverage;
 mod learn;
 mod memory;
 mod metrics;
+mod predicting;
 mod testset;
 mod timing;
 mod typing;
@@ -144,6 +145,19 @@ struct Cli {
     /// `--typing` で、続くこの数の問題をつないで、長い入力にする
     #[arg(long, default_value_t = 1)]
     typing_join: usize,
+
+    /// 読みを 1 文字ずつ打ったことにして、予測変換を測る(`--lm` が要る)。
+    /// 正解率の表は出さない。読みや表記も出さない
+    #[arg(long, requires = "lm")]
+    predict: bool,
+
+    /// `--predict` で、一度に出す予測の数
+    #[arg(long, default_value_t = 3)]
+    predict_limit: usize,
+
+    /// `--predict` で、次の語がこの確率より高ければ、つなげて 1 件にする(1 なら、つなげない)
+    #[arg(long, default_value_t = kinamoci_core::predict::CHAIN)]
+    predict_chain: f64,
 
     /// メモリの内訳(ヒープ等・mmap したファイル)を、言語モデルを開く前後と、評価のあとに出す(Linux)
     #[arg(long)]
@@ -378,6 +392,19 @@ fn main() -> Result<(), Box<dyn Error>> {
         print!(
             "{}",
             typing::report(&converter, &cases, cli.typing_fix_over, cli.typing_keep)
+        );
+        return Ok(());
+    }
+    if cli.predict {
+        if let Some(model) = model {
+            let weight = cli.lm_weight.last().copied().unwrap_or(1.0);
+            if !converter.attach_language_model(model, weight) {
+                return Err("言語モデルを使えません".into());
+            }
+        }
+        print!(
+            "{}",
+            predicting::report(&converter, &cases, cli.predict_limit, cli.predict_chain)
         );
         return Ok(());
     }
