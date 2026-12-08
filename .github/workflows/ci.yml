@@ -54,6 +54,14 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - run: cargo test --workspace
+      - name: 実行ファイルと DLL に、版の情報(製品名・版・説明・著作権)が入っていることを確かめる
+        if: matrix.os == 'windows-latest'
+        shell: powershell
+        run: |
+          cargo build -p kinamoci-tsf -p kinamoci-server -p kinamoci-settings
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $version = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"' | Select-Object -First 1).Matches[0].Groups[1].Value
+          packaging/check-version-info.ps1 -Version $version -Dir target/debug
       - name: PowerShell スクリプトの構文を、Windows PowerShell 5.1 で確かめる(BOM なしの UTF-8 だと、日本語が化けて構文エラーになる)
         if: matrix.os == 'windows-latest'
         shell: powershell

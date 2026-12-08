@@ -12,6 +12,8 @@
 
 版は、`Cargo.toml` の `workspace.package.version` と、`Cargo.lock` の KinaMoci の crate を、release-please が書き換える。
 
+実行ファイル・DLL・`setup.exe` のプロパティ(製品名・版・説明・著作権)も、この版から自動で入る([version_info.rs](../build-support/version_info.rs) と `kinamoci.iss`)。そろっていないと、[check-version-info.ps1](../packaging/check-version-info.ps1) が CI とパッケージの作成を止める。コード署名の条件なので、実行ファイルを足すときは、ここにも足す。
+
 ## 最初に必要な、リポジトリの設定
 
 - 「Settings > Actions > General」の「Allow GitHub Actions to create and approve pull requests」を有効にする
