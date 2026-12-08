@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.1.1](https://github.com/Ya-hari/KinaMoci-ime/compare/v0.1.0...v0.1.1) (2026-12-08)
+
+
+### 修正
+
+* **tsf:** 候補ウィンドウの右下を「候補 3/11」の形にする ([#65](https://github.com/Ya-hari/KinaMoci-ime/issues/65)) ([48a2446](https://github.com/Ya-hari/KinaMoci-ime/commit/48a2446310bae85ba02b020efe47539073be4714))
+* セットアップにライセンスの同意の画面を足し、リリースを Pre-release にしない ([#70](https://github.com/Ya-hari/KinaMoci-ime/issues/70)) ([c956549](https://github.com/Ya-hari/KinaMoci-ime/commit/c95654999bf90b3567c13e7d8191c22b6acc928d))
+* 実行ファイルとインストーラーに、製品名・版・説明・著作権を入れる ([#64](https://github.com/Ya-hari/KinaMoci-ime/issues/64)) ([2540132](https://github.com/Ya-hari/KinaMoci-ime/commit/2540132578f163f373c6d5823ef7fe9f12162558))
+* 続いた英字を1つの文節にし、数字と記号も Space で変換できるようにする ([#67](https://github.com/Ya-hari/KinaMoci-ime/issues/67)) ([bc86341](https://github.com/Ya-hari/KinaMoci-ime/commit/bc863417873ca324f538c625ddde3336871b1cde))
+
 ## 0.1.0 (2026-12-07)
 
 
