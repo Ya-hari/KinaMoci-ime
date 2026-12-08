@@ -79,6 +79,12 @@ if ($Report) {
     try { Start-Transcript -LiteralPath $log -Force | Out-Null } catch { Write-Host "記録を残せません: $_" }
 }
 
+# プログラムの 1 つをコピーして、記録の欄に出す
+function Copy-Program([string]$src, [string]$dest) {
+    $what = if (Copy-FileAtomic $src $dest) { 'copied' } else { 'same' }
+    Send-Report 'LOG' "$what $(Split-Path -Leaf $dest)"
+}
+
 function Wait-Enter {
     if ($Elevated -and -not $Report) { Read-Host '結果を読んだら、Enter を押すと閉じます' | Out-Null }
 }
@@ -132,6 +138,7 @@ function Complete-Install([int]$code) {
     Send-Report 'STEP' 'server'
     if (Start-KinaMociServer $installed.Server $installed.Ctl) {
         Write-Host "サーバーが動いています: $((Invoke-Ctl $installed.Ctl @('status')).Output)" -ForegroundColor Green
+        Send-Report 'LOG' 'server-running'
         exit 0
     }
     Write-Host 'サーバーが、動きませんでした。変換はできません(ひらがなで打てます)。%LOCALAPPDATA%\KinaMoci\log\server.log を見てください。' -ForegroundColor Yellow
@@ -157,7 +164,9 @@ try {
             if (Test-Path -LiteralPath $settingsSource) { $need += (Get-Item -LiteralPath $settingsSource).Length }
             $errorCode = 'space'
             Assert-FreeSpace $env:ProgramFiles $need
+            Send-Report 'LOG' 'check-space'
         }
+        Send-Report 'LOG' 'check-files'
         $errorCode = 'unknown'
         if (-not $AllowNoMicrosoftIme -and -not (Test-MicrosoftImeAvailable)) {
             Write-Host '止めました(何も変更していません): Microsoft IME が、日本語の言語リストにありません。' -ForegroundColor Red
@@ -167,6 +176,7 @@ try {
             Send-Report 'ERROR' 'noime'
             exit 1
         }
+        if (-not $AllowNoMicrosoftIme) { Send-Report 'LOG' 'check-ime' }
         if (-not $NoServer) {
             # 動いているサーバーは、辞書を開いたままなので、置き換える前に止める(止めるのは、本人のサーバーだけ。ほかのユーザーのサーバーは、そのユーザーが止める)
             $oldServer = (Get-InstalledServerPaths).Server
@@ -180,6 +190,7 @@ try {
                     exit 1
                 }
                 $serverWasRunning = $true
+                Send-Report 'LOG' 'server-stopped'
             }
         }
     }
@@ -247,17 +258,19 @@ try {
     $hadRegistration = [bool]($before.Com -or $before.Tip)
     $oldDll = if ($before.DllExists) { $before.DllPath } else { $null }
 
+    # ここまで来たのは、管理者の確認が通ったあと
+    Send-Report 'LOG' 'admin-ok'
     Send-Report 'STEP' 'copy'
     $errorCode = 'copy'
     New-Item -ItemType Directory -Force $dest | Out-Null
     try {
         # 同じ版を入れ直すと、コピー先は同じフォルダになる。解除のあとでも、アプリが DLL を読み込んだままのことがあり、
         # 使用中のファイルは上書きできないので、同じ内容なら書かない
-        [void](Copy-FileAtomic $Dll $target)
+        Copy-Program $Dll $target
         if (-not $NoServer) {
-            [void](Copy-FileAtomic $Server (Join-Path $dest 'kinamoci-server.exe'))
-            [void](Copy-FileAtomic $Ctl (Join-Path $dest 'kinamoci-ctl.exe'))
-            if ($settings) { [void](Copy-FileAtomic $settings (Join-Path $dest 'kinamoci-settings.exe')) }
+            Copy-Program $Server (Join-Path $dest 'kinamoci-server.exe')
+            Copy-Program $Ctl (Join-Path $dest 'kinamoci-ctl.exe')
+            if ($settings) { Copy-Program $settings (Join-Path $dest 'kinamoci-settings.exe') }
             $copiedData = Sync-ServerData $DataDir $dataDest
         }
     } catch {
@@ -320,13 +333,20 @@ try {
     }
 
     Write-Host "登録しました: $target" -ForegroundColor Green
+    # ここに来るのは、Test-RegistrationComplete が 4 つともそろっていると確かめたあと
+    foreach ($item in 'reg-com', 'reg-tip', 'reg-profile', 'reg-category') { Send-Report 'LOG' $item }
     $errorCode = 'unknown'
     Send-Report 'STEP' 'finish'
     if (-not $NoServer) {
         # 失敗しても、登録はそのまま(本人のプロセスが、Run に登録する)
         try {
-            if ($LogonStart -eq 'on') { Register-ServerTask (Join-Path (Split-Path -Parent $target) 'kinamoci-server.exe') $UserSid }
-            else { Remove-ServerTask $UserSid }
+            if ($LogonStart -eq 'on') {
+                Register-ServerTask (Join-Path (Split-Path -Parent $target) 'kinamoci-server.exe') $UserSid
+                Send-Report 'LOG' 'task-on'
+            } else {
+                Remove-ServerTask $UserSid
+                Send-Report 'LOG' 'task-off'
+            }
         }
         catch { Write-Host "ログオンのときの起動のタスクを、変えられませんでした: $_" -ForegroundColor Yellow }
     }
@@ -336,13 +356,18 @@ try {
         Copy-InstalledFiles $PSScriptRoot $installRoot
         Set-UninstallEntry $installRoot (Get-KinaMociVersion (Join-Path $PSScriptRoot '..\..')) -choices ([pscustomobject]@{ LogonStart = $LogonStart; StartMenu = $StartMenu; Language = $Language })
         Write-Host '「設定 > アプリ > インストールされているアプリ」から、解除できます。'
+        Send-Report 'LOG' 'entry'
     } catch {
         Write-Host "「アプリと機能」に出せませんでした: $_(解除は、uninstall.ps1 でできます)" -ForegroundColor Yellow
         Send-Report 'WARN' 'entry'
     }
     # 「KinaMoci の復旧」は、打てなくなったときの戻り道なので、常に出す
     $settingsExe = if ($StartMenu -eq 'on') { Join-Path $dest 'kinamoci-settings.exe' } else { $null }
-    try { Set-StartMenuShortcuts $installRoot $settingsExe }
+    try {
+        Set-StartMenuShortcuts $installRoot $settingsExe
+        Send-Report 'LOG' 'shortcut-recovery'
+        if ($settingsExe -and (Test-Path -LiteralPath $settingsExe)) { Send-Report 'LOG' 'shortcut-settings' }
+    }
     catch {
         Write-Host "スタートメニューのショートカットを作れませんでした: $_" -ForegroundColor Yellow
         Send-Report 'WARN' 'startmenu'

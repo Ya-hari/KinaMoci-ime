@@ -85,8 +85,9 @@ function Install-Package([string[]]$extra = @()) {
     return Invoke-Child ($a + $extra)
 }
 
-# setup.exe が読む「##」の行
-function Get-Reports { return @($script:output -split "`r?`n" | Where-Object { $_ -like '##*' }) -join ', ' }
+# setup.exe が読む「##」の行。Get-Reports は、段階・注意・失敗の理由。Get-Details は、記録の欄の行と辞書の番号
+function Get-Reports { return @($script:output -split "`r?`n" | Where-Object { $_ -match '^##(STEP|WARN|ERROR) ' }) -join ', ' }
+function Get-Details { return @($script:output -split "`r?`n" | Where-Object { $_ -match '^##(LOG|DATA) ' } | ForEach-Object { $_ -replace '^##', '' }) -join ', ' }
 
 # 「アプリと機能」の項目の UninstallString を、そのまま使う(-Pause を除くと、入力を待たない)
 function Uninstall-FromEntry([string[]]$extra = @(), [string]$stdin = $null, [switch]$KeepPause) {
@@ -213,6 +214,12 @@ try {
     Check ((Get-Reports) -eq '##STEP check, ##STEP admin, ##STEP copy, ##STEP register, ##STEP finish, ##WARN logonrun, ##STEP server') "段階: $(Get-Reports)"
     Check (Test-Path -LiteralPath (Join-Path $tmp 'KinaMoci-setup.log')) '記録が残る'
     Check ($script:output -match '\[admin\]') '記録に、昇格した側の分も入る'
+    $details = Get-Details
+    foreach ($line in 'LOG check-files', 'LOG check-ime', 'LOG admin-ok', 'LOG same kinamoci_tsf.dll', 'DATA 1/4, LOG same base-mozc.kmdic', 'DATA 4/4, LOG same lm.kmlm',
+        'LOG reg-com, LOG reg-tip, LOG reg-profile, LOG reg-category', 'LOG task-on', 'LOG entry', 'LOG shortcut-recovery, LOG shortcut-settings', 'LOG server-running') {
+        Check ($details.Contains($line)) "記録の欄: $line"
+    }
+    if ($script:failed) { Write-Host $details }
     $env:KINAMOCI_TEST_REGSVR_FAILS = '1'
     $code = Install-Package @('-Report')
     Check ($code -eq 1) "登録に失敗: 終了コード 1($code)"
