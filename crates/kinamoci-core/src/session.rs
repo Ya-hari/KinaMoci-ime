@@ -489,6 +489,8 @@ fn split_clauses(
             let prev = clauses.last().map(|c| (c.surface(), c.reading.as_str()));
             learning.promote(prev, &clause.reading, &mut clause.candidates);
         }
+        // 登録した語は、学習より上
+        converter.promote_user(&clause.reading, &mut clause.candidates);
         clauses.push(clause);
     }
     clauses
@@ -542,6 +544,7 @@ fn single_clause(converter: &Converter, reading: &str, learning: Option<&Learnin
     if let Some(learning) = learning {
         learning.promote(None, reading, &mut candidates);
     }
+    converter.promote_user(reading, &mut candidates);
     Clause {
         reading: reading.to_string(),
         candidates,
@@ -1986,6 +1989,32 @@ mod tests {
             key(s, Key::Space, Some(engine));
         }
         key(s, Key::Enter, Some(engine)).committed.unwrap()
+    }
+
+    #[test]
+    fn a_registered_word_is_first_even_over_learning() {
+        use crate::userdict::{Pos, UserDictionary, UserWord};
+        let engine = mini();
+        let mut dictionary = UserDictionary::new();
+        dictionary.add(UserWord {
+            reading: "きょう".into(),
+            surface: "KYO".into(),
+            pos: Pos::Noun,
+            memo: String::new(),
+            day: 0,
+        });
+        engine.set_user_dictionary(Arc::new(std::sync::RwLock::new(dictionary)));
+        let shared = shared_learning();
+        let mut s = learning_session(&shared);
+        // 学習で「京」を選んでも、登録した語が上
+        for _ in 0..3 {
+            type_str(&mut s, "kyou", Some(&engine));
+            key(&mut s, Key::Space, Some(&engine));
+            key(&mut s, Key::Space, Some(&engine));
+            key(&mut s, Key::Space, Some(&engine));
+            key(&mut s, Key::Enter, Some(&engine));
+        }
+        assert_eq!(convert_kyou(&mut s, &engine, 0), "KYO");
     }
 
     #[test]

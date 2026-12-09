@@ -13,6 +13,7 @@ use kinamoci_dict::{Connection, Dictionary};
 
 use crate::lattice::{Lattice, Node, Origin, UnknownWord};
 use crate::penalty::{Penalties, PosKinds};
+use crate::userdict::{Pos, SharedUserDictionary};
 
 /// 文の始め・終わり(BOS/EOS)の品詞 ID。Mozc の id.def でも 0。
 pub const BOS_EOS_ID: u16 = 0;
@@ -22,6 +23,52 @@ pub const UNKNOWN_POS_NAME: &str = "名詞,一般,*,*,*,*,*";
 
 /// 辞書にない読みの、1文字あたりのコスト。
 pub const UNKNOWN_COST: i16 = 10000;
+
+/// ユーザー辞書の語を、ラティスに置くときのコスト。辞書の語(2000〜9000 くらい)より、ずっと小さくして、選ばれやすくする。
+pub const USER_WORD_COST: i16 = 0;
+
+/// ユーザー辞書の品詞の、連接表での ID。
+#[derive(Debug, Clone, Copy)]
+struct UserPosIds {
+    noun: u16,
+    person: u16,
+    place: u16,
+    org: u16,
+}
+
+impl UserPosIds {
+    /// 連接表の品詞の一覧から、名前の頭が合う最初のものを探す。なければ名詞(それもなければ `fallback`)。
+    fn from_connection(connection: &Connection, fallback: u16) -> UserPosIds {
+        let find = |prefix: &str| {
+            (0..connection.pos_name_count())
+                .map(|id| id as u16)
+                .find(|&id| {
+                    connection
+                        .pos_name(id)
+                        .is_some_and(|n| n.starts_with(prefix))
+                })
+        };
+        let noun = find("名詞,一般,").unwrap_or(fallback);
+        UserPosIds {
+            noun,
+            person: find("名詞,固有名詞,人名,一般").unwrap_or(noun),
+            place: find("名詞,固有名詞,地域,一般").unwrap_or(noun),
+            org: find("名詞,固有名詞,組織").unwrap_or(noun),
+        }
+    }
+
+    /// 品詞の (左 ID, 右 ID)。
+    fn ids(&self, pos: Pos) -> (u16, u16) {
+        let id = match pos {
+            Pos::Person => self.person,
+            Pos::Place => self.place,
+            Pos::Org => self.org,
+            Pos::Ids { left, right } => return (left, right),
+            Pos::Noun | Pos::Short | Pos::Emoticon | Pos::Other => self.noun,
+        };
+        (id, id)
+    }
+}
 
 /// 変換器を作るときのエラー。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -88,6 +135,10 @@ pub struct Converter {
     pos_kinds: PosKinds,
     /// 算用数字の品詞 ID(品詞の一覧になければ `None`)
     number_id: Option<u16>,
+    /// ユーザー辞書の品詞(名詞・人名・地名・組織)の ID
+    user_pos: UserPosIds,
+    /// 利用者のユーザー辞書。あとから 1 度だけ付ける(中身は、共有していて、登録のたびに変わる)
+    user_dictionary: OnceLock<SharedUserDictionary>,
     /// 並べ替えに使う言語モデルと重み。あとから 1 度だけ付ける(`crate::rerank`)
     pub(crate) language_model: OnceLock<(NgramModel, f64)>,
 }
@@ -132,6 +183,8 @@ impl Converter {
                         .pos_name(id)
                         .is_some_and(|name| name.starts_with("名詞,数,アラビア数字"))
                 }),
+            user_pos: UserPosIds::from_connection(&connection, unknown.left_id),
+            user_dictionary: OnceLock::new(),
             dictionaries,
             connection,
             unknown,
@@ -185,7 +238,51 @@ impl Converter {
             Lattice::build_filtered(reading, &self.dictionaries, self.unknown, &|_| true);
         lattice.isolate_runs(self.number_id, self.unknown);
         self.add_penalties(&mut lattice);
+        self.add_user_words(&mut lattice);
         lattice
+    }
+
+    /// ユーザー辞書を付ける(1 度だけ。2 度目以降は `false`)。付けると、`lattice` が、登録した語を節点に足す。
+    pub fn set_user_dictionary(&self, shared: SharedUserDictionary) -> bool {
+        self.user_dictionary.set(shared).is_ok()
+    }
+
+    /// 文節の読みが登録した語と同じなら、その表記を、候補の先頭に出す([`UserDictionary::promote`])。
+    pub fn promote_user(&self, reading: &str, candidates: &mut Vec<String>) -> bool {
+        let Some(shared) = self.user_dictionary.get() else {
+            return false;
+        };
+        shared
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .promote(reading, candidates)
+    }
+
+    /// 登録した語を、とても選ばれやすいコスト([`USER_WORD_COST`])で、節点に足す。
+    fn add_user_words(&self, lattice: &mut Lattice) {
+        let Some(shared) = self.user_dictionary.get() else {
+            return;
+        };
+        let user = shared.read().unwrap_or_else(|e| e.into_inner());
+        if user.is_empty() {
+            return;
+        }
+        let chars: Vec<char> = lattice.reading(0, lattice.len()).chars().collect();
+        for start in 0..chars.len() {
+            for (len, word) in user.words_at(&chars, start) {
+                let (left_id, right_id) = self.user_pos.ids(word.pos);
+                lattice.add_node(Node {
+                    start,
+                    end: start + len,
+                    surface: word.surface.clone(),
+                    left_id,
+                    right_id,
+                    cost: USER_WORD_COST,
+                    penalty: 0,
+                    origin: Origin::User,
+                });
+            }
+        }
     }
 
     /// 表記が `keep` に合う辞書の語だけで、読みのラティスを作る([`Lattice::build_filtered`])。
@@ -513,5 +610,48 @@ mod tests {
         // 候補にも、「二」が先頭に出ない
         let first = converter.nbest("ｃｏｒｅに", 5)[0].text();
         assert_eq!(first, "coreに");
+    }
+
+    fn with_user_words(words: &[(&str, &str)]) -> Converter {
+        use crate::userdict::{UserDictionary, UserWord};
+        let converter = mini();
+        let mut dictionary = UserDictionary::new();
+        for &(reading, surface) in words {
+            assert!(dictionary.add(UserWord {
+                reading: reading.into(),
+                surface: surface.into(),
+                pos: Pos::Noun,
+                memo: String::new(),
+                day: 0,
+            }));
+        }
+        let shared = std::sync::Arc::new(std::sync::RwLock::new(dictionary));
+        assert!(converter.set_user_dictionary(shared));
+        converter
+    }
+
+    #[test]
+    fn registered_words_come_first_and_enter_the_lattice() {
+        // 辞書にない語も、文の中で使われる
+        let converter = with_user_words(&[("きなもち", "KinaMoci")]);
+        assert_eq!(
+            converter.convert("きなもちです").segments[0].surface,
+            "KinaMoci"
+        );
+        // 辞書にある読みでも、登録した語が 1 位
+        let converter = with_user_words(&[("きょう", "KYO")]);
+        assert_eq!(converter.convert("きょう").text(), "KYO");
+        let mut candidates = vec!["今日".to_string(), "京".to_string()];
+        assert!(converter.promote_user("きょう", &mut candidates));
+        assert_eq!(candidates[0], "KYO");
+        assert!(!converter.promote_user("きょうと", &mut candidates));
+    }
+
+    #[test]
+    fn without_a_user_dictionary_nothing_changes() {
+        let converter = mini();
+        let mut candidates = vec!["今日".to_string()];
+        assert!(!converter.promote_user("きょう", &mut candidates));
+        assert_eq!(converter.convert("きょう").text(), "今日");
     }
 }
