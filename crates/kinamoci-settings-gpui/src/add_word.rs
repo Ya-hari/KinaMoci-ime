@@ -1,6 +1,7 @@
 //! ユーザー辞書の「単語を登録する」窓の、起動の指定と、入力の検査(設計は #83)。
 //!
-//! 窓は、設定のプログラムを `--add-word [--reading <読み>]` で開いたときだけ出る(`add_word_window.rs`)。
+//! 窓は、設定のプログラムを `--register-word <読み>` で開いたときだけ出る(`add_word_window.rs`)。
+//! 入力中の Ctrl+F7 で、サーバーがこの形で開く(core #104)。読みは、省いてもよい(空の読みで開く)。
 //! 設定の画面は作らず、この小さな窓だけを出す。
 
 use std::ffi::OsString;
@@ -23,16 +24,12 @@ pub struct Request {
     pub reading: String,
 }
 
-/// 引数に `--add-word` があれば、登録の窓の指定を返す。`--reading` の次が読み。
+/// 引数に `--register-word` があれば、登録の窓の指定を返す。次の引数が読み(`--` で始まるものは、読みとしない)。
 pub fn from_args(args: impl Iterator<Item = OsString>) -> Option<Request> {
     let args: Vec<String> = args.map(|a| a.to_string_lossy().into_owned()).collect();
-    if !args.iter().any(|a| a == "--add-word") {
-        return None;
-    }
+    let at = args.iter().position(|a| a == "--register-word")?;
     let reading = args
-        .iter()
-        .position(|a| a == "--reading")
-        .and_then(|i| args.get(i + 1))
+        .get(at + 1)
         .filter(|r| !r.starts_with("--"))
         .map(|r| r.trim().to_string())
         .unwrap_or_default();
@@ -86,11 +83,13 @@ mod tests {
     }
 
     #[test]
-    fn the_window_opens_only_with_add_word() {
+    fn the_window_opens_only_with_register_word() {
         assert_eq!(args(&[]), None);
         assert_eq!(args(&["--page", "usage"]), None);
+        // 前の合図(--add-word)は、もう使わない
+        assert_eq!(args(&["--add-word", "--reading", "きなこ"]), None);
         assert_eq!(
-            args(&["--add-word"]),
+            args(&["--register-word"]),
             Some(Request {
                 reading: String::new()
             })
@@ -100,18 +99,15 @@ mod tests {
     #[test]
     fn the_reading_is_taken_from_the_next_argument() {
         assert_eq!(
-            args(&["--add-word", "--reading", " きなこ "])
+            args(&["--register-word", " きなこ "]).unwrap().reading,
+            "きなこ"
+        );
+        assert_eq!(args(&["--register-word", "--page"]).unwrap().reading, "");
+        assert_eq!(
+            args(&["--page", "about", "--register-word", "きなこ"])
                 .unwrap()
                 .reading,
             "きなこ"
-        );
-        // 読みが抜けているときは、空のまま開く
-        assert_eq!(args(&["--add-word", "--reading"]).unwrap().reading, "");
-        assert_eq!(
-            args(&["--add-word", "--reading", "--page"])
-                .unwrap()
-                .reading,
-            ""
         );
     }
 

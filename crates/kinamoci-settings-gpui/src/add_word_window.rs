@@ -1,7 +1,7 @@
-//! ユーザー辞書の「単語を登録する」窓(`--add-word`)。設定の画面は出さない、小さな窓。
+//! ユーザー辞書の「単語を登録する」窓(`--register-word <読み>`)。設定の画面は出さない、小さな窓。
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -19,8 +19,8 @@ pub fn run(request: Request) {
             theme::apply(cx);
             let options = theme::window_options(
                 "単語を登録",
-                size(px(440.), px(330.)),
-                size(px(380.), px(310.)),
+                size(px(440.), px(360.)),
+                size(px(380.), px(340.)),
                 cx,
             );
             gpui_kit::open_window(options, cx, move |window, cx| {
@@ -67,21 +67,24 @@ impl AddWordView {
         };
         first.update(cx, |state, cx| state.focus(window, cx));
 
-        // Enter で登録する(変換の途中の Enter は、入力欄が確定に使うので、ここには来ない想定。実機では未確認)
-        for input in [&reading, &surface] {
-            cx.subscribe_in(input, window, |view, _, event: &InputEvent, window, cx| {
-                if matches!(event, InputEvent::PressEnter { .. }) {
-                    view.register(window, cx);
-                }
-            })
-            .detach();
-        }
         Self {
             reading,
             surface,
             part: 0,
             message: None,
         }
+    }
+
+    /// どちらかの入力欄が、変換の途中(下線つきの文字がある)か。
+    fn composing(&self, cx: &App) -> bool {
+        self.reading.read(cx).is_composing() || self.surface.read(cx).is_composing()
+    }
+
+    /// どちらかの入力欄に、キーボードの焦点があるか(ボタンに焦点があるときの Enter は、ボタンのもの)。
+    fn input_focused(&self, window: &Window, cx: &App) -> bool {
+        [&self.reading, &self.surface]
+            .iter()
+            .any(|input| input.read(cx).focus_handle(cx).is_focused(window))
     }
 
     fn register(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
@@ -140,9 +143,17 @@ impl Render for AddWordView {
             .gap(px(14.))
             .bg(theme::main())
             .text_color(theme::text())
-            .on_key_down(cx.listener(|_, event: &KeyDownEvent, window, _| {
-                if event.keystroke.key == "escape" {
+            // Enter・Esc は、変換の途中(入力欄が下線つきの文字を持っている間)は、IME のものなので、何もしない。
+            // 入力欄の `PressEnter` は、変換の確定の Enter でも出うるので使わず、キーが来た時点の様子で決める
+            .capture_key_down(cx.listener(|view, event: &KeyDownEvent, window, cx| {
+                let key = event.keystroke.key.as_str();
+                if (key != "enter" && key != "escape") || view.composing(cx) {
+                    return;
+                }
+                if key == "escape" {
                     window.remove_window();
+                } else if view.input_focused(window, cx) {
+                    view.register(window, cx);
                 }
             }))
             .child(

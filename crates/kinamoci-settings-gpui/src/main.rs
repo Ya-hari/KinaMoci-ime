@@ -18,7 +18,7 @@ fn main() {
     if let Some(request) = uninstall::from_args(std::env::args_os().skip(1)) {
         std::process::exit(uninstall::run(&request));
     }
-    // ユーザー辞書の「単語を登録する」窓だけを開く(#83)
+    // ユーザー辞書の「単語を登録する」窓だけを開く(`--register-word <読み>`。#83、core #104)
     if let Some(request) = add_word::from_args(std::env::args_os().skip(1)) {
         add_word_window::run(request);
         return;
