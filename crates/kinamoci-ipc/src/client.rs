@@ -13,8 +13,10 @@ use serde_json::Value;
 
 use crate::framing::{FrameError, read_message, write_message};
 use crate::protocol::{
-    EffectiveSettings, ErrorBody, HelloParams, HelloResult, PROTOCOL_VERSION, ReloadResult,
-    Request, RequestMessage, ResponseMessage, Status,
+    AddUserWordsParams, AddUserWordsResult, EffectiveSettings, ErrorBody, HelloParams, HelloResult,
+    PROTOCOL_VERSION, ReloadResult, RemoveUserWordsParams, RemoveUserWordsResult, Request,
+    RequestMessage, ResponseMessage, Status, UpdateUserWordParams, UserWordInfo, UserWordKey,
+    UserWordList,
 };
 use crate::settings::{Loaded, Settings};
 
@@ -214,6 +216,42 @@ impl<T: Read + Write> ControlClient<T> {
     /// 学習を、全部忘れさせる。
     pub fn clear_learning(&mut self) -> Result<(), ClientError> {
         self.call(&Request::ClearLearning).map(|_| ())
+    }
+
+    /// ユーザー辞書の一覧(登録の古い順)。
+    pub fn list_user_words(&mut self) -> Result<Vec<UserWordInfo>, ClientError> {
+        let list: UserWordList = self.call_typed(&Request::ListUserWords)?;
+        Ok(list.words)
+    }
+
+    /// ユーザー辞書に足す。
+    pub fn add_user_words(
+        &mut self,
+        words: Vec<UserWordInfo>,
+    ) -> Result<AddUserWordsResult, ClientError> {
+        self.call_typed(&Request::AddUserWords(AddUserWordsParams { words }))
+    }
+
+    /// ユーザー辞書の 1 語を直す。元の語がなければ、サーバーのエラー。
+    pub fn update_user_word(
+        &mut self,
+        reading: &str,
+        surface: &str,
+        word: UserWordInfo,
+    ) -> Result<(), ClientError> {
+        self.call(&Request::UpdateUserWord(UpdateUserWordParams {
+            reading: reading.to_string(),
+            surface: surface.to_string(),
+            word,
+        }))
+        .map(|_| ())
+    }
+
+    /// ユーザー辞書から消す。消した数を返す。
+    pub fn remove_user_words(&mut self, words: Vec<UserWordKey>) -> Result<usize, ClientError> {
+        let result: RemoveUserWordsResult =
+            self.call_typed(&Request::RemoveUserWords(RemoveUserWordsParams { words }))?;
+        Ok(result.removed)
     }
 
     /// サーバーを終了させる。

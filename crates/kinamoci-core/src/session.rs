@@ -43,6 +43,8 @@ pub enum Key {
     PageDown,
     /// 入力モードの切り替え(半角/全角キー)。どのモードでも、どの状態でも、IME が受け取る
     ToggleMode,
+    /// F7(Ctrl+F7 は、ユーザー辞書への登録。Ctrl なしは、`Other` と同じ)
+    F7,
     /// 上のどれでもない、文字の出ないキー(ファンクションキーなど)。入力中なら、読みのまま確定して捨てる
     Other,
 }
@@ -572,6 +574,10 @@ enum Action {
     FullWidthSpace,
     /// 選んでいる候補の学習を忘れる(Ctrl+Delete)
     ForgetSelected,
+    /// 選んでいる文節を、ユーザー辞書に登録する頼みを出す(変換中の Ctrl+F7)
+    RegisterSelected,
+    /// 読みを持って、登録の窓を開く頼みを出す(入力中の Ctrl+F7)
+    RegisterWindow,
     /// 文字を読みに足す(直接からは、入力を始める)
     Append(char),
     Backspace,
@@ -839,6 +845,17 @@ pub struct Session {
     learning: Option<SharedLearning>,
     /// このあとの確定を、覚えない(パスワードの欄など)。キーごとに、DLL が伝える
     no_learning: bool,
+    /// Ctrl+F7 で出た、ユーザー辞書への登録の頼み。サーバーが `take_register` で受け取る
+    register: Option<RegisterRequest>,
+}
+
+/// ユーザー辞書への登録の頼み(Ctrl+F7)。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RegisterRequest {
+    /// 読み
+    pub reading: String,
+    /// 変換中に選んでいる候補の表記。入力中(候補がない)は `None` で、登録の窓を開く
+    pub surface: Option<String>,
 }
 
 impl Session {
@@ -853,6 +870,7 @@ impl Session {
             page_size: PAGE_SIZE,
             learning: None,
             no_learning: false,
+            register: None,
         }
     }
 
@@ -865,6 +883,11 @@ impl Session {
     /// 入力していないときの Space の幅。
     pub fn set_space_width(&mut self, width: SpaceWidth) {
         self.space_width = width;
+    }
+
+    /// Ctrl+F7 の登録の頼みを受け取る(受け取ると、なくなる)。
+    pub fn take_register(&mut self) -> Option<RegisterRequest> {
+        self.register.take()
     }
 
     /// 覚えたものを使う。`None` なら、学習しない(順も変えない)。
@@ -1036,6 +1059,9 @@ impl Session {
                 _ => Action::Pass,
             },
             State::Input(_) => {
+                if event.key == Key::F7 && event.modifiers.ctrl && !event.modifiers.alt {
+                    return Action::RegisterWindow;
+                }
                 if event.ctrl_or_alt() {
                     return Action::CommitInputSwallow;
                 }
@@ -1081,6 +1107,9 @@ impl Session {
                 // Ctrl+Delete: 選んでいる候補の学習を忘れる(確定しない)
                 if event.key == Key::Delete && event.modifiers.ctrl && !event.modifiers.alt {
                     return Action::ForgetSelected;
+                }
+                if event.key == Key::F7 && event.modifiers.ctrl && !event.modifiers.alt {
+                    return Action::RegisterSelected;
                 }
                 if event.ctrl_or_alt() {
                     return Action::CommitSelectedSwallow;
@@ -1146,6 +1175,25 @@ impl Session {
                 {
                     let clause = &clauses[*focus];
                     learning::write(shared).forget(&clause.reading, clause.surface());
+                }
+                self.shown()
+            }
+            Action::RegisterSelected => {
+                if let State::Converting { clauses, focus } = &self.state {
+                    let clause = &clauses[*focus];
+                    self.register = Some(RegisterRequest {
+                        reading: clause.reading.clone(),
+                        surface: Some(clause.surface().to_string()),
+                    });
+                }
+                self.shown()
+            }
+            Action::RegisterWindow => {
+                if let State::Input(buffer) = &self.state {
+                    self.register = Some(RegisterRequest {
+                        reading: buffer.reading(),
+                        surface: None,
+                    });
                 }
                 self.shown()
             }
@@ -1989,6 +2037,53 @@ mod tests {
             key(s, Key::Space, Some(engine));
         }
         key(s, Key::Enter, Some(engine)).committed.unwrap()
+    }
+
+    fn ctrl(key: Key) -> KeyEvent {
+        KeyEvent {
+            key,
+            modifiers: Modifiers {
+                ctrl: true,
+                ..Modifiers::default()
+            },
+        }
+    }
+
+    #[test]
+    fn ctrl_f7_asks_to_register_the_selected_candidate_or_open_the_window() {
+        let engine = mini();
+        let mut s = session();
+        // 何もないとき: アプリに渡す
+        assert!(!s.test_key(&ctrl(Key::F7)));
+        // 入力中: 登録の窓(読みだけ)
+        type_str(&mut s, "kyou", Some(&engine));
+        assert!(s.test_key(&ctrl(Key::F7)));
+        let out = s.send_key(&ctrl(Key::F7), Some(&engine));
+        assert!(out.consumed);
+        assert_eq!(
+            s.take_register(),
+            Some(RegisterRequest {
+                reading: "きょう".into(),
+                surface: None
+            })
+        );
+        assert_eq!(s.take_register(), None);
+        // 変換中: 選んでいる候補(変換のまま)
+        key(&mut s, Key::Space, Some(&engine));
+        key(&mut s, Key::Space, Some(&engine));
+        let before = s.preedit();
+        s.send_key(&ctrl(Key::F7), Some(&engine));
+        let request = s.take_register().unwrap();
+        assert_eq!(request.reading, "きょう");
+        assert_eq!(
+            request.surface.as_deref(),
+            Some(before.unwrap().text.as_str())
+        );
+        assert!(s.candidates().is_some());
+        // Ctrl なしの F7 は、これまでどおり(読みのまま確定して捨てる)
+        let plain = key(&mut s, Key::F7, Some(&engine));
+        assert!(plain.committed.is_some());
+        assert_eq!(s.take_register(), None);
     }
 
     #[test]

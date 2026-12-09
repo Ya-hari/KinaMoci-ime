@@ -6,8 +6,8 @@ use std::io::{self, Read, Write};
 
 use kinamoci_ipc::framing::{FrameError, read_message, write_message};
 use kinamoci_ipc::protocol::{
-    ErrorBody, ErrorCode, HelloResult, PROTOCOL_VERSION, ReloadResult, Request, RequestMessage,
-    ResponseMessage, SUPPORTED_PROTOCOLS,
+    ErrorBody, ErrorCode, HelloResult, PROTOCOL_VERSION, ReloadResult, RemoveUserWordsResult,
+    Request, RequestMessage, ResponseMessage, SUPPORTED_PROTOCOLS, UserWordList,
 };
 use serde_json::json;
 
@@ -97,6 +97,46 @@ fn dispatch(state: &ServerState, hello_done: &mut bool, message: &RequestMessage
             state.clear_learning();
             log!("learning cleared");
             reply(ResponseMessage::ok(id, json!({})))
+        }
+        Request::ListUserWords => reply(ResponseMessage::ok(
+            id,
+            serde_json::to_value(UserWordList {
+                words: state.user_words(),
+            })
+            .expect("JSON にできる"),
+        )),
+        Request::AddUserWords(params) => {
+            let result = state.add_user_words(&params.words);
+            log!(
+                "user dictionary: added {}, updated {}, rejected {}",
+                result.added,
+                result.updated,
+                result.rejected
+            );
+            reply(ResponseMessage::ok(
+                id,
+                serde_json::to_value(result).expect("JSON にできる"),
+            ))
+        }
+        Request::UpdateUserWord(params) => {
+            if state.update_user_word(&params.reading, &params.surface, &params.word) {
+                reply(ResponseMessage::ok(id, json!({})))
+            } else {
+                reply(ResponseMessage::err(
+                    id,
+                    ErrorBody::new(
+                        ErrorCode::InvalidRequest,
+                        "直す語が見つからないか、新しい内容を登録できません",
+                    ),
+                ))
+            }
+        }
+        Request::RemoveUserWords(params) => {
+            let removed = state.remove_user_words(&params.words);
+            reply(ResponseMessage::ok(
+                id,
+                serde_json::to_value(RemoveUserWordsResult { removed }).expect("JSON にできる"),
+            ))
         }
         Request::Shutdown => {
             log!("shutdown requested");
@@ -217,6 +257,49 @@ mod tests {
     }
 
     const HELLO: &str = r#"{"id":1,"method":"Hello","params":{"protocol":1,"client":"test"}}"#;
+
+    #[test]
+    fn user_words_can_be_listed_added_updated_and_removed() {
+        let dir = std::env::temp_dir().join(format!("kinamoci-serve-user-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("user-dictionary.tsv");
+        let state = state();
+        state.load_user_dictionary(path.clone());
+        let responses = run(
+            &state,
+            frames(&[
+                HELLO,
+                r#"{"id":2,"method":"AddUserWords","params":{"words":[{"reading":"きなもち","surface":"KinaMoci"},{"reading":"たなか","surface":"田中","pos":"人名","memo":"同僚"},{"reading":"abc","surface":"x"},{"reading":"あ","surface":"亜","pos":"ふしぎ"}]}}"#,
+                r#"{"id":3,"method":"ListUserWords"}"#,
+                r#"{"id":4,"method":"UpdateUserWord","params":{"reading":"たなか","surface":"田中","word":{"reading":"たなか","surface":"田仲","pos":"人名"}}}"#,
+                r#"{"id":5,"method":"UpdateUserWord","params":{"reading":"ない","surface":"無","word":{"reading":"あ","surface":"亜"}}}"#,
+                r#"{"id":6,"method":"RemoveUserWords","params":{"words":[{"reading":"きなもち","surface":"KinaMoci"},{"reading":"きなもち","surface":"x"}]}}"#,
+                r#"{"id":7,"method":"AddUserWords","params":"bad"}"#,
+            ]),
+        );
+        // 入ったのは 2 語。形が違う 2 語は、入れない
+        assert_eq!(
+            responses[1]["result"],
+            json!({"added": 2, "updated": 0, "rejected": 2})
+        );
+        let list = responses[2]["result"]["words"].as_array().unwrap();
+        assert_eq!(list.len(), 2);
+        assert_eq!(list[1]["pos"], "人名");
+        assert_eq!(list[1]["memo"], "同僚");
+        assert!(list[0]["day"].as_u64().unwrap() > 0);
+        assert_eq!(responses[3]["result"], json!({}));
+        assert_eq!(responses[4]["error"]["code"], "invalid_request");
+        assert_eq!(responses[5]["result"]["removed"], 1);
+        assert_eq!(responses[6]["error"]["code"], "invalid_request");
+        // 変わるたびに保存してある
+        let (saved, _) = kinamoci_core::userdict::UserDictionary::from_text(
+            &std::fs::read_to_string(&path).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(saved.len(), 1);
+        assert_eq!(saved.lookup("たなか").next().unwrap().surface, "田仲");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn requests_before_hello_are_refused() {

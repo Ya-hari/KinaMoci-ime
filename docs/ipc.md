@@ -90,6 +90,25 @@ result: { "warnings": [ { "key": "…", "message": "…" } ] }
 
 学習(覚えた語とつながり)を、全部忘れる。保存先のファイルも、空に書き直す。`params`・`result` は空。
 
+### ユーザー辞書(`ListUserWords`・`AddUserWords`・`UpdateUserWord`・`RemoveUserWords`)
+
+ユーザー辞書(`%APPDATA%\KinaMoci\user-dictionary.tsv`)を読み書きする。**書くのはサーバーだけ**で、変わるたびに、すぐ保存する。語は、次のキーから変換に効く(ラティスに入り、読みが同じ文節では 1 位)。形は [learning.md](learning.md)。
+
+```text
+UserWord: { "reading": "きなもち", "surface": "KinaMoci", "pos": "名詞", "memo": "", "day": 20430 }
+  pos: "名詞" | "人名" | "地名" | "組織" | "短縮よみ" | "顔文字" | "そのほか" | "id:左:右"(省くと名詞)
+  day: 登録した日(1970-01-01 からの日数)。足すときは、省くか 0 なら今日
+
+ListUserWords    params: {}                                   result: { "words": [UserWord, …] }   // 登録の古い順
+AddUserWords     params: { "words": [UserWord, …] }           result: { "added": 2, "updated": 0, "rejected": 1 }
+UpdateUserWord   params: { "reading": …, "surface": …, "word": UserWord }   result: {}   // 元の語がなければ invalid_request
+RemoveUserWords  params: { "words": [ { "reading": …, "surface": … }, … ] }  result: { "removed": 1 }
+```
+
+- 読みは、ひらがなと長音符だけ。表記は、制御文字を含まない。合わない語は `rejected`(取り込みの前に、設定画面が `kinamoci_core::userdict` の取り込みの関数で、件数を見せられる)
+- 同じ読みと表記を足すと、品詞とメモを直して、いちばん新しい扱いにする(`updated`)。同じ読みに何語かあれば、新しいものが上
+- 上限は 100,000 語
+
 ### `Shutdown`
 
 サーバーを終了する(設定画面の「エンジンを再起動」用)。応答を返してから、終了する。DLL が、次のキー入力で、サーバーを起動し直す。
