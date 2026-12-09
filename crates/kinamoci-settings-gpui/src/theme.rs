@@ -28,6 +28,7 @@ struct Palette {
     text_hint: Hsla,
     hover: Hsla,
     field: Hsla,
+    field_hover: Hsla,
     nav_selected: Hsla,
     control_off: Hsla,
     control_border: Hsla,
@@ -56,6 +57,7 @@ impl Palette {
                 text_hint: solid(0x9A9085),
                 hover: tint(0xFFFFFF0D),
                 field: tint(0xFFFFFF10),
+                field_hover: tint(0xFFFFFF1C),
                 nav_selected: tint(0xFFFFFF1A),
                 control_off: solid(0x5A524B),
                 control_border: solid(0xA39889),
@@ -81,6 +83,7 @@ impl Palette {
                 text_hint: solid(0x6E655E),
                 hover: tint(0x00000008),
                 field: tint(0x0000000A),
+                field_hover: tint(0x00000012),
                 nav_selected: tint(0xFFFFFFBF),
                 control_off: solid(0xC9BFB1),
                 control_border: solid(0x8C8278),
@@ -122,6 +125,7 @@ colors!(
     text_hint,
     hover,
     field,
+    field_hover,
     nav_selected,
     control_off,
     control_border,
@@ -142,11 +146,16 @@ pub fn on_accent() -> Hsla {
     solid(0xFFFFFF)
 }
 
-fn accent_pressed(accent: Hsla) -> Hsla {
+fn darker(accent: Hsla) -> Hsla {
     Hsla {
         l: (accent.l * 0.85).clamp(0., 1.),
         ..accent
     }
+}
+
+/// ボタンを押す・重ねたときの、アクセントの暗い色。
+pub fn accent_pressed() -> Hsla {
+    darker(palette().accent)
 }
 
 /// 配色とアクセントの色(`#RRGGBB`)を切り替えて、gpui-component の部品の色にも反映する。
@@ -171,7 +180,7 @@ pub fn apply(cx: &mut App) {
         None,
         cx,
     );
-    let pressed = accent_pressed(p.accent);
+    let pressed = darker(p.accent);
     Theme::update(cx, |theme| {
         if cfg!(windows) {
             theme.font_family = "Yu Gothic UI".into();

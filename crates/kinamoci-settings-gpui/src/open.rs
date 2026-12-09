@@ -47,6 +47,13 @@ pub fn page_from_args(mut args: impl Iterator<Item = String>) -> Option<Page> {
     match args.next()?.as_str() {
         "usage" => Some(Page::Usage),
         "about" => Some(Page::About),
+        // Slint 版にない名前(この版で、ページごとに開いて確かめるため)
+        "home" => Some(Page::Home),
+        "appearance" => Some(Page::Appearance),
+        "input" => Some(Page::Input),
+        "conversion" => Some(Page::Conversion),
+        "dictionaries" => Some(Page::Dictionaries),
+        "learning" => Some(Page::Learning),
         _ => None,
     }
 }

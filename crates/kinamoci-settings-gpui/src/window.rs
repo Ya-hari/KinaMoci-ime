@@ -9,9 +9,8 @@ use std::sync::mpsc::{self, Sender};
 
 use futures::StreamExt as _;
 use futures::channel::mpsc::UnboundedReceiver;
-use gpui_kit::component::button::Button;
 use gpui_kit::component::input::{Textarea, TextareaState};
-use gpui_kit::component::{Disableable as _, h_flex, v_flex};
+use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use kinamoci_ipc::settings::{self, Settings, Theme};
@@ -273,12 +272,18 @@ impl SettingsView {
         rows.push(row(
             "エンジンを再起動",
             "止めたあと、次のキー入力で起動し直す",
-            Button::new("restart")
-                .label("再起動")
-                .disabled(!running)
-                .on_click(cx.listener(|view, _, _, _| {
-                    let _ = view.commands.send(Command::Restart);
-                })),
+            controls::button(
+                "restart",
+                "再起動",
+                false,
+                running
+                    .then(|| {
+                        Self::tap(cx, |view, _| {
+                            let _ = view.commands.send(Command::Restart);
+                        })
+                    })
+                    .flatten(),
+            ),
         ));
         rows.push(group("辞書パック"));
         if s.dictionaries.is_empty() {
@@ -287,7 +292,7 @@ impl SettingsView {
             } else {
                 "サーバーが停止中のため、取得できません"
             };
-            rows.push(info("読み込み中の辞書", reason));
+            rows.push(info_colored("読み込み中の辞書", reason, theme::text_sub()));
         }
         for (id, name) in &s.dictionaries {
             rows.push(info(id.clone(), name.clone()));
@@ -297,7 +302,7 @@ impl SettingsView {
         if !s.warnings.is_empty() {
             rows.push(group("設定ファイルの警告"));
             for warning in &s.warnings {
-                rows.push(note(warning.clone(), theme::caution()));
+                rows.push(info_colored("", warning.clone(), theme::caution()));
             }
         }
         rows
@@ -456,35 +461,68 @@ impl SettingsView {
         ]
     }
 
+    /// 変換の値を直して、保存する。
+    fn change_conversion(
+        &mut self,
+        cx: &mut Context<Self>,
+        edit: impl FnOnce(&mut model::ConversionView),
+    ) {
+        let mut view = model::conversion_view_of(&self.settings);
+        edit(&mut view);
+        model::apply_conversion(&mut self.settings, view);
+        self.commit(cx);
+    }
+
     fn conversion(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let c = self.settings.conversion;
+        let c = model::conversion_view_of(&self.settings);
+        let space = |cx: &mut Context<Self>, label, index: i32| {
+            (
+                label,
+                // ライブ変換がオフのときは、選べない
+                c.live
+                    .then(|| {
+                        Self::tap(cx, move |view, cx| {
+                            view.change_conversion(cx, |v| v.live_space = index)
+                        })
+                    })
+                    .flatten(),
+            )
+        };
         vec![
-            group("変換のしかた"),
+            group("ライブ変換"),
             row(
                 "ライブ変換",
-                "打っている途中の読みを、変換して見せる",
+                "打っている途中から、変換して見せる",
                 controls::switch(
                     "live",
                     c.live,
                     Self::tap(cx, |view, cx| {
-                        view.settings.conversion.live = !view.settings.conversion.live;
-                        view.commit(cx);
+                        view.change_conversion(cx, |v| v.live = !v.live)
                     }),
                 ),
             ),
             row(
+                "ライブ変換中の Space で選ぶ文節",
+                "Space を押したとき、最初に直せる文節",
+                controls::segmented(
+                    "live-space",
+                    vec![space(cx, "末尾", 0), space(cx, "最初", 1)],
+                    usize::from(c.live_space == 1),
+                ),
+            ),
+            group("予測変換"),
+            row(
                 "予測変換",
-                "入力中に、変換候補と、読みの続きの予測を出す",
+                "入力中に、変換の候補と続きの予測を出す。Tab で予測を選ぶ",
                 controls::switch(
                     "prediction",
                     c.prediction,
                     Self::tap(cx, |view, cx| {
-                        view.settings.conversion.prediction = !view.settings.conversion.prediction;
-                        view.commit(cx);
+                        view.change_conversion(cx, |v| v.prediction = !v.prediction)
                     }),
                 ),
             ),
-            controls::notice(NOT_YET),
+            controls::notice("ここから下の機能はまだ使えません。並べた項目と値は仮の表示です。"),
             group("候補の並べ方"),
             row(
                 "並べ替え",
@@ -496,7 +534,7 @@ impl SettingsView {
                 "強くすると、まれな変換が出にくくなる",
                 controls::static_slider(5, 0, 10),
             ),
-            group("確定のしかた"),
+            group("変換のしかた"),
             row(
                 "Enter で、先頭の候補に変換して確定する",
                 "オフのときは、変換せずに、読みのまま確定する(既定はオフ)",
@@ -540,7 +578,7 @@ impl SettingsView {
         rows.push(row(
             "単語を登録する",
             "読みと表記を足して、自分の言葉を変換できるようにする",
-            Button::new("add-word").label("追加…").disabled(true),
+            controls::button("add-word", "追加…", false, None),
         ));
         rows
     }
@@ -563,7 +601,7 @@ impl SettingsView {
             row(
                 "学習の内容を消す",
                 "学習データは、この PC の中だけに保存される",
-                Button::new("forget").label("消去…").disabled(true),
+                controls::button("forget", "消去…", false, None),
             ),
         ]
     }
@@ -718,12 +756,12 @@ impl SettingsView {
             "インストールした KinaMoci の設定画面から開けます"
         };
         vec![
-            group("最初に"),
+            group_h(32., "最初に"),
             note(
                 "Win+Space(Windows キーを押しながら Space)を押して、「日本語 - KinaMoci」を選びます。",
                 theme::text(),
             ),
-            group("基本の操作"),
+            group_h(32., "基本の操作"),
             keys("変換する・次の候補にする", "", &["Space"]),
             keys("確定する", "", &["Enter"]),
             keys(
@@ -734,7 +772,7 @@ impl SettingsView {
             keys("変換中の文節を、短く・長くする", "", &["Shift + ← →"]),
             keys("候補を番号で選ぶ", "", &["1 〜 9"]),
             keys("ひらがなと英数を切り替える", "", &["半角/全角"]),
-            group("困ったとき"),
+            group_h(32., "困ったとき"),
             note(
                 "うまく打てないときは、Win+Space で「Microsoft IME」に切り替えます。",
                 theme::text(),
@@ -742,23 +780,31 @@ impl SettingsView {
             row(
                 "KinaMoci の復旧",
                 recovery_sub,
-                Button::new("recovery")
-                    .label("開く")
-                    .disabled(self.recovery.is_none())
-                    .on_click(cx.listener(|view, _, _, _| {
-                        if let Some(script) = &view.recovery {
-                            open::run_like_a_double_click(script);
-                        }
-                    })),
+                controls::button(
+                    "recovery",
+                    "開く",
+                    false,
+                    self.recovery
+                        .is_some()
+                        .then(|| {
+                            Self::tap(cx, |view, _| {
+                                if let Some(script) = &view.recovery {
+                                    open::run_like_a_double_click(script);
+                                }
+                            })
+                        })
+                        .flatten(),
+                ),
             ),
-            group("打って試す"),
+            group_h(32., "打って試す"),
             note(
                 "例: kyouhaiitenkidesune と打って Space → ← → で文節を移動 → Space で別の候補 → Enter",
                 theme::text(),
             ),
             div()
                 .flex_none()
-                .child(Textarea::new(&self.trial))
+                .h(px(90.))
+                .child(Textarea::new(&self.trial).h_full())
                 .into_any_element(),
         ]
     }
@@ -857,9 +903,12 @@ impl Render for SettingsView {
             Page::About => self.about(),
         };
         let reset = (self.page == Page::Appearance).then(|| {
-            Button::new("reset-appearance")
-                .label("初期値に戻す")
-                .on_click(cx.listener(|view, _, _, cx| view.reset_appearance(cx)))
+            controls::button(
+                "reset-appearance",
+                "初期値に戻す",
+                false,
+                Self::tap(cx, |view, cx| view.reset_appearance(cx)),
+            )
         });
         let list = div()
             // ページごとの id にして、スクロールの位置を持ち越さない
@@ -871,6 +920,18 @@ impl Render for SettingsView {
             .px(px(28.))
             .pt(px(4.))
             .pb(px(12.))
+            // 見出しや行の間は、ページによって 4px あける(Slint 版のページの `spacing`)
+            .when(
+                matches!(
+                    self.page,
+                    Page::Usage
+                        | Page::Input
+                        | Page::Conversion
+                        | Page::Dictionaries
+                        | Page::Learning
+                ),
+                |list| list.flex().flex_col().gap(px(4.)),
+            )
             .children(rows);
         h_flex()
             .size_full()
@@ -936,8 +997,13 @@ const NOT_YET: &str = "この機能はまだ使えません。ここに並べた
 
 /// まとまりの見出し。
 fn group(text: &'static str) -> AnyElement {
+    group_h(40., text)
+}
+
+/// 高さを決めた見出し。
+fn group_h(height: f32, text: &'static str) -> AnyElement {
     h_flex()
-        .h(px(40.))
+        .h(px(height))
         .items_end()
         .text_size(px(12.))
         .font_weight(FontWeight::SEMIBOLD)
@@ -948,6 +1014,15 @@ fn group(text: &'static str) -> AnyElement {
 
 /// 名前と値を並べるだけの行(読み取り専用)。
 fn info(label: impl Into<SharedString>, value: impl Into<SharedString>) -> AnyElement {
+    info_colored(label, value, theme::text())
+}
+
+/// 値の色を決めた、名前と値の行。
+fn info_colored(
+    label: impl Into<SharedString>,
+    value: impl Into<SharedString>,
+    color: Hsla,
+) -> AnyElement {
     h_flex()
         .h(px(34.))
         .px(px(10.))
@@ -962,7 +1037,14 @@ fn info(label: impl Into<SharedString>, value: impl Into<SharedString>) -> AnyEl
                 .text_color(theme::text_sub())
                 .child(label.into()),
         )
-        .child(div().flex_1().min_w_0().truncate().child(value.into()))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_color(color)
+                .child(value.into()),
+        )
         .into_any_element()
 }
 
@@ -972,9 +1054,19 @@ fn row(
     sub: impl Into<SharedString>,
     control: impl IntoElement,
 ) -> AnyElement {
+    row_h(None, label, sub, control)
+}
+
+/// 高さを決めた行(決めないと、説明がなければ 42px、あれば 52px)。
+fn row_h(
+    height: Option<f32>,
+    label: impl Into<SharedString>,
+    sub: impl Into<SharedString>,
+    control: impl IntoElement,
+) -> AnyElement {
     let sub: SharedString = sub.into();
     h_flex()
-        .h(px(if sub.is_empty() { 42. } else { 52. }))
+        .h(px(height.unwrap_or(if sub.is_empty() { 42. } else { 52. })))
         .px(px(10.))
         .gap(px(10.))
         .rounded(px(6.))
@@ -996,7 +1088,8 @@ fn row(
 
 /// キーの表示がある行。
 fn keys(label: &'static str, sub: &'static str, keys: &[&'static str]) -> AnyElement {
-    row(
+    row_h(
+        Some(if sub.is_empty() { 34. } else { 46. }),
         label,
         sub,
         h_flex().gap(px(10.)).children(keys.iter().map(|key| {
@@ -1016,7 +1109,6 @@ fn keys(label: &'static str, sub: &'static str, keys: &[&'static str]) -> AnyEle
 /// 折り返す、説明の文。
 fn note(text: impl Into<SharedString>, color: Hsla) -> AnyElement {
     div()
-        .py(px(4.))
         .text_size(px(13.))
         .text_color(color)
         .child(text.into())

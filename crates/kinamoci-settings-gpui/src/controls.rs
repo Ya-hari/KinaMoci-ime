@@ -240,10 +240,46 @@ pub fn slider(
         .into_any_element()
 }
 
+/// ボタン(高さ 30px、文字 13px)。`on` が `None` のときは、使えない見た目。`primary` は、強調の色。
+pub fn button(
+    id: impl Into<ElementId>,
+    label: &'static str,
+    primary: bool,
+    on: Option<Click>,
+) -> AnyElement {
+    let enabled = on.is_some();
+    div()
+        .id(id)
+        .flex_none()
+        .h(px(30.))
+        .px(px(12.))
+        .rounded(px(6.))
+        .flex()
+        .items_center()
+        .text_size(px(13.))
+        .when(primary, |b| {
+            b.bg(theme::accent()).text_color(theme::on_accent())
+        })
+        .when(!primary, |b| b.bg(theme::field()))
+        .when(!enabled, |b| b.opacity(DISABLED_OPACITY))
+        .when_some(on, |b, on| {
+            b.cursor_pointer()
+                .hover(move |h| {
+                    if primary {
+                        h.bg(theme::accent_pressed())
+                    } else {
+                        h.bg(theme::field_hover())
+                    }
+                })
+                .on_click(move |e, w, cx| on(e, w, cx))
+        })
+        .child(label)
+        .into_any_element()
+}
+
 /// 「まだ使えません」などの、お知らせの帯(高さ 36px)。
 pub fn notice(text: impl Into<SharedString>) -> AnyElement {
     h_flex()
-        .my(px(4.))
         .min_h(px(36.))
         .px(px(12.))
         .py(px(6.))
