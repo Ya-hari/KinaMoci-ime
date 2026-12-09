@@ -58,13 +58,13 @@
 
 ```json
 {
-  "conversion": { "live": false, "live_space": "last" }
+  "conversion": { "live": true, "live_space": "last" }
 }
 ```
 
 | キー | 型・値 | 既定値 |
 |---|---|---|
-| `conversion.live` | 真偽。ライブ変換(打っている途中の読みを、変換して見せる) | `false` |
+| `conversion.live` | 真偽。ライブ変換(打っている途中の読みを、変換して見せる) | `true` |
 | `conversion.live_space` | `"last"` / `"first"`。ライブ変換中の Space で、最初に選ぶ文節 | `"last"` |
 
 - 次のキーから効く

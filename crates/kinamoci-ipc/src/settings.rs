@@ -126,11 +126,20 @@ pub enum SpaceClause {
 }
 
 /// 変換。
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Conversion {
-    /// ライブ変換(打っている途中の読みを、変換して見せる)
+    /// ライブ変換(打っている途中の読みを、変換して見せる)。既定はオン
     pub live: bool,
     pub live_space: SpaceClause,
+}
+
+impl Default for Conversion {
+    fn default() -> Conversion {
+        Conversion {
+            live: true,
+            live_space: SpaceClause::default(),
+        }
+    }
 }
 
 /// 設定(version 1)。
@@ -773,7 +782,7 @@ mod tests {
 
     #[test]
     fn reads_the_conversion_settings() {
-        assert!(!Settings::default().conversion.live);
+        assert!(Settings::default().conversion.live);
         assert_eq!(Settings::default().conversion.live_space, SpaceClause::Last);
 
         let loaded = load_json(
