@@ -205,7 +205,7 @@ Windows の仮想キーコードには、依存しない形で送る(DLL が、`
 | 変換 | テンキーの数字・記号(上の 1〜9 を除く) | 選んでいる候補と、その文字を確定する(直接へ) |
 | 変換 | Delete・Page Up/Down など、Ctrl/Alt つき | 選んでいる候補で確定して、そのキーは捨てる |
 
-**ライブ変換**(設定 `conversion.live`。既定はオフ。[live-conversion.md](live-conversion.md))
+**ライブ変換**(設定 `conversion.live`。既定はオン。[live-conversion.md](live-conversion.md))
 
 オンのときは、**入力**の状態で、打っている途中の読みを変換して見せる。状態は `input` のまま(点線の下線)で、候補の一覧は付かない。上の表との違いは、次のとおり。
 

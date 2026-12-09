@@ -555,9 +555,14 @@ mod tests {
             (shown, converted)
         };
 
-        let (shown, converted) = typed("{}");
+        let (shown, converted) = typed(r#"{"live":false}"#);
         assert_eq!(shown.text, "きょうはいいてんきですね");
         assert_eq!(converted.candidates.unwrap().clause_start, 0);
+
+        // 何も書かなければ、既定のオン
+        let (default_shown, _) = typed("{}");
+        assert_eq!(default_shown.state, PreeditState::Input);
+        assert_ne!(default_shown.text, "きょうはいいてんきですね");
 
         let (shown, converted) = typed(r#"{"live":true}"#);
         let preedit = converted.preedit.unwrap();
@@ -621,7 +626,18 @@ mod tests {
 
     #[test]
     fn typing_converting_and_committing_over_the_protocol() {
-        let state = state_with_engine();
+        // ライブ変換はオフにして、読みのまま見える動きを確かめる(既定はオン)
+        let dir =
+            std::env::temp_dir().join(format!("kinamoci-server-typing-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("settings.json");
+        std::fs::write(
+            &path,
+            r#"{"format":"kinamoci-settings","version":1,"conversion":{"live":false}}"#,
+        )
+        .unwrap();
+        let state = ServerState::new("9.9.9", Some(path));
+        state.set_engine(mini(), Vec::new());
         let mut requests = vec![hello(), Request::CreateSession];
         requests.extend(chars(1, "kyouha"));
         requests.push(send(1, Key::Space));
@@ -649,6 +665,7 @@ mod tests {
         let committed = output(&responses[10]);
         assert_eq!(committed.committed.as_deref(), Some("今日は"));
         assert!(committed.preedit.is_none() && committed.consumed);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
