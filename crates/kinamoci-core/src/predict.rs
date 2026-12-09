@@ -2,7 +2,7 @@
 //!
 //! 打った読みを変換して区切り、**末尾の 1〜3 語の始まり**のどこかから、語を 1 つ補う。
 //! 並べる順は、「そこまでの文」と「補う語」を合わせた、言語モデルの確率。
-//! 言語モデルがなければ、予測は出ない。
+//! 言語モデルがないときと、読みの索引([`Converter::prepare_prediction`])ができるまでは、予測は出ない。
 
 use kinamoci_dict::ngram::{BOS, EOS, NgramModel, UNK};
 
@@ -65,6 +65,27 @@ fn context(ids: &[u32], at: usize) -> (u32, u32) {
     (before(2), before(1))
 }
 
+impl Converter {
+    /// 予測に使う、読みの索引を作る。時間がかかるので、打鍵の処理の外で呼ぶ。言語モデルがなければ、何もしない。
+    pub fn prepare_prediction(&self) {
+        if let Some((model, _)) = self.language_model.get() {
+            model.prepare_reading_index();
+        }
+    }
+
+    /// 予測を出せるか(読みの索引ができているか)。
+    pub fn prediction_ready(&self) -> bool {
+        self.language_model
+            .get()
+            .is_some_and(|(model, _)| model.reading_index_ready())
+    }
+
+    /// 言語モデルが付いているか。
+    pub fn has_language_model(&self) -> bool {
+        self.language_model.get().is_some()
+    }
+}
+
 /// `reading`(打った、かなの読み)の続きの予測を、多くて `limit` 件返す。
 ///
 /// `chain` より高い確率で次の語が決まるときは、つなげて 1 件にする(1.0 以上なら、つなげない)。
@@ -72,7 +93,7 @@ pub fn predict(converter: &Converter, reading: &str, limit: usize, chain: f64) -
     let Some((model, _)) = converter.language_model.get() else {
         return Vec::new();
     };
-    if limit == 0 || reading.chars().count() < MIN_READING {
+    if limit == 0 || reading.chars().count() < MIN_READING || !model.reading_index_ready() {
         return Vec::new();
     }
     let segments: Vec<Segment> = converter.best(reading).segments;
@@ -194,6 +215,7 @@ mod tests {
         let model = NgramModel::from_bytes(builder.build().unwrap()).unwrap();
         let converter = testutil::mini();
         assert!(converter.attach_language_model(model, 0.5));
+        converter.prepare_prediction();
         converter
     }
 

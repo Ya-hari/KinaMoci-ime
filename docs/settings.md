@@ -58,7 +58,7 @@
 
 ```json
 {
-  "conversion": { "live": true, "live_space": "last" }
+  "conversion": { "live": true, "live_space": "last", "prediction": true }
 }
 ```
 
@@ -66,6 +66,7 @@
 |---|---|---|
 | `conversion.live` | 真偽。ライブ変換(打っている途中の読みを、変換して見せる) | `true` |
 | `conversion.live_space` | `"last"` / `"first"`。ライブ変換中の Space で、最初に選ぶ文節 | `"last"` |
+| `conversion.prediction` | 真偽。予測変換(入力中に、変換候補と予測を出し、Tab で選ぶ) | `true` |
 
 - 次のキーから効く
 - 設定画面に編集の項目ができるまで、**保存の処理(`apply_to`)は、`conversion` を書き換えない**(手で書いた内容を消さないため)

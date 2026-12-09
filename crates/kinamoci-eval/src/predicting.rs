@@ -74,7 +74,8 @@ fn run(converter: &Converter, cases: &[Case], limit: usize, chain: f64) -> Count
 
 /// 測った結果の表を作る。
 pub fn report(converter: &Converter, cases: &[Case], limit: usize, chain: f64) -> String {
-    // 1 周目は、索引を作り、言語モデルのページを読み込むための暖機
+    converter.prepare_prediction();
+    // 1 周目は、言語モデルのページを読み込むための暖機
     run(converter, cases, limit, chain);
     let mut counts = run(converter, cases, limit, chain);
     counts.millis.sort_by(f64::total_cmp);

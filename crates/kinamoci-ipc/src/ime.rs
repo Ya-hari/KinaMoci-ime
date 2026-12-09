@@ -102,6 +102,17 @@ pub struct CreateSessionResult {
     pub mode: Option<Mode>,
 }
 
+/// 候補の一覧の種類。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CandidatesKind {
+    /// 変換中の候補
+    #[default]
+    Conversion,
+    /// 入力中の、変換候補と予測(`docs/prediction.md`)。番号は付けない(数字キーは、文字として打つ)
+    Input,
+}
+
 /// 変換の候補。文節ごとの変換では、選んでいる文節の候補。
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct Candidates {
@@ -113,6 +124,14 @@ pub struct Candidates {
     pub clause_start: usize,
     #[serde(default)]
     pub clause_len: usize,
+    #[serde(default)]
+    pub kind: CandidatesKind,
+    /// `items` の何番目から予測か。その前は変換候補(`kind` が `input` のときに使う)
+    #[serde(default)]
+    pub prediction_start: usize,
+    /// どの行も選んでいない(`selected` は意味を持たない)
+    #[serde(default)]
+    pub unselected: bool,
 }
 
 /// Session だけを指す引数(`DeleteSession`・`Reset`・`Commit`)。
