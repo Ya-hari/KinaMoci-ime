@@ -2,14 +2,15 @@
 //!
 //! 画面のスレッドでは、パイプは触らない(`worker.rs` のスレッドから、状態を受け取る)。
 
+use std::cell::Cell;
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::sync::mpsc::{self, Sender};
 
 use futures::StreamExt as _;
 use futures::channel::mpsc::UnboundedReceiver;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::input::{Textarea, TextareaState};
-use gpui_kit::component::slider::{Slider, SliderEvent, SliderState};
 use gpui_kit::component::{Disableable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -29,7 +30,7 @@ fn connect() -> Result<
 > {
     let mut client = kinamoci_ipc::client::ControlClient::connect()
         .map_err(kinamoci_ipc::client::ClientError::Io)?;
-    client.hello("kinamoci-settings", env!("CARGO_PKG_VERSION"))?;
+    client.hello("kinamoci-settings", env!("KINAMOCI_VERSION"))?;
     Ok(client)
 }
 
@@ -97,8 +98,9 @@ struct SettingsView {
     commands: Sender<Command>,
     /// 今の設定(見た目は保存する。変換のオン・オフは、保存の対応ができるまで、この画面の中だけ)
     settings: Settings,
-    radius: Entity<SliderState>,
-    font_size: Entity<SliderState>,
+    /// 2 つのスライダーが、描かれた場所(押した位置を、スライダーの中の位置にするため)
+    radius_bounds: Rc<Cell<Bounds<Pixels>>>,
+    font_bounds: Rc<Cell<Bounds<Pixels>>>,
     /// 色の一式に反映した、(ダークか、アクセントの色)
     applied: Option<(bool, String)>,
 }
@@ -137,35 +139,6 @@ impl SettingsView {
             .as_ref()
             .map(|path| settings::load(path).settings)
             .unwrap_or_default();
-        let w = &settings.appearance.candidate_window;
-        let radius = cx.new(|_| {
-            SliderState::new()
-                .min(0.)
-                .max(16.)
-                .step(1.)
-                .default_value(f32::from(w.corner_radius))
-        });
-        let font_size = cx.new(|_| {
-            SliderState::new()
-                .min(12.)
-                .max(22.)
-                .step(1.)
-                .default_value(f32::from(w.font_size))
-        });
-        cx.subscribe(&radius, |view, _, event: &SliderEvent, cx| {
-            if let SliderEvent::Change(value) = event {
-                let v = value.end().round() as i32;
-                view.change(cx, |a| a.corner_radius = v);
-            }
-        })
-        .detach();
-        cx.subscribe(&font_size, |view, _, event: &SliderEvent, cx| {
-            if let SliderEvent::Change(value) = event {
-                let v = value.end().round() as i32;
-                view.change(cx, |a| a.font_size = v);
-            }
-        })
-        .detach();
         // 「OS に合わせる」のとき、OS の配色が変わったら描き直す
         window
             .observe_window_appearance(|window, _| window.refresh())
@@ -173,8 +146,8 @@ impl SettingsView {
         Self {
             page,
             settings,
-            radius,
-            font_size,
+            radius_bounds: Rc::default(),
+            font_bounds: Rc::default(),
             applied: None,
             status,
             note: String::new(),
@@ -214,15 +187,8 @@ impl SettingsView {
     }
 
     /// 見た目を初期値に戻す。
-    fn reset_appearance(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn reset_appearance(&mut self, cx: &mut Context<Self>) {
         model::reset_appearance(&mut self.settings);
-        let view = model::view_of(&self.settings);
-        self.radius.update(cx, |s, cx| {
-            s.set_value(view.corner_radius as f32, window, cx);
-        });
-        self.font_size.update(cx, |s, cx| {
-            s.set_value(view.font_size as f32, window, cx);
-        });
         self.commit(cx);
     }
 
@@ -232,6 +198,20 @@ impl SettingsView {
         f: impl Fn(&mut Self, &mut Context<Self>) + 'static,
     ) -> Option<Click> {
         Some(Box::new(cx.listener(move |view, _, _, cx| f(view, cx))))
+    }
+
+    /// スライダーを動かしたときに、見た目の値を変える処理を作る。
+    fn slide(
+        cx: &mut Context<Self>,
+        set: impl Fn(&mut AppearanceView, i32) + 'static,
+    ) -> controls::Change {
+        Box::new(cx.listener(move |view, value: &i32, _, cx| {
+            let value = *value;
+            // 同じ値のままなら、保存しない(動かし続ける間に、同じ値で何度も書かない)
+            if set_would_change(&view.settings, &set, value) {
+                view.change(cx, |a| set(a, value));
+            }
+        }))
     }
 
     /// 設定の配色(ライト・ダーク・OS に合わせる)から、今がダークかを決める。
@@ -271,7 +251,6 @@ impl SettingsView {
                     .when(selected, |item| {
                         item.bg(theme::nav_selected())
                             .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(theme::accent())
                     })
                     .when(!selected, |item| item.hover(|s| s.bg(theme::hover())))
                     .child(page.title())
@@ -365,17 +344,31 @@ impl SettingsView {
                 "角の丸さ",
                 "候補ウィンドウの角の丸み",
                 h_flex()
-                    .gap(px(12.))
+                    .gap(px(10.))
                     .child(controls::value_text(format!("{} px", v.corner_radius)))
-                    .child(Slider::new(&self.radius).w(px(180.))),
+                    .child(controls::slider(
+                        "radius",
+                        v.corner_radius,
+                        0,
+                        16,
+                        self.radius_bounds.clone(),
+                        Self::slide(cx, |a, v| a.corner_radius = v),
+                    )),
             ),
             row(
                 "文字の大きさ",
                 "候補の文字の大きさ",
                 h_flex()
-                    .gap(px(12.))
+                    .gap(px(10.))
                     .child(controls::value_text(format!("{} px", v.font_size)))
-                    .child(Slider::new(&self.font_size).w(px(180.))),
+                    .child(controls::slider(
+                        "font-size",
+                        v.font_size,
+                        12,
+                        22,
+                        self.font_bounds.clone(),
+                        Self::slide(cx, |a, v| a.font_size = v),
+                    )),
             ),
             row(
                 "一度に出す候補の数",
@@ -418,7 +411,7 @@ impl SettingsView {
             group("動き"),
             row(
                 "なめらかな動き",
-                "候補ウィンドウなどの動きをなめらかにする",
+                "開くときと、選択を移すときのアニメーション",
                 controls::switch(
                     "smooth",
                     v.smooth,
@@ -466,9 +459,6 @@ impl SettingsView {
     fn conversion(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let c = self.settings.conversion;
         vec![
-            controls::notice(
-                "ライブ変換と予測変換のオン・オフは、保存のしくみが入るまで、この画面の中だけで切り替わります(エンジンにはまだ届きません)。",
-            ),
             group("変換のしかた"),
             row(
                 "ライブ変換",
@@ -504,7 +494,7 @@ impl SettingsView {
             row(
                 "不自然な候補の抑え方",
                 "強くすると、まれな変換が出にくくなる",
-                controls::static_slider(5., 0., 10.),
+                controls::static_slider(5, 0, 10),
             ),
             group("確定のしかた"),
             row(
@@ -578,79 +568,124 @@ impl SettingsView {
         ]
     }
 
-    /// 右に出す、候補ウィンドウの見本(設定の値で変わる)。
+    /// 右に出す、候補ウィンドウの見本。見た目ページの値に、その場で追従する(寸法は Slint 版の `candidate-preview.slint` と同じ)。
     fn preview(&self) -> impl IntoElement {
+        // 読みは、表記がかなのもの(読みと同じ)には付けない
         const SAMPLES: [(&str, &str); 9] = [
             ("きな粉餅", "きなこもち"),
-            ("きなこもち", "きなこもち"),
+            ("きなこもち", ""),
             ("黄な粉餅", "きなこもち"),
-            ("キナコモチ", "きなこもち"),
+            ("キナコモチ", ""),
             ("きな粉", "きなこ"),
             ("黄粉", "きなこ"),
             ("黄粉餅", "きなこもち"),
             ("キナ粉餅", "きなこもち"),
             ("きなこ餅", "きなこもち"),
         ];
+        // 右の欄の幅 320px から、右の余白 20px を引いたもの
+        const PANEL_WIDTH: f32 = 300.;
+        const WINDOW_LEFT: f32 = 66.;
         let w = &self.settings.appearance.candidate_window;
         let radius = f32::from(w.corner_radius);
         let font = f32::from(w.font_size);
+        let shown = usize::from(w.page_size);
+        let row_height = font + 12.;
+        let window_width = (PANEL_WIDTH - WINDOW_LEFT - 12.)
+            .min(56. + font * 6. + if w.show_reading { 96. } else { 0. });
         let rows = SAMPLES
             .iter()
-            .take(usize::from(w.page_size))
+            .take(shown)
             .enumerate()
             .map(|(i, (word, reading))| {
                 let first = i == 0;
+                let sub = if first {
+                    theme::on_accent()
+                } else {
+                    theme::text_sub()
+                };
                 h_flex()
-                    .h(px(font + 12.))
-                    .px(px(8.))
-                    .gap(px(8.))
-                    .rounded(px((radius - 3.).max(0.)))
-                    .text_size(px(font))
-                    .when(first, |r| {
-                        r.bg(theme::accent()).text_color(theme::on_accent())
-                    })
+                    .h(px(row_height))
+                    .px(px(10.))
+                    .gap(px(10.))
+                    .rounded(px((radius - 4.).max(0.)))
+                    .when(first, |r| r.bg(theme::accent()))
                     .child(
                         div()
-                            .w(px(14.))
-                            .text_size(px(11.))
-                            .opacity(0.7)
+                            .w(px(12.))
+                            .flex_none()
+                            .text_size(px(12.))
+                            .text_color(sub)
                             .child(format!("{}", i + 1)),
                     )
-                    .child(div().flex_1().child(*word))
-                    .when(w.show_reading, |r| {
-                        r.child(div().text_size(px(11.)).opacity(0.7).child(*reading))
+                    .child(
+                        div()
+                            .flex_none()
+                            .text_size(px(font))
+                            .text_color(if first {
+                                theme::on_accent()
+                            } else {
+                                theme::text()
+                            })
+                            .child(*word),
+                    )
+                    .when(w.show_reading && !reading.is_empty(), |r| {
+                        r.child(
+                            div()
+                                .flex_1()
+                                .flex()
+                                .justify_end()
+                                .text_size(px(12.))
+                                .text_color(sub)
+                                .child(*reading),
+                        )
                     })
             });
-        v_flex()
-            .w(px(320.))
-            .flex_none()
-            .p(px(16.))
-            .gap(px(14.))
+        div()
+            .relative()
+            .flex_1()
+            .min_h_0()
+            .rounded(px(8.))
             .bg(theme::preview_bg())
             .child(
                 div()
+                    .absolute()
+                    .left(px(16.))
+                    .top(px(12.))
                     .text_size(px(12.))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(theme::text_sub())
-                    .child("見本"),
+                    .child("プレビュー"),
             )
             .child(
+                // 入力中の文。下線は、「きなこもち」の下
                 h_flex()
-                    .px(px(10.))
-                    .py(px(8.))
-                    .rounded(px(6.))
-                    .bg(theme::card())
+                    .absolute()
+                    .left(px(18.))
+                    .top(px(50.))
+                    .h(px(26.))
+                    .text_size(px(16.))
                     .child("今日は")
                     .child(
-                        div()
-                            .border_b_2()
-                            .border_color(theme::accent())
-                            .child("きなこもち"),
+                        div().relative().child("きなこもち").child(
+                            div()
+                                .absolute()
+                                .left_0()
+                                .right_0()
+                                .bottom(px(1.))
+                                .h(px(2.))
+                                .bg(theme::accent()),
+                        ),
                     )
                     .child("を食べた"),
             )
             .child(
+                // 候補ウィンドウ(影が付くのは、ここだけ)
                 v_flex()
+                    .absolute()
+                    .left(px(WINDOW_LEFT))
+                    .top(px(84.))
+                    .w(px(window_width))
+                    .h(px(shown as f32 * row_height + 8.))
                     .p(px(4.))
                     .rounded(px(radius))
                     .bg(theme::candidate_bg())
@@ -658,8 +693,8 @@ impl SettingsView {
                     .border_color(theme::candidate_border())
                     .shadow(vec![BoxShadow {
                         color: theme::candidate_shadow(),
-                        offset: point(px(0.), px(4.)),
-                        blur_radius: px(12.),
+                        offset: point(px(0.), px(6.)),
+                        blur_radius: px(16.),
                         spread_radius: px(0.),
                         inset: false,
                     }])
@@ -667,8 +702,11 @@ impl SettingsView {
             )
             .child(
                 div()
+                    .absolute()
+                    .left(px(16.))
+                    .bottom(px(12.))
                     .text_size(px(12.))
-                    .text_color(theme::text_hint())
+                    .text_color(theme::text_sub())
                     .child("変更はすぐ反映されます"),
             )
     }
@@ -744,7 +782,7 @@ impl SettingsView {
         vec![
             group("KinaMoci"),
             info("概要", "Windows 用の日本語入力(IME)"),
-            info("版", concat!("v", env!("CARGO_PKG_VERSION"))),
+            info("版", concat!("v", env!("KINAMOCI_VERSION"))),
             info("ライセンス", env!("CARGO_PKG_LICENSE")),
             info("設定フォルダ", settings_dir),
             info("ログフォルダ", log_dir),
@@ -785,7 +823,7 @@ impl SettingsView {
             .child(div().size(px(6.)).rounded(px(3.)).bg(dot))
             .child(s.engine_text.clone())
             .when(!dictionaries.is_empty(), |bar| {
-                bar.child(format!("· 辞書: {dictionaries}"))
+                bar.child("·").child(format!("辞書: {dictionaries}"))
             })
             .child(div().flex_1())
             .child(
@@ -793,7 +831,7 @@ impl SettingsView {
                     .when(self.note_failed, |note| note.text_color(theme::bad()))
                     .child(self.note.clone()),
             )
-            .child(concat!("v", env!("CARGO_PKG_VERSION")))
+            .child(concat!("v", env!("KINAMOCI_VERSION")))
     }
 }
 
@@ -821,7 +859,7 @@ impl Render for SettingsView {
         let reset = (self.page == Page::Appearance).then(|| {
             Button::new("reset-appearance")
                 .label("初期値に戻す")
-                .on_click(cx.listener(|view, _, window, cx| view.reset_appearance(window, cx)))
+                .on_click(cx.listener(|view, _, _, cx| view.reset_appearance(cx)))
         });
         let list = div()
             // ページごとの id にして、スクロールの位置を持ち越さない
@@ -831,6 +869,7 @@ impl Render for SettingsView {
             .min_h_0()
             .overflow_y_scroll()
             .px(px(28.))
+            .pt(px(4.))
             .pb(px(12.))
             .children(rows);
         h_flex()
@@ -850,13 +889,17 @@ impl Render for SettingsView {
                     .rounded_tl(px(8.))
                     .child(
                         h_flex()
-                            .px(px(28.))
-                            .pt(px(16.))
+                            .pl(px(28.))
+                            .pr(px(20.))
+                            .pt(px(20.))
                             .pb(px(4.))
-                            .gap(px(12.))
+                            .gap(px(10.))
                             .child(
                                 div()
                                     .flex_1()
+                                    .h(px(30.))
+                                    .flex()
+                                    .items_center()
                                     .text_size(px(20.))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .child(self.page.title()),
@@ -871,7 +914,16 @@ impl Render for SettingsView {
                             .items_stretch()
                             .child(list)
                             .when(self.page == Page::Appearance, |body| {
-                                body.child(self.preview())
+                                // 右の欄: 幅 320px、余白は上 14・右 20・下 12
+                                body.child(
+                                    v_flex()
+                                        .w(px(320.))
+                                        .flex_none()
+                                        .pt(px(14.))
+                                        .pr(px(20.))
+                                        .pb(px(12.))
+                                        .child(self.preview()),
+                                )
                             }),
                     )
                     .child(self.status_bar()),
@@ -889,7 +941,7 @@ fn group(text: &'static str) -> AnyElement {
         .items_end()
         .text_size(px(12.))
         .font_weight(FontWeight::SEMIBOLD)
-        .text_color(theme::accent())
+        .text_color(theme::text_sub())
         .child(text)
         .into_any_element()
 }
@@ -922,24 +974,22 @@ fn row(
 ) -> AnyElement {
     let sub: SharedString = sub.into();
     h_flex()
-        .min_h(px(if sub.is_empty() { 34. } else { 52. }))
+        .h(px(if sub.is_empty() { 42. } else { 52. }))
         .px(px(10.))
         .gap(px(10.))
         .rounded(px(6.))
         .hover(|s| s.bg(theme::hover()))
-        .child(
-            v_flex()
-                .flex_1()
-                .child(label.into())
-                .when(!sub.is_empty(), |texts| {
-                    texts.child(
-                        div()
-                            .text_size(px(12.))
-                            .text_color(theme::text_sub())
-                            .child(sub),
-                    )
-                }),
-        )
+        .child(v_flex().flex_1().justify_center().child(label.into()).when(
+            !sub.is_empty(),
+            |texts| {
+                texts.child(
+                    div()
+                        .text_size(px(12.))
+                        .text_color(theme::text_sub())
+                        .child(sub),
+                )
+            },
+        ))
         .child(control)
         .into_any_element()
 }
@@ -971,4 +1021,16 @@ fn note(text: impl Into<SharedString>, color: Hsla) -> AnyElement {
         .text_color(color)
         .child(text.into())
         .into_any_element()
+}
+
+/// `set` で `value` を入れると、見た目の値が変わるか。
+fn set_would_change(
+    settings: &Settings,
+    set: &impl Fn(&mut AppearanceView, i32),
+    value: i32,
+) -> bool {
+    let before = model::view_of(settings);
+    let mut after = before.clone();
+    set(&mut after, value);
+    before != after
 }
