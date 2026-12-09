@@ -21,6 +21,11 @@ export global Ui {
     in-out property <bool> glass: true;
     in-out property <bool> reading: false;
 
+    // ---- 変換(settings.json の conversion に保存する) ----
+    in-out property <bool> live: true;             // ライブ変換
+    in-out property <int> live-space: 0;           // ライブ変換中の Space で選ぶ文節。0: 末尾、1: 最初
+    in-out property <bool> prediction: true;       // 予測変換
+
     // ---- サーバーの状態(GetStatus。Rust が 2 秒ごとに更新する) ----
     // 0: 停止中、1: エンジン未接続、2: 読み込み中、3: 動作中、4: 失敗、5: 不明
     in-out property <int> engine-kind: 0;
@@ -50,6 +55,8 @@ export global Ui {
 
     // 見た目の値が変わった(Rust が、設定ファイルに書いて、ReloadSettings を送る)
     callback appearance-changed();
+    // 変換の値が変わった(見た目と同じように、保存する)
+    callback conversion-changed();
     // 見た目を初期値に戻す
     callback reset-appearance();
     // エンジンを再起動(Shutdown)
