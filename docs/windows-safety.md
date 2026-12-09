@@ -118,7 +118,7 @@ UAC をキャンセルした場合は、何も変更せずに失敗します(問
 - 順番: 選択の切り替え → 解除 → 自動起動の削除 → サーバーの停止 → ファイルの削除
 - サーバーの停止: 管理用パイプの `Shutdown`(`kinamoci-server.exe --stop` を足す)→ 数秒待つ → 残れば、`%ProgramFiles%\KinaMoci\` 配下の実行ファイルに限って強制終了
 - 使用中の DLL: **一意な名前に変えてから**、再起動後の削除を予約する(`MoveFileEx` の `MOVEFILE_DELAY_UNTIL_REBOOT`)。元の名前のまま予約すると、再起動の前に同じ版を入れ直したとき、**再起動で新しい DLL が消える**
-- 利用者のデータ(`%APPDATA%\KinaMoci\` の設定と、今後の学習、`%LOCALAPPDATA%\KinaMoci\` のログと退避)は、**既定で残す**。消すのは `-RemoveUserData` を指定したときだけ。本人の分だけを、昇格していないプロセスで消す。`-Clean` は、プログラムのファイルだけ
+- 利用者のデータ(`%APPDATA%\KinaMoci\` の設定と、今後のユーザー辞書、`%LOCALAPPDATA%\KinaMoci\` の今後の学習(`learning\`)とログと退避)は、**既定で残す**。消すのは `-RemoveUserData` を指定したときだけ。本人の分だけを、昇格していないプロセスで消す。`-Clean` は、プログラムのファイルだけ
 
 ### 2.6 昇格と複数ユーザー(I4・E1〜E3)
 
