@@ -125,12 +125,25 @@ pub enum SpaceClause {
     First,
 }
 
+/// 入力していないときの Space の幅。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SpaceWidth {
+    /// 入力モードに従う(ひらがなは全角、直接入力は半角。Shift+Space で逆)
+    #[default]
+    Follow,
+    /// いつも半角
+    Half,
+}
+
 /// 変換。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Conversion {
     /// ライブ変換(打っている途中の読みを、変換して見せる)。既定はオン
     pub live: bool,
     pub live_space: SpaceClause,
+    /// 入力していないときの Space の幅
+    pub space_width: SpaceWidth,
     /// 予測変換(入力中に、変換候補と、読みの続きの予測を出す)。既定はオン
     pub prediction: bool,
 }
@@ -140,6 +153,7 @@ impl Default for Conversion {
         Conversion {
             live: true,
             live_space: SpaceClause::default(),
+            space_width: SpaceWidth::default(),
             prediction: true,
         }
     }
@@ -339,6 +353,15 @@ impl Settings {
             &mut settings.conversion.prediction,
             &mut warnings,
         );
+        if let Some(value) = lookup(root, &["conversion", "space_width"]) {
+            match SpaceWidth::deserialize(value) {
+                Ok(width) => settings.conversion.space_width = width,
+                Err(_) => warnings.push(Warning::new(
+                    "conversion.space_width",
+                    "\"follow\"・\"half\" のどちらでもありません。既定値(\"follow\")にしました",
+                )),
+            }
+        }
         if let Some(value) = lookup(root, &["conversion", "live_space"]) {
             match SpaceClause::deserialize(value) {
                 Ok(space) => settings.conversion.live_space = space,
@@ -799,6 +822,19 @@ mod tests {
     fn reads_the_conversion_settings() {
         assert!(Settings::default().conversion.live);
         assert_eq!(Settings::default().conversion.live_space, SpaceClause::Last);
+        assert_eq!(
+            Settings::default().conversion.space_width,
+            SpaceWidth::Follow
+        );
+        let half = load_json(
+            r#"{"format":"kinamoci-settings","version":1,"conversion":{"space_width":"half"}}"#,
+        );
+        assert_eq!(half.settings.conversion.space_width, SpaceWidth::Half);
+        let bad = load_json(
+            r#"{"format":"kinamoci-settings","version":1,"conversion":{"space_width":"wide"}}"#,
+        );
+        assert_eq!(bad.settings.conversion.space_width, SpaceWidth::Follow);
+        assert_eq!(bad.warnings[0].key, "conversion.space_width");
         assert!(Settings::default().conversion.prediction);
         let off = load_json(
             r#"{"format":"kinamoci-settings","version":1,"conversion":{"prediction":false}}"#,

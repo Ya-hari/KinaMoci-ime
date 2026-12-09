@@ -223,7 +223,7 @@ fn ime_pipe_conversation_with_the_engine_over_a_real_named_pipe() {
     let s2 = second.create_session().unwrap();
     assert!(
         !second
-            .send_key(s2, Key::Space, Modifiers::default())
+            .send_key(s2, Key::Enter, Modifiers::default())
             .unwrap()
             .consumed
     );

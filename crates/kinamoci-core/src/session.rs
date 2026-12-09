@@ -105,6 +105,19 @@ pub enum SpaceClause {
     First,
 }
 
+/// 入力していないとき(入力中でも変換中でもないとき)の Space の幅。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum SpaceWidth {
+    /// 入力モードに従う。ひらがなは全角、直接入力は半角。Shift+Space で逆になる
+    #[default]
+    FollowMode,
+    /// いつも半角(アプリに渡す)
+    Half,
+}
+
+/// 全角スペース。
+const FULL_WIDTH_SPACE: &str = "\u{3000}";
+
 /// ライブ変換の設定。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct LiveOptions {
@@ -526,6 +539,8 @@ enum State {
 enum Action {
     /// 何もしない(アプリに渡す)
     Pass,
+    /// 入力していないときの Space を、全角スペースにして確定する
+    FullWidthSpace,
     /// 文字を読みに足す(直接からは、入力を始める)
     Append(char),
     Backspace,
@@ -786,6 +801,7 @@ pub struct Session {
     mode: Mode,
     live: Live,
     suggest: Suggest,
+    space_width: SpaceWidth,
 }
 
 impl Session {
@@ -796,7 +812,13 @@ impl Session {
             mode: Mode::default(),
             live: Live::default(),
             suggest: Suggest::default(),
+            space_width: SpaceWidth::default(),
         }
+    }
+
+    /// 入力していないときの Space の幅。
+    pub fn set_space_width(&mut self, width: SpaceWidth) {
+        self.space_width = width;
     }
 
     /// 予測変換を使うか。
@@ -922,6 +944,19 @@ impl Session {
         if event.key == Key::ToggleMode {
             return Action::ToggleMode;
         }
+        // 入力していないときの Space: ひらがなは全角、直接入力は半角。Shift で逆
+        if event.key == Key::Space
+            && !event.ctrl_or_alt()
+            && matches!(self.state, State::Direct)
+            && self.space_width == SpaceWidth::FollowMode
+        {
+            let full = (self.mode == Mode::Hiragana) != shift;
+            return if full {
+                Action::FullWidthSpace
+            } else {
+                Action::Pass
+            };
+        }
         // 直接入力では、IME は何もしない(入力中の状態は、ない)
         if self.mode == Mode::Direct {
             return Action::Pass;
@@ -1031,6 +1066,11 @@ impl Session {
             }
             Action::Pass => Output::passed(),
             Action::Swallow => self.shown(),
+            Action::FullWidthSpace => {
+                let mut out = self.shown();
+                out.committed = Some(FULL_WIDTH_SPACE.to_string());
+                out
+            }
             Action::NextPrediction | Action::PrevPrediction => {
                 self.suggest.step(action == Action::NextPrediction);
                 self.shown()
@@ -1351,7 +1391,6 @@ mod tests {
         for passed in [
             keypad('1'),
             keypad('-'),
-            KeyEvent::new(Key::Space),
             KeyEvent::new(Key::Enter),
             KeyEvent::new(Key::Backspace),
             KeyEvent::new(Key::Escape),
@@ -1367,7 +1406,7 @@ mod tests {
             assert!(!s.test_key(&passed), "{passed:?}");
         }
         let mut s = session();
-        let out = key(&mut s, Key::Space, None);
+        let out = key(&mut s, Key::Enter, None);
         assert_eq!(
             out,
             Output {
@@ -1376,6 +1415,71 @@ mod tests {
             }
         );
         assert!(!s.is_composing());
+    }
+
+    fn shift_space() -> KeyEvent {
+        KeyEvent::with(
+            Key::Space,
+            Modifiers {
+                shift: true,
+                ..Modifiers::default()
+            },
+        )
+    }
+
+    /// 入力していないときの Space を打って、確定した文字を返す(アプリに渡すなら `None`)。
+    fn idle_space(s: &mut Session, event: &KeyEvent) -> Option<String> {
+        let eaten = s.test_key(event);
+        let out = s.send_key(event, None);
+        assert_eq!(eaten, out.consumed, "TestKey と SendKey が合っている");
+        out.committed
+    }
+
+    #[test]
+    fn idle_space_is_full_width_in_hiragana_and_half_in_direct() {
+        let full = Some("\u{3000}".to_string());
+        let mut s = session();
+        s.set_mode(Mode::Hiragana);
+        assert_eq!(idle_space(&mut s, &KeyEvent::new(Key::Space)), full);
+        // Shift で逆(半角は、アプリに渡す)
+        assert_eq!(idle_space(&mut s, &shift_space()), None);
+
+        s.set_mode(Mode::Direct);
+        assert_eq!(idle_space(&mut s, &KeyEvent::new(Key::Space)), None);
+        assert_eq!(idle_space(&mut s, &shift_space()), full);
+    }
+
+    #[test]
+    fn half_width_setting_always_passes_space() {
+        let mut s = session();
+        s.set_space_width(SpaceWidth::Half);
+        for mode in [Mode::Hiragana, Mode::Direct] {
+            s.set_mode(mode);
+            assert_eq!(idle_space(&mut s, &KeyEvent::new(Key::Space)), None);
+            assert_eq!(idle_space(&mut s, &shift_space()), None);
+        }
+    }
+
+    #[test]
+    fn full_width_space_does_not_start_input_or_touch_other_states() {
+        let mut s = session();
+        s.set_mode(Mode::Hiragana);
+        let out = s.send_key(&KeyEvent::new(Key::Space), None);
+        assert!(out.consumed && out.preedit.is_none());
+        assert!(!s.is_composing());
+        // Ctrl+Space は渡す
+        let ctrl_space = KeyEvent::with(
+            Key::Space,
+            Modifiers {
+                ctrl: true,
+                ..Modifiers::default()
+            },
+        );
+        assert!(!s.test_key(&ctrl_space));
+        // 入力中の Space は、今までどおり変換
+        type_str(&mut s, "ka", None);
+        let out = s.send_key(&KeyEvent::new(Key::Space), None);
+        assert!(out.committed.is_some_and(|c| c != "\u{3000}"));
     }
 
     #[test]
