@@ -13,7 +13,7 @@
 use std::time::Instant;
 
 use kinamoci_core::Converter;
-use kinamoci_core::learning::{Committed, Learning, MAX_PAIRS, MAX_WORDS};
+use kinamoci_core::learning::{Committed, Learning, MAX_PAIRS, MAX_WORDS, Rule};
 use kinamoci_core::session::{ConversionClause, conversion_clauses};
 
 use crate::testset::Case;
@@ -93,9 +93,6 @@ pub fn run(converter: &Converter, cases: &[Case], options: &Options) {
         fraction(whole_correct, cases.len())
     );
 
-    // B. 順に使う
-    println!();
-    println!("B. 順に使う(各問は、それより前の問だけで学習した状態で測る)");
     let mut orders = vec![(0..prepared.len()).collect::<Vec<_>>()];
     let mut rng = XorShift(options.seed.max(1));
     for _ in 0..options.shuffles {
@@ -103,73 +100,82 @@ pub fn run(converter: &Converter, cases: &[Case], options: &Options) {
         rng.shuffle(&mut order);
         orders.push(order);
     }
-    let mut rates = Vec::new();
-    for (i, order) in orders.iter().enumerate() {
-        let mut learning = Learning::new();
-        let tally = sequential(&prepared, order, &mut learning, true);
-        let label = if i == 0 {
-            "元の並び".to_string()
-        } else {
-            format!("並び替え {i}")
-        };
-        println!(
-            "  {label}: 1 位 {}({:+.1})、選んだ文節 {}、正解が候補で当たらなかった文節 {}/{}",
-            fraction(tally.correct, tally.total),
-            tally.rate() - percent(base_correct, prepared.len()),
-            tally.chosen,
-            tally.unreachable,
-            tally.clauses
-        );
-        rates.push(tally.rate());
-    }
-    let mean = rates.iter().sum::<f64>() / rates.len() as f64;
-    let min = rates.iter().copied().fold(f64::INFINITY, f64::min);
-    println!(
-        "  平均 {mean:.1}%、最小 {min:.1}%(学習なし {:.1}%)",
-        percent(base_correct, prepared.len())
-    );
+    let mut split: Vec<usize> = (0..prepared.len()).collect();
+    rng.shuffle(&mut split);
 
-    // C. 害の数
-    println!();
-    println!("C. 半分で学習して、残りの半分を測る(2 つに分けて入れ替え)");
-    let mut order: Vec<usize> = (0..prepared.len()).collect();
-    rng.shuffle(&mut order);
-    let half = order.len() / 2;
-    let (first, second) = order.split_at(half);
-    let mut worse = 0;
-    let mut better = 0;
-    let mut measured = 0;
-    for (train, test) in [(first, second), (second, first)] {
-        let mut learning = Learning::new();
-        sequential(&prepared, train, &mut learning, false);
-        for &i in test {
-            let now = solve(&prepared[i], &learning).correct;
-            measured += 1;
-            match (base[i], now) {
-                (true, false) => worse += 1,
-                (false, true) => better += 1,
-                _ => {}
+    let rules = [
+        ("全体の半分より多く", Rule::Majority),
+        ("直近 3 回", Rule::Recent(3)),
+        ("直近 4 回", Rule::Recent(4)),
+        ("直近 5 回", Rule::Recent(5)),
+        (
+            "全体の半分より多く、または直近 3 回が同じ",
+            Rule::MajorityOrStreak(3),
+        ),
+    ];
+    for (name, rule) in rules {
+        println!();
+        println!("=== 語で上げる決まり: {name}");
+        // B. 順に使う
+        let mut rates = Vec::new();
+        for order in &orders {
+            let mut learning = Learning::with_rule(rule);
+            rates.push(sequential(&prepared, order, &mut learning, true).rate());
+        }
+        let mean = rates.iter().sum::<f64>() / rates.len() as f64;
+        let min = rates.iter().copied().fold(f64::INFINITY, f64::min);
+        println!(
+            "B. 順に使う(各問は、それより前の問だけで学習した状態): 平均 {mean:.1}%、最小 {min:.1}%(学習なし {:.1}%)",
+            percent(base_correct, prepared.len())
+        );
+
+        // C. 害の数
+        let half = split.len() / 2;
+        let (first, second) = split.split_at(half);
+        let mut worse = 0;
+        let mut better = 0;
+        for (train, test) in [(first, second), (second, first)] {
+            let mut learning = Learning::with_rule(rule);
+            sequential(&prepared, train, &mut learning, false);
+            for &i in test {
+                let now = solve(&prepared[i], &learning).correct;
+                match (base[i], now) {
+                    (true, false) => worse += 1,
+                    (false, true) => better += 1,
+                    _ => {}
+                }
             }
         }
-    }
-    println!("  測った問: {measured}、正解 → 不正解: {worse}、不正解 → 正解: {better}");
+        println!("C. 半分で学習して残りを測る: 正解 → 不正解 {worse}、不正解 → 正解 {better}");
 
-    // D. 覚えたか
-    println!();
-    println!("D. 全問で学習したあと、もう一度全問を測る");
-    let mut learning = Learning::new();
-    sequential(&prepared, &orders[0], &mut learning, false);
-    let again = prepared
-        .iter()
-        .filter(|p| solve(p, &learning).correct)
-        .count();
-    println!(
-        "  1 位 {}(学習なし {:.1}%)、覚えた語 {}、つながり {}",
-        fraction(again, prepared.len()),
-        percent(base_correct, prepared.len()),
-        learning.word_count(),
-        learning.pair_count()
-    );
+        // D. 覚えたか
+        let mut learning = Learning::with_rule(rule);
+        sequential(&prepared, &orders[0], &mut learning, false);
+        let again = prepared
+            .iter()
+            .filter(|p| solve(p, &learning).correct)
+            .count();
+        println!(
+            "D. 全問で学習したあと、もう一度全問: {}",
+            fraction(again, prepared.len())
+        );
+
+        // H. 好みが変わったとき
+        let switches: Vec<String> = [1, 2, 3, 5, 10, 20]
+            .iter()
+            .map(|&before| format!("{before}→{}", switch_picks(rule, before)))
+            .collect();
+        println!(
+            "H. 好みが変わったとき(それまで 1 位のまま N 回 → 新しい表記を何回選ぶと 1 位): {}",
+            switches.join("、")
+        );
+    }
+    // G は、全体の半分より多く、の学習で測る
+    let learning = {
+        let mut l = Learning::new();
+        sequential(&prepared, &orders[0], &mut l, false);
+        l
+    };
 
     // G. 速さ
     println!();
@@ -412,6 +418,38 @@ impl XorShift {
             items.swap(i, j);
         }
     }
+}
+
+/// ある読みで、前の表記を 1 位のまま `before` 回確定したあと、利用者が新しい表記を毎回選び続けたとき、
+/// 何回目の選択のあとで、新しい表記が 1 位に出るか(100 回までに上がらなければ 100)。
+fn switch_picks(rule: Rule, before: usize) -> usize {
+    let mut learning = Learning::with_rule(rule);
+    for _ in 0..before {
+        learning.record(
+            None,
+            &[Committed {
+                reading: "きしゃ",
+                surface: "汽車",
+                chosen: false,
+            }],
+            1,
+        );
+    }
+    for picks in 1..=100 {
+        learning.record(
+            None,
+            &[Committed {
+                reading: "きしゃ",
+                surface: "記者",
+                chosen: true,
+            }],
+            1,
+        );
+        if learning.preferred(None, "きしゃ") == Some("記者") {
+            return picks;
+        }
+    }
+    100
 }
 
 #[cfg(test)]
