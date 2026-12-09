@@ -16,7 +16,7 @@
 //!
 //! ここは、覚える・引く・忘れるだけで、ファイルを読み書きしない。
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 
 /// 覚える語の数の上限。超えたら、最後に使ったのが古いものから消す。
 pub const MAX_WORDS: usize = 10_000;
@@ -26,6 +26,21 @@ pub const MAX_PAIRS: usize = 20_000;
 
 /// この日数より長く使わなかったものは、[`Learning::expire`] で消す。
 pub const FORGET_DAYS: u32 = 180;
+
+/// 語で 1 位に上げる決まり。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Rule {
+    /// その読みで確定した全部の回数の、半分より多く使った表記(印があるもの)
+    #[default]
+    Majority,
+    /// その読みで、直近の `n` 回(`n` は [`MAX_RECENT`] まで)の確定の、半分より多く使った表記
+    Recent(usize),
+    /// `Majority` か、直近の `n` 回がすべて同じ表記(好みが変わったとき、早く切り替える)
+    MajorityOrStreak(usize),
+}
+
+/// 読みごとに覚えておく、直近の確定の数。
+pub const MAX_RECENT: usize = 5;
 
 /// 確定した 1 つの文節。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -64,6 +79,9 @@ pub struct Learning {
     pair_count: usize,
     /// 次に使う順番
     next_seq: u64,
+    rule: Rule,
+    /// 読み → 直近の確定の表記(古い順)
+    recent: HashMap<String, VecDeque<String>>,
 }
 
 /// 覚えてよい文節か。読み 1 文字、数字や英字を含むものは覚えない(暗証番号や ID などを残さないため)。
@@ -86,6 +104,13 @@ impl Learning {
         Learning::default()
     }
 
+    pub fn with_rule(rule: Rule) -> Learning {
+        Learning {
+            rule,
+            ..Learning::default()
+        }
+    }
+
     /// 覚えた語の数。
     pub fn word_count(&self) -> usize {
         self.word_count
@@ -102,7 +127,7 @@ impl Learning {
 
     /// 全部忘れる。
     pub fn clear(&mut self) {
-        *self = Learning::default();
+        *self = Learning::with_rule(self.rule);
     }
 
     /// 1 回の確定を覚える。`prev` は、この確定の前にあった文節(表記, 読み)。なければ `None`。
@@ -118,6 +143,11 @@ impl Learning {
             let list = self.words.entry(clause.reading.to_string()).or_default();
             if touch(list, clause.surface, clause.chosen, day, seq) {
                 self.word_count += 1;
+            }
+            let recent = self.recent.entry(clause.reading.to_string()).or_default();
+            recent.push_back(clause.surface.to_string());
+            if recent.len() > MAX_RECENT {
+                recent.pop_front();
             }
             if let Some((prev_surface, prev_reading)) = prev {
                 let key = (
@@ -148,7 +178,22 @@ impl Learning {
                 return Some(found);
             }
         }
-        self.words.get(reading).and_then(|list| majority(list))
+        match self.rule {
+            Rule::Majority => self.words.get(reading).and_then(|list| majority(list)),
+            Rule::MajorityOrStreak(n) => self
+                .words
+                .get(reading)
+                .and_then(|list| majority(list))
+                .or_else(|| {
+                    self.recent
+                        .get(reading)
+                        .and_then(|recent| streak(recent, n))
+                }),
+            Rule::Recent(n) => self
+                .recent
+                .get(reading)
+                .and_then(|recent| recent_majority(recent, n)),
+        }
     }
 
     /// 候補の一覧で、[`Learning::preferred`] の表記を先頭に動かす。候補になければ、何もしない。動かしたら true。
@@ -193,6 +238,10 @@ impl Learning {
             !list.is_empty()
         });
         self.pair_count -= pair_removed;
+        if let Some(recent) = self.recent.get_mut(reading) {
+            recent.retain(|s| s != surface);
+        }
+        self.sync_recent();
         removed + pair_removed > 0
     }
 
@@ -201,6 +250,14 @@ impl Learning {
         let keep = |l: &Learned| today.saturating_sub(l.day) <= FORGET_DAYS;
         self.word_count -= retain_all(&mut self.words, keep);
         self.pair_count -= retain_all(&mut self.pairs, keep);
+        self.sync_recent();
+    }
+
+    /// 語がなくなった読みの、直近の確定を捨てる。
+    fn sync_recent(&mut self) {
+        let words = &self.words;
+        self.recent
+            .retain(|reading, recent| words.contains_key(reading) && !recent.is_empty());
     }
 
     fn take_seq(&mut self) -> u64 {
@@ -212,6 +269,7 @@ impl Learning {
     fn trim(&mut self) {
         if self.word_count > MAX_WORDS {
             self.word_count -= drop_oldest(&mut self.words, self.word_count - MAX_WORDS * 9 / 10);
+            self.sync_recent();
         }
         if self.pair_count > MAX_PAIRS {
             self.pair_count -= drop_oldest(&mut self.pairs, self.pair_count - MAX_PAIRS * 9 / 10);
@@ -254,6 +312,30 @@ fn majority(list: &[Learned]) -> Option<&str> {
     list.iter()
         .find(|l| l.chosen && u64::from(l.count) * 2 > total)
         .map(|l| l.surface.as_str())
+}
+
+/// 直近の確定(古い順)の最後の `n` 回で、半分より多く使った表記。
+fn recent_majority(recent: &VecDeque<String>, n: usize) -> Option<&str> {
+    let window: Vec<&String> = recent.iter().rev().take(n.max(1)).collect();
+    window
+        .iter()
+        .find(|s| window.iter().filter(|t| t == s).count() * 2 > window.len())
+        .map(|s| s.as_str())
+}
+
+/// 直近の `n` 回がすべて同じなら、その表記。
+fn streak(recent: &VecDeque<String>, n: usize) -> Option<&str> {
+    let n = n.max(1);
+    if recent.len() < n {
+        return None;
+    }
+    let last = recent.back()?;
+    recent
+        .iter()
+        .rev()
+        .take(n)
+        .all(|s| s == last)
+        .then_some(last.as_str())
 }
 
 /// `keep` が偽のものを消して、消した数を返す。空になった鍵も消す。
@@ -340,6 +422,40 @@ mod tests {
         // 上がったあと、1 位のまま確定しても、そのまま
         learning.record(None, &[c("きしゃ", "記者", false)], 5);
         assert_eq!(learning.preferred(None, "きしゃ"), Some("記者"));
+    }
+
+    /// 「汽車」を `before` 回 1 位のまま確定したあと、「記者」を選び続けて、何回目で 1 位になるか。
+    fn picks_to_switch(rule: Rule, before: usize) -> usize {
+        let mut learning = Learning::with_rule(rule);
+        for _ in 0..before {
+            learning.record(None, &[c("きしゃ", "汽車", false)], 1);
+        }
+        (1..=50)
+            .find(|_| {
+                learning.record(None, &[c("きしゃ", "記者", true)], 1);
+                learning.preferred(None, "きしゃ") == Some("記者")
+            })
+            .unwrap_or(50)
+    }
+
+    #[test]
+    fn switching_speed_by_rule() {
+        // 全体の半分より多く: 前の回数に 1 足した回数
+        assert_eq!(picks_to_switch(Rule::Majority, 10), 11);
+        // 直近 3 回: 2 回
+        assert_eq!(picks_to_switch(Rule::Recent(3), 10), 2);
+        // 全体の半分より多く、または直近 3 回が同じ: 3 回まで
+        assert_eq!(picks_to_switch(Rule::MajorityOrStreak(3), 10), 3);
+        assert_eq!(picks_to_switch(Rule::MajorityOrStreak(3), 1), 2);
+    }
+
+    #[test]
+    fn forget_clears_recent() {
+        let mut learning = Learning::with_rule(Rule::Recent(3));
+        learning.record(None, &[c("きしゃ", "記者", true)], 1);
+        assert_eq!(learning.preferred(None, "きしゃ"), Some("記者"));
+        learning.forget("きしゃ", "記者");
+        assert_eq!(learning.preferred(None, "きしゃ"), None);
     }
 
     #[test]
