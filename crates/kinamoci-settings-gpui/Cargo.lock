@@ -3789,11 +3789,14 @@ dependencies = [
 name = "kinamoci-settings-gpui"
 version = "0.1.1"
 dependencies = [
+ "embed-resource",
+ "futures",
  "gpui-base",
  "gpui-component",
  "gpui-kit",
  "gpui-pre",
  "kinamoci-ipc",
+ "windows 0.62.2",
 ]
 
 [[package]]

@@ -1,59 +1,20 @@
-//! IME の確かめ用の小さい画面。gpui-component の入力欄で、日本語の変換ができるかを見る。
+//! KinaMoci の設定画面の GPUI 版(試作)。画面は `window`(解除は `uninstall_window`)、パイプは `worker` のスレッド。
 #![windows_subsystem = "windows"]
 
-use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::*;
-use gpui_kit::*;
-
-struct Probe {
-    reading: Entity<InputState>,
-    word: Entity<InputState>,
-    _subscriptions: Vec<Subscription>,
-}
-
-impl Probe {
-    fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let reading = cx.new(|cx| InputState::new(window, cx).placeholder("よみ"));
-        let word = cx.new(|cx| InputState::new(window, cx).placeholder("単語"));
-        let _subscriptions = [&reading, &word]
-            .map(|state| cx.subscribe_in(state, window, |_, _, _: &InputEvent, _, cx| cx.notify()))
-            .into();
-        Self {
-            reading,
-            word,
-            _subscriptions,
-        }
-    }
-}
-
-impl Render for Probe {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let reading = self.reading.read(cx).value();
-        let word = self.word.read(cx).value();
-        v_flex()
-            .size_full()
-            .p_5()
-            .gap_3()
-            .child("日本語を打って、変換できるかを確かめます。")
-            .child(Input::new(&self.reading))
-            .child(Input::new(&self.word))
-            .child(format!("よみの値: {reading}"))
-            .child(format!("単語の値: {word}"))
-    }
-}
+mod open;
+mod theme;
+mod uninstall;
+mod uninstall_window;
+mod window;
+// 保存(`Command::Save`)は、見た目などのページを移すまで使わないが、Slint 版と同じ形で持っておく
+#[allow(dead_code)]
+mod worker;
 
 fn main() {
-    gpui_kit::application()
-        .with_assets(gpui_kit::assets::Assets)
-        .run(|cx| {
-            gpui_kit::init(cx);
-            let options = WindowOptions {
-                window_bounds: Some(WindowBounds::centered(None, size(px(560.), px(360.)), cx)),
-                ..Default::default()
-            };
-            gpui_kit::open_window(options, cx, |window, cx| {
-                cx.new(|cx| Probe::new(window, cx))
-            })
-            .detach_and_log_err(cx);
-        });
+    // 「アプリと機能」の「アンインストール」。設定画面は作らない
+    if let Some(request) = uninstall::from_args(std::env::args_os().skip(1)) {
+        std::process::exit(uninstall::run(&request));
+    }
+    let page = open::page_from_args(std::env::args().skip(1)).unwrap_or(open::Page::Home);
+    window::run(page);
 }
