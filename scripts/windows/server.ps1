@@ -28,25 +28,62 @@ function Assert-ServerSources([string]$serverExe, [string]$ctlExe, [string]$data
 
 # サーバーの 3 つ(DLL・サーバー・ctl)から決める、フォルダ名のもと(12 文字)。どれかが変われば、別のフォルダになる。
 function Get-ReleaseHash([string[]]$files) {
-    $text = ($files | ForEach-Object { (Get-FileHash -LiteralPath $_ -Algorithm SHA256).Hash }) -join ''
+    $text = ($files | ForEach-Object { Get-PackageFileHash $_ }) -join ''
     $bytes = [Text.Encoding]::ASCII.GetBytes($text)
     $sha = [Security.Cryptography.SHA256]::Create()
     try { $hash = [BitConverter]::ToString($sha.ComputeHash($bytes)).Replace('-', '') } finally { $sha.Dispose() }
     return $hash.Substring(0, 12).ToLower()
 }
 
+# パッケージの bin\・data\ の SHA-256 の一覧(manifest.sha256。packaging\package.ps1 が作る)。なければ、使わない。
+$script:HashManifest = $null
+$script:HashManifestRoot = $null
+function Import-HashManifest([string]$packageRoot) {
+    $script:HashManifest = @{}
+    $script:HashManifestRoot = [IO.Path]::GetFullPath($packageRoot).TrimEnd('\') + '\'
+    $file = Join-Path $packageRoot 'manifest.sha256'
+    if (-not (Test-Path -LiteralPath $file)) { return }
+    foreach ($line in (Get-Content -LiteralPath $file)) {
+        if ($line -match '^([0-9a-fA-F]{64})  (.+)$') { $script:HashManifest[$Matches[2].ToLowerInvariant()] = $Matches[1].ToUpperInvariant() }
+    }
+}
+
+# 一覧にあれば、その値(ファイルを読まない)。なければ、読んで計算する(Get-FileHash と同じ、大文字)。
+function Get-PackageFileHash([string]$path) {
+    if ($script:HashManifest -and $script:HashManifestRoot) {
+        $full = [IO.Path]::GetFullPath($path)
+        if ($full.StartsWith($script:HashManifestRoot, [StringComparison]::OrdinalIgnoreCase)) {
+            $key = $full.Substring($script:HashManifestRoot.Length).Replace('\', '/').ToLowerInvariant()
+            if ($script:HashManifest.ContainsKey($key)) { return $script:HashManifest[$key] }
+        }
+    }
+    return (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash
+}
+
 # ファイルを、一時の名前に書いてから、名前を付け替える(途中で失敗しても、元のファイルを壊さない)。
 # 同じ内容なら、コピーしない($false を返す)。コピーしたら $true。
-function Copy-FileAtomic([string]$src, [string]$dest) {
-    if ((Test-Path -LiteralPath $dest) -and
-        ((Get-Item -LiteralPath $src).Length -eq (Get-Item -LiteralPath $dest).Length) -and
-        ((Get-FileHash -LiteralPath $src -Algorithm SHA256).Hash -eq (Get-FileHash -LiteralPath $dest -Algorithm SHA256).Hash)) {
-        return $false
+# -Sidecar: 入れ先の隣に「<名前>.sha256」を置き、入れたときの内容のハッシュを残す。次からは、入れ先を読み直さず、大きさとこのハッシュで決める
+# (大きい辞書の入れ直しが、数十秒から数秒になる)。入れ先を書き換えられたときの検出は、大きさまで。残りのファイルがなければ、入れ先を読んで確かめる。
+function Copy-FileAtomic([string]$src, [string]$dest, [switch]$Sidecar) {
+    $sidecarFile = "$dest.sha256"
+    $srcHash = $null
+    if ((Test-Path -LiteralPath $dest) -and ((Get-Item -LiteralPath $src).Length -eq (Get-Item -LiteralPath $dest).Length)) {
+        $srcHash = Get-PackageFileHash $src
+        $stored = if ($Sidecar -and (Test-Path -LiteralPath $sidecarFile)) { "$(Get-Content -LiteralPath $sidecarFile -TotalCount 1)".Trim() } else { $null }
+        if ($stored -and $stored -eq $srcHash) { return $false }
+        if ($srcHash -eq (Get-FileHash -LiteralPath $dest -Algorithm SHA256).Hash) {
+            if ($Sidecar) { Set-Content -LiteralPath $sidecarFile -Value $srcHash -Encoding ASCII }
+            return $false
+        }
     }
     $tmp = "$dest.tmp"
     try {
         Copy-Item -LiteralPath $src -Destination $tmp -Force
         Move-Item -LiteralPath $tmp -Destination $dest -Force
+        if ($Sidecar) {
+            if (-not $srcHash) { $srcHash = Get-PackageFileHash $src }
+            Set-Content -LiteralPath $sidecarFile -Value $srcHash -Encoding ASCII
+        }
     } catch {
         Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue
         throw "コピーできませんでした(使用中のおそれ): $dest ($_)"
@@ -72,7 +109,7 @@ function Sync-ServerData([string]$srcDir, [string]$destDir) {
     foreach ($n in $DataFileNames) {
         $i++
         Send-Report 'DATA' "$i/$($DataFileNames.Count)"
-        if (Copy-FileAtomic (Join-Path $srcDir $n) (Join-Path $destDir $n)) { $copied += $n; Send-Report 'LOG' "copied $n" }
+        if (Copy-FileAtomic (Join-Path $srcDir $n) (Join-Path $destDir $n) -Sidecar) { $copied += $n; Send-Report 'LOG' "copied $n" }
         else { Send-Report 'LOG' "same $n" }
     }
     return , $copied
@@ -93,8 +130,15 @@ function Get-ServerDataSize([string]$srcDir, [string]$destDir) {
 # 注意: ctl は、使っている本人のパイプにつなぐ。昇格した別の管理者のプロセスからは、本人のサーバーに届かない(本人のプロセスで呼ぶこと)。
 function Invoke-Ctl([string]$ctl, [string[]]$ctlArgs) {
     if (-not $ctl -or -not (Test-Path -LiteralPath $ctl)) { return [pscustomobject]@{ Code = -1; Output = '' } }
-    $out = & $ctl @ctlArgs 2>&1 | Out-String
-    return [pscustomobject]@{ Code = [int]$LASTEXITCODE; Output = $out.Trim() }
+    # 呼ぶ側が $ErrorActionPreference = 'Stop' でも、ctl の標準エラー出力(「サーバーが答えない」など)で、例外にしない。
+    # 起動したばかりのサーバーは、パイプはあるが、まだ答えない。それを「失敗」にすると、登録できているのにインストール全体が失敗になる
+    $previous = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        $out = & $ctl @ctlArgs 2>&1 | Out-String
+        $code = [int]$LASTEXITCODE
+    } finally { $ErrorActionPreference = $previous }
+    return [pscustomobject]@{ Code = $code; Output = $out.Trim() }
 }
 
 # サーバーが動いているか($true / $false)。ctl が見つからないときは $null(分からない)。
@@ -176,9 +220,23 @@ function Register-ServerTask([string]$serverExe, [string]$userSid) {
     }
 }
 
-# このユーザーのタスク(なければ $null)。
+# このユーザーのタスク(なければ $null)。ScheduledTasks モジュールは、読み込みに数秒かかるので、COM(Schedule.Service)で読む。
+# 返す値は、Get-ScheduledTask と同じ使い方ができる最小限(TaskName・TaskPath・State・Actions[0].Execute)。
 function Get-ServerTask([string]$userSid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value) {
-    return Get-ScheduledTask -TaskPath $ServerTaskPath -TaskName (Get-ServerTaskName $userSid) -ErrorAction SilentlyContinue
+    $name = Get-ServerTaskName $userSid
+    try {
+        $service = New-Object -ComObject Schedule.Service
+        $service.Connect()
+        $t = $service.GetFolder($ServerTaskPath.TrimEnd('\')).GetTask($name)
+    } catch { return $null }
+    $execute = ''
+    try { $execute = "$($t.Definition.Actions.Item(1).Path)" } catch { }
+    return [pscustomobject]@{
+        TaskName = $name
+        TaskPath = $ServerTaskPath
+        State    = $(if ($t.Enabled) { 'Ready' } else { 'Disabled' })
+        Actions  = @([pscustomobject]@{ Execute = $execute })
+    }
 }
 
 # このユーザーのタスクを消す(管理者で呼ぶ。ログオンのときの起動を、選ばなかったとき)。

@@ -49,6 +49,12 @@ foreach ($b in $binaries) {
 $data = 'base-mozc.kmdic', 'sudachi.kmdic', 'mozc.kmcon', 'lm.kmlm'
 foreach ($d in $data) { Add-File (Join-Path $DataDir $d) "data\$d" }
 
+# bin\ と data\ の SHA-256 の一覧。install.ps1 が、入れ直しのとき、260MB の辞書を読み直さずに「同じ内容か」を決めるのに使う
+$manifest = foreach ($f in (Get-ChildItem -LiteralPath (Join-Path $pkg 'bin'), (Join-Path $pkg 'data') -File | Sort-Object FullName)) {
+    '{0}  {1}' -f (Get-FileHash -LiteralPath $f.FullName -Algorithm SHA256).Hash.ToLower(), $f.FullName.Substring($pkg.Length + 1).Replace('\', '/')
+}
+[IO.File]::WriteAllText((Join-Path $pkg 'manifest.sha256'), (($manifest -join "`n") + "`n"))
+
 foreach ($s in 'install.ps1', 'uninstall.ps1', 'status.ps1', 'recover.ps1', 'recover.cmd', 'common.ps1', 'server.ps1', 'appentry.ps1') {
     Add-File (Join-Path $root "scripts\windows\$s") "scripts\windows\$s"
 }

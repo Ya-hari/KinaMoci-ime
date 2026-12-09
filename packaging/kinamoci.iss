@@ -63,6 +63,8 @@ english.TaskStartMenu=Add "KinaMoci Settings" to the Start menu (the recovery sh
 japanese.AdminWarning=管理者として起動されています。ふつうは、ダブルクリックでそのまま起動してください(必要なときに、昇格を求めます)。%n%nこのまま続けますか?
 english.AdminWarning=Setup was started as administrator. Normally, just double-click it; it asks for permission when needed.%n%nContinue anyway?
 
+japanese.Seconds=秒
+english.Seconds=s
 japanese.ProgressTitle=インストールしています
 english.ProgressTitle=Installing
 japanese.ProgressSubtitle=途中で、管理者の確認が出ます。「はい」を選んでください。
@@ -192,6 +194,7 @@ var
   Progress: TOutputProgressWizardPage;
   LogBox: TNewMemo;
   TasksPreset: Boolean;
+  StepBase: String;
 
 { 登録されている DLL と同じフォルダの、設定画面。分からなければ空。キーは scripts\windows\common.ps1 と同じ }
 function SettingsExe(Param: String): String;
@@ -244,7 +247,8 @@ end;
 
 procedure Step(const Name: String; const Position: Integer);
 begin
-  Progress.SetText(CustomMessage(Name), '');
+  StepBase := CustomMessage(Name);
+  Progress.SetText(StepBase, '');
   Progress.SetProgress(Position, StepCount);
 end;
 
@@ -254,7 +258,8 @@ var
   Index: Integer;
 begin
   Index := StrToIntDef(Copy(Value, 1, Pos('/', Value) - 1), 1);
-  Progress.SetText(FmtMessage(CustomMessage('StepData'), [Value]), '');
+  StepBase := FmtMessage(CustomMessage('StepData'), [Value]);
+  Progress.SetText(StepBase, '');
   Progress.SetProgress(4 + Index, StepCount);
 end;
 
@@ -310,6 +315,7 @@ procedure OnOutput(const S: String; const Error, FirstLine: Boolean);
 begin
   if Pos('##LOG ', S) = 1 then LogReport(Copy(S, 7, Length(S)))
   else if Pos('##DATA ', S) = 1 then DataStep(Copy(S, 8, Length(S)))
+  else if Pos('##TICK ', S) = 1 then Progress.SetText(StepBase + ' (' + Copy(S, 8, Length(S)) + ' ' + CustomMessage('Seconds') + ')', '')
   else if S = '##STEP check' then Step('StepCheck', 2)
   else if S = '##STEP stopserver' then Step('StepStopServer', 2)
   else if S = '##STEP admin' then Step('StepAdmin', 3)
