@@ -5,6 +5,7 @@
 //! 言語モデルがなくても、読めなくても、辞書だけで変換できる。
 
 use std::path::Path;
+use std::sync::Arc;
 
 use kinamoci_core::Converter;
 use kinamoci_core::penalty::Penalties;
@@ -84,6 +85,30 @@ pub fn load_language_model(data_dir: &Path, converter: &Converter) -> Result<boo
     Ok(converter.attach_language_model(model, DEFAULT_WEIGHT))
 }
 
+/// 起動の直後の最初の変換が遅くならないように、決まった短い文を何度か変換しておく(辞書と言語モデルの、
+/// mmap したページを、先に読ませる。最初の変換が 200 ms を超えると、DLL が「サーバーの応答が間に合わない」と見て、
+/// ひらがなだけの動きに切り替えてしまうため)。入力の内容は使わない。
+pub fn warm_up(converter: &Converter) {
+    use kinamoci_core::romaji::RomajiTable;
+    use kinamoci_core::session::{Key, KeyEvent, Session};
+
+    const SENTENCES: [&str; 4] = [
+        "kyouhaiitenkidesune",
+        "watashinonamaehananakanodesu",
+        "kinounoyorugohanhasushidatta",
+        "ashitanokaigiwananjikarakana",
+    ];
+    let table = Arc::new(RomajiTable::builtin());
+    for sentence in SENTENCES {
+        let mut session = Session::new(Arc::clone(&table));
+        for c in sentence.chars() {
+            session.send_key(&KeyEvent::new(Key::Char(c)), Some(converter));
+        }
+        session.send_key(&KeyEvent::new(Key::Space), Some(converter));
+        session.reset();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -109,6 +134,13 @@ mod tests {
         assert_eq!(load_language_model(&dir, &converter), Ok(true));
         drop(converter);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn warming_up_leaves_the_converter_usable() {
+        let converter = kinamoci_core::testutil::mini();
+        warm_up(&converter);
+        assert_eq!(converter.convert("きょう").text(), "今日");
     }
 
     #[test]
