@@ -126,6 +126,8 @@ try {
     try { $r = Invoke-Ctl $fake @('status') } finally { $ErrorActionPreference = $saved }
     Check ($r.Code -eq 4) '$ErrorActionPreference が Stop でも、例外にならず、終了コードを返す'
     Check ((Test-ServerRunning $fake) -eq $null) '答えないときは、動いているかどうか分からない($null)'
+    # わざと失敗させた ctl の終了コードを残さない(スクリプト全体の終了コードになってしまう)
+    $global:LASTEXITCODE = 0
     Write-Host '== ctl がないとき'
     Check ((Invoke-Ctl (Join-Path $tmp 'none.exe') @('status')).Code -eq -1) 'Invoke-Ctl は、コード -1'
     Check ($null -eq (Test-ServerRunning (Join-Path $tmp 'none.exe'))) '動いているかは、分からない($null)'
@@ -147,3 +149,5 @@ finally {
 
 if ($script:failed -gt 0) { Write-Host "失敗: $script:failed 件" -ForegroundColor Red; exit 1 }
 Write-Host '全部通りました。' -ForegroundColor Green
+# 最後に動かした外部コマンドの終了コードを、スクリプトの終了コードにしない
+exit 0
