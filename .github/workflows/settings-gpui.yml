@@ -45,6 +45,8 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: crates/kinamoci-settings-gpui
+      - name: ロックファイルの、本体の版(kinamoci-ipc)だけを合わせる(GPUI などの固定は動かさない。本体のリリースで CI が落ちないように)
+        run: cargo update --workspace
       - run: cargo fmt --check
       - run: cargo build --release --locked
       - run: cargo clippy --all-targets --locked

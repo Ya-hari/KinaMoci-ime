@@ -336,6 +336,15 @@ fn remove_old_copies(temp: &Path) {
     }
 }
 
+/// PowerShell の起動の指定(`-File` の次に、スクリプトの場所が来る)。`-NonInteractive` は、入力を待つ場面で、止まらずに失敗にするため。
+const POWERSHELL_ARGS: [&str; 5] = [
+    "-NoProfile",
+    "-NonInteractive",
+    "-ExecutionPolicy",
+    "Bypass",
+    "-File",
+];
+
 fn script_path(root: &Path) -> PathBuf {
     root.join("scripts").join("uninstall.ps1")
 }
@@ -348,7 +357,7 @@ fn run_script(
     let system = std::env::var_os("SystemRoot").map_or_else(|| r"C:\Windows".into(), PathBuf::from);
     let mut command = Command::new(system.join(r"System32\WindowsPowerShell\v1.0\powershell.exe"));
     command
-        .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"])
+        .args(POWERSHELL_ARGS)
         .arg(script_path(root))
         .args(["-Clean", "-Report"])
         .current_dir(&system);
@@ -707,6 +716,14 @@ mod tests {
             Some("Removed start at sign-in")
         );
         assert_eq!(log_text("no-such x", false), None);
+    }
+
+    #[test]
+    fn powershell_is_started_without_waiting_for_input() {
+        // `-File` が最後(次の引数が、スクリプトの場所)で、入力を待たない指定がある
+        assert_eq!(POWERSHELL_ARGS.last(), Some(&"-File"));
+        assert!(POWERSHELL_ARGS.contains(&"-NonInteractive"));
+        assert!(!POWERSHELL_ARGS.iter().any(|arg| arg.is_empty()));
     }
 
     #[test]
