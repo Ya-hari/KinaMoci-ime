@@ -66,7 +66,7 @@
 
 - オフの間は、覚えず、覚えたものも使わない(消さない)。次のキーから効く
 - 保存先は `%LOCALAPPDATA%\KinaMoci\learning\learning.tsv`(中身と考え方は [learning.md](learning.md))
-- **保存の処理(`apply_to`)は、`learning` を書き換えない**(`conversion` と同じ)
+- 設定画面に編集の項目ができるまで、**保存の処理(`apply_to`)は、`learning` を書き換えない**(手で書いた内容を消さないため)
 
 ### 変換
 
