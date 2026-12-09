@@ -10,6 +10,7 @@ use serde_json::{Value, json};
 
 use crate::client::{ClientError, Rpc};
 use crate::protocol::{EngineState, ErrorBody, ErrorCode, PROTOCOL_VERSION, RequestMessage};
+use crate::settings::{Appearance, Theme};
 
 /// 1 つの接続に作れる Session の数の上限。
 pub const MAX_SESSIONS: usize = 16;
@@ -113,6 +114,44 @@ pub enum CandidatesKind {
     Input,
 }
 
+/// 候補ウィンドウの見た目(設定の `appearance`)。サーバーが、候補といっしょに送る。
+/// 設定を変えたら、次に出す窓から効く。DLL は、設定ファイルを読まない(アプリの権限では、読めないことがある)。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WindowLook {
+    pub theme: Theme,
+    /// アクセントの色。`#RRGGBB`
+    pub accent: String,
+    /// 角の丸さ(px)。0〜16
+    pub corner_radius: u8,
+    /// 文字の大きさ(px)。12〜22
+    pub font_size: u8,
+    /// 一度に出す候補の数。5 か 9
+    pub page_size: u8,
+    /// 候補の横に読みを出すか
+    pub show_reading: bool,
+}
+
+impl Default for WindowLook {
+    /// 設定の既定の見た目(古いサーバーが、見た目を送らないとき)。
+    fn default() -> WindowLook {
+        WindowLook::from_appearance(&Appearance::default())
+    }
+}
+
+impl WindowLook {
+    pub fn from_appearance(appearance: &Appearance) -> WindowLook {
+        let window = &appearance.candidate_window;
+        WindowLook {
+            theme: appearance.theme,
+            accent: appearance.accent.clone(),
+            corner_radius: window.corner_radius,
+            font_size: window.font_size,
+            page_size: window.page_size,
+            show_reading: window.show_reading,
+        }
+    }
+}
+
 /// 変換の候補。文節ごとの変換では、選んでいる文節の候補。
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct Candidates {
@@ -132,6 +171,12 @@ pub struct Candidates {
     /// どの行も選んでいない(`selected` は意味を持たない)
     #[serde(default)]
     pub unselected: bool,
+    /// 選んでいる文節の読み(変換中のとき)。候補の横に出す。省かれたら、読みなし
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub reading: String,
+    /// 窓の見た目。省かれたら(古いサーバー)、DLL の既定の見た目
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub look: Option<WindowLook>,
 }
 
 /// Session だけを指す引数(`DeleteSession`・`Reset`・`Commit`)。

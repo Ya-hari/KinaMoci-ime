@@ -410,12 +410,22 @@ fn with_kana(conversions: Vec<Conversion>, reading: &str) -> Vec<String> {
     list
 }
 
-/// 候補を一度に出す数。数字キー(1〜9)で選べるのは、いまのページの候補(候補ウィンドウと共通)。
+/// 候補を一度に出す数の、上限であり、既定。数字キー(1〜9)で選べるのは、いまのページの候補(候補ウィンドウと共通)。
+/// 設定で、5 に減らせる(`Session::set_page_size`)。
 pub const PAGE_SIZE: usize = 9;
 
-/// `selected` と同じページの、`position` 番目(0 から)の候補の番号。そこに候補がなければ `None`。
-fn candidate_on_page(selected: usize, position: usize, count: usize) -> Option<usize> {
-    let index = selected / PAGE_SIZE * PAGE_SIZE + position;
+/// `selected` と同じページ(1 ページ `page_size` 件)の、`position` 番目(0 から)の候補の番号。
+/// そこに候補がなければ、ページの外なら、`None`。
+fn candidate_on_page(
+    selected: usize,
+    position: usize,
+    count: usize,
+    page_size: usize,
+) -> Option<usize> {
+    if position >= page_size {
+        return None;
+    }
+    let index = selected / page_size * page_size + position;
     (index < count).then_some(index)
 }
 
@@ -802,6 +812,8 @@ pub struct Session {
     live: Live,
     suggest: Suggest,
     space_width: SpaceWidth,
+    /// 候補を一度に出す数(1〜`PAGE_SIZE`)
+    page_size: usize,
 }
 
 impl Session {
@@ -813,7 +825,14 @@ impl Session {
             live: Live::default(),
             suggest: Suggest::default(),
             space_width: SpaceWidth::default(),
+            page_size: PAGE_SIZE,
         }
+    }
+
+    /// 候補を一度に出す数(設定の `appearance.candidate_window.page_size`)。1〜9 に収める。
+    /// 数字キーで選べるのは、この数のうちの、いまのページの候補。
+    pub fn set_page_size(&mut self, page_size: usize) {
+        self.page_size = page_size.clamp(1, PAGE_SIZE);
     }
 
     /// 入力していないときの Space の幅。
@@ -920,6 +939,14 @@ impl Session {
                     .sum(),
                 state: PreeditState::Converting,
             }),
+        }
+    }
+
+    /// 変換中の、選んでいる文節の読み(候補ウィンドウの、候補の横に出す)。変換中でなければ `None`。
+    pub fn clause_reading(&self) -> Option<&str> {
+        match &self.state {
+            State::Converting { clauses, focus } => Some(&clauses[*focus].reading),
+            _ => None,
         }
     }
 
@@ -1167,9 +1194,12 @@ impl Session {
                 if let State::Converting { clauses, focus } = &mut self.state {
                     let clause = &mut clauses[*focus];
                     // その番号の候補がなければ、何も変えない(確定もしない)
-                    if let Some(index) =
-                        candidate_on_page(clause.selected, position, clause.candidates.len())
-                    {
+                    if let Some(index) = candidate_on_page(
+                        clause.selected,
+                        position,
+                        clause.candidates.len(),
+                        self.page_size,
+                    ) {
                         clause.selected = index;
                     }
                 }
@@ -1924,12 +1954,18 @@ mod tests {
 
     #[test]
     fn a_number_picks_from_the_current_page() {
-        assert_eq!(candidate_on_page(0, 0, 12), Some(0));
-        assert_eq!(candidate_on_page(0, 8, 12), Some(8));
-        assert_eq!(candidate_on_page(10, 0, 12), Some(9));
-        assert_eq!(candidate_on_page(9, 2, 12), Some(11));
-        assert_eq!(candidate_on_page(9, 3, 12), None);
-        assert_eq!(candidate_on_page(0, 3, 3), None);
+        assert_eq!(candidate_on_page(0, 0, 12, 9), Some(0));
+        assert_eq!(candidate_on_page(0, 8, 12, 9), Some(8));
+        assert_eq!(candidate_on_page(10, 0, 12, 9), Some(9));
+        assert_eq!(candidate_on_page(9, 2, 12, 9), Some(11));
+        assert_eq!(candidate_on_page(9, 3, 12, 9), None);
+        assert_eq!(candidate_on_page(0, 3, 3, 9), None);
+        // 1 ページ 5 件のとき
+        assert_eq!(candidate_on_page(0, 4, 12, 5), Some(4));
+        assert_eq!(candidate_on_page(0, 5, 12, 5), None);
+        assert_eq!(candidate_on_page(7, 0, 12, 5), Some(5));
+        assert_eq!(candidate_on_page(7, 4, 12, 5), Some(9));
+        assert_eq!(candidate_on_page(10, 2, 12, 5), None);
     }
 
     #[test]

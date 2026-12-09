@@ -8,6 +8,8 @@
 
 pub mod backend;
 pub mod candidate_layout;
+mod candidate_look;
+mod candidate_paint;
 pub mod stop;
 
 #[cfg(windows)]

@@ -4,7 +4,7 @@ use std::ops::Range;
 
 use kinamoci_ipc::ime::{Candidates, CandidatesKind};
 
-/// 一度に出す候補の数(数字キーで選ぶ範囲と同じ)。
+/// 一度に出す候補の数の上限(数字キー 1〜9)。実際の数は、設定(5 か 9)。
 pub use kinamoci_core::session::PAGE_SIZE;
 
 /// 画面の上の四角(物理的な座標。`right`・`bottom` は、含まない端)。
@@ -16,13 +16,15 @@ pub struct Rect {
     pub bottom: i32,
 }
 
-/// `selected` を含むページの、候補の範囲。`selected` が範囲の外なら、最後の候補を選んでいると見なす。
-pub fn page(count: usize, selected: usize) -> Range<usize> {
+/// `selected` を含むページ(1 ページ `page_size` 件)の、候補の範囲。
+/// `selected` が範囲の外なら、最後の候補を選んでいると見なす。
+pub fn page(count: usize, selected: usize, page_size: usize) -> Range<usize> {
     if count == 0 {
         return 0..0;
     }
-    let start = selected.min(count - 1) / PAGE_SIZE * PAGE_SIZE;
-    start..(start + PAGE_SIZE).min(count)
+    let page_size = page_size.clamp(1, PAGE_SIZE);
+    let start = selected.min(count - 1) / page_size * page_size;
+    start..(start + page_size).min(count)
 }
 
 /// 窓の種類。
@@ -50,6 +52,8 @@ pub fn selection_and_style(candidates: &Candidates) -> (Option<usize>, Style) {
 /// 窓の 1 行。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Row {
+    /// 数字キーで選ぶときの番号(1〜9)。入力中の窓には付けない
+    pub number: Option<usize>,
     pub text: String,
     /// 右に薄く出す、選ぶためのキー
     pub hint: Option<&'static str>,
@@ -68,7 +72,8 @@ pub struct Lines {
 }
 
 /// `items` のうち、窓に出す行を決める。`selected` は `items` の添字(`None` は、選んでいない)。
-pub fn lines(items: &[String], selected: Option<usize>, style: Style) -> Lines {
+/// `page_size` は、変換中の窓で、一度に出す数(設定)。
+pub fn lines(items: &[String], selected: Option<usize>, style: Style, page_size: usize) -> Lines {
     if items.is_empty() {
         return Lines::default();
     }
@@ -76,21 +81,22 @@ pub fn lines(items: &[String], selected: Option<usize>, style: Style) -> Lines {
     match style {
         Style::Conversion => {
             let selected = selected.unwrap_or(0);
-            let page = page(items.len(), selected);
+            let page = page(items.len(), selected, page_size);
             Lines {
                 rows: items[page.clone()]
                     .iter()
                     .zip(1..)
                     // 数字キーで選ぶときの番号を付ける
                     .map(|(item, number)| Row {
-                        text: format!("{number}  {item}"),
+                        number: Some(number),
+                        text: item.clone(),
                         hint: None,
                     })
                     .collect(),
                 selected: Some(selected - page.start),
                 separator: None,
                 // ページの番号と間違えないように、「候補」を付ける
-                footer: (items.len() > PAGE_SIZE)
+                footer: (items.len() > page.len())
                     .then(|| format!("候補 {}/{}", selected + 1, items.len())),
             }
         }
@@ -101,6 +107,7 @@ pub fn lines(items: &[String], selected: Option<usize>, style: Style) -> Lines {
                     .iter()
                     .enumerate()
                     .map(|(i, item)| Row {
+                        number: None,
                         text: item.clone(),
                         // それぞれの区分の、最初の行にだけ、キーを出す
                         hint: if i == start {
@@ -156,11 +163,18 @@ mod tests {
 
     #[test]
     fn the_page_follows_the_selection() {
-        assert_eq!(page(0, 0), 0..0);
-        assert_eq!(page(3, 0), 0..3);
-        assert_eq!(page(12, 8), 0..9);
-        assert_eq!(page(12, 9), 9..12);
-        assert_eq!(page(12, 99), 9..12);
+        assert_eq!(page(0, 0, 9), 0..0);
+        assert_eq!(page(3, 0, 9), 0..3);
+        assert_eq!(page(12, 8, 9), 0..9);
+        assert_eq!(page(12, 9, 9), 9..12);
+        assert_eq!(page(12, 99, 9), 9..12);
+        // 1 ページ 5 件
+        assert_eq!(page(12, 4, 5), 0..5);
+        assert_eq!(page(12, 5, 5), 5..10);
+        assert_eq!(page(12, 11, 5), 10..12);
+        // 範囲の外の値は、収める
+        assert_eq!(page(12, 0, 0), 0..1);
+        assert_eq!(page(30, 0, 99), 0..9);
     }
 
     fn items(count: usize) -> Vec<String> {
@@ -173,6 +187,10 @@ mod tests {
             .iter()
             .map(|r| (r.text.as_str(), r.hint))
             .collect()
+    }
+
+    fn numbers(lines: &Lines) -> Vec<Option<usize>> {
+        lines.rows.iter().map(|r| r.number).collect()
     }
 
     #[test]
@@ -203,11 +221,17 @@ mod tests {
 
     #[test]
     fn the_conversion_window_numbers_the_page() {
-        let shown = lines(&items(11), Some(9), Style::Conversion);
-        assert_eq!(texts(&shown), [("1  語10", None), ("2  語11", None)]);
+        let shown = lines(&items(11), Some(9), Style::Conversion, 9);
+        assert_eq!(texts(&shown), [("語10", None), ("語11", None)]);
+        assert_eq!(numbers(&shown), [Some(1), Some(2)]);
         assert_eq!(shown.selected, Some(0));
         assert_eq!(shown.footer.as_deref(), Some("候補 10/11"));
-        assert_eq!(lines(&items(3), Some(0), Style::Conversion).footer, None);
+        assert_eq!(lines(&items(3), Some(0), Style::Conversion, 9).footer, None);
+        // 1 ページ 5 件なら、5 件を超えると「候補 n/N」が出る
+        let five = lines(&items(7), Some(6), Style::Conversion, 5);
+        assert_eq!(texts(&five), [("語6", None), ("語7", None)]);
+        assert_eq!(five.footer.as_deref(), Some("候補 7/7"));
+        assert_eq!(lines(&items(5), Some(0), Style::Conversion, 5).footer, None);
     }
 
     #[test]
@@ -215,7 +239,8 @@ mod tests {
         let style = Style::Input {
             prediction_start: 2,
         };
-        let shown = lines(&items(5), None, style);
+        let shown = lines(&items(5), None, style, 9);
+        assert_eq!(numbers(&shown), [None; 5]);
         assert_eq!(
             texts(&shown),
             [
@@ -229,7 +254,7 @@ mod tests {
         assert_eq!(shown.selected, None);
         assert_eq!(shown.separator, Some(2));
         assert_eq!(shown.footer, None);
-        assert_eq!(lines(&items(5), Some(3), style).selected, Some(3));
+        assert_eq!(lines(&items(5), Some(3), style, 9).selected, Some(3));
     }
 
     #[test]
@@ -240,6 +265,7 @@ mod tests {
             Style::Input {
                 prediction_start: 0,
             },
+            9,
         );
         assert_eq!(only_predictions.separator, None);
         assert_eq!(only_predictions.rows[0].hint, Some("Tab"));
@@ -249,10 +275,11 @@ mod tests {
             Style::Input {
                 prediction_start: 2,
             },
+            9,
         );
         assert_eq!(only_candidates.separator, None);
         assert_eq!(only_candidates.rows[0].hint, Some("Space"));
-        assert_eq!(lines(&[], None, Style::Conversion), Lines::default());
+        assert_eq!(lines(&[], None, Style::Conversion, 9), Lines::default());
     }
 
     #[test]

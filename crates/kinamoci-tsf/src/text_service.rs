@@ -807,6 +807,8 @@ impl TextService_Impl {
                 &candidates.items,
                 selected,
                 style,
+                &candidates.reading,
+                &candidates.look.clone().unwrap_or_default(),
                 anchor.map(|a| a.rect),
                 anchor.and_then(|a| a.owner),
             );
