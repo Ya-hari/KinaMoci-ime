@@ -34,7 +34,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::PCWSTR;
 
-use crate::candidate_layout::{self, Rect};
+use crate::candidate_layout::{self, Rect, Style};
 use crate::com::module;
 
 /// ウィンドウプロシージャの中で、パニックした。以後、窓は出さない。
@@ -50,11 +50,15 @@ const MAX_WIDTH_PX: i32 = 600;
 /// 描くための内容。窓が持つ(`GWLP_USERDATA`)。
 #[derive(Default)]
 struct Content {
-    /// いまのページの候補(UTF-16)
+    /// 出している行(UTF-16)
     rows: Vec<Vec<u16>>,
-    /// いまのページの中の、選んでいる行
-    selected: usize,
-    /// 「何番目/全部」。1 ページに収まるときは `None`
+    /// 行ごとの、右に薄く出すキーの名前
+    hints: Vec<Option<Vec<u16>>>,
+    /// 強調する行
+    selected: Option<usize>,
+    /// この行の上に、区切りの線を引く
+    separator: Option<usize>,
+    /// 「何番目/全部」。1 ページに収まるときと、入力中の窓では `None`
     footer: Option<Vec<u16>>,
     font: HFONT,
     padding: i32,
@@ -72,6 +76,11 @@ fn delete_font(font: HFONT) {
         // SAFETY: このモジュールが作って、どの DC にも選んでいないフォント
         let _ = unsafe { DeleteObject(font.into()) };
     }
+}
+
+/// UTF-16 の文字列(末尾の 0 なし)。
+fn wide(text: &str) -> Vec<u16> {
+    text.encode_utf16().collect()
 }
 
 fn wide_z(text: &str) -> Vec<u16> {
@@ -244,7 +253,8 @@ impl CandidateWindow {
     pub fn show(
         &mut self,
         items: &[String],
-        selected: usize,
+        selected: Option<usize>,
+        style: Style,
         anchor: Option<Rect>,
         owner: Option<HWND>,
     ) -> Result<(), &'static str> {
@@ -261,31 +271,28 @@ impl CandidateWindow {
             },
         };
         let content = content_of(hwnd).ok_or("the window has no content")?;
-        let page = candidate_layout::page(items.len(), selected);
-        let selected = selected.min(items.len() - 1);
+        let shown = candidate_layout::lines(items, selected, style);
         // SAFETY: 自分の窓の DPI を聞くだけ
         let dpi = unsafe { GetDpiForWindow(hwnd) };
         let (width, height) = {
             let mut c = content.try_borrow_mut().map_err(|_| "the window is busy")?;
-            c.rows = items[page.clone()]
-                .iter()
-                .zip(1..)
-                // 数字キーで選ぶときの番号を付ける
-                .map(|(s, number)| format!("{number}  {s}").encode_utf16().collect())
-                .collect();
-            c.selected = selected - page.start;
-            c.footer = (items.len() > candidate_layout::PAGE_SIZE).then(|| {
-                // ページの番号と間違えないように、「候補」を付ける
-                format!("候補 {}/{}", selected + 1, items.len())
-                    .encode_utf16()
-                    .collect()
-            });
+            c.rows = shown.rows.iter().map(|row| wide(&row.text)).collect();
+            c.hints = shown.rows.iter().map(|row| row.hint.map(wide)).collect();
+            c.selected = shown.selected;
+            c.separator = shown.separator;
+            c.footer = shown.footer.as_deref().map(wide);
             delete_font(c.font);
             c.font = font(dpi);
             c.padding = scale(PADDING_PX, dpi);
             c.row_height = scale(ROW_PX, dpi);
             let lines = c.rows.len() + usize::from(c.footer.is_some());
-            let width = (text_width(hwnd, c.font, &c.rows) + c.padding * 2)
+            // キーの名前があるときは、その分と、間の余白を足す
+            let hints: Vec<Vec<u16>> = c.hints.iter().flatten().cloned().collect();
+            let hint_width = match text_width(hwnd, c.font, &hints) {
+                0 => 0,
+                width => width + c.padding * 2,
+            };
+            let width = (text_width(hwnd, c.font, &c.rows) + hint_width + c.padding * 2)
                 .clamp(scale(MIN_WIDTH_PX, dpi), scale(MAX_WIDTH_PX, dpi));
             // 枠の分を足す
             (width + 2, c.row_height * lines as i32 + 2)
@@ -391,7 +398,7 @@ fn paint(hwnd: HWND) {
             };
             match row {
                 Some(row) => {
-                    let selected = i == c.selected;
+                    let selected = c.selected == Some(i);
                     if selected {
                         fill(dc, &line, COLOR_HIGHLIGHT);
                     }
@@ -402,6 +409,24 @@ fn paint(hwnd: HWND) {
                         COLOR_WINDOWTEXT
                     };
                     draw(dc, row, &mut line, color, false);
+                    if let Some(Some(hint)) = c.hints.get(i) {
+                        line.right -= c.padding;
+                        let color = if selected {
+                            COLOR_HIGHLIGHTTEXT
+                        } else {
+                            COLOR_GRAYTEXT
+                        };
+                        draw(dc, hint, &mut line, color, true);
+                    }
+                    if c.separator == Some(i) {
+                        let rule = RECT {
+                            left: client.left,
+                            top: line.top,
+                            right: client.right,
+                            bottom: line.top + 1,
+                        };
+                        fill(dc, &rule, COLOR_GRAYTEXT);
+                    }
                 }
                 None => {
                     if let Some(footer) = &c.footer {
@@ -481,29 +506,53 @@ mod tests {
             bottom: 120,
         };
         // 出ていないときに、位置なしで呼んでも、作らない
-        window.show(&items, 0, None, None).unwrap();
+        window
+            .show(&items, Some(0), Style::Conversion, None, None)
+            .unwrap();
         assert!(window.live().is_none());
-        if window.show(&items, 0, Some(anchor), None).is_err() {
+        if window
+            .show(&items, Some(0), Style::Conversion, Some(anchor), None)
+            .is_err()
+        {
             return;
         }
         let hwnd = window.live().expect("作った");
         paint(hwnd);
-        window.show(&items, 10, None, None).unwrap();
+        window
+            .show(&items, Some(10), Style::Conversion, None, None)
+            .unwrap();
         {
             let content = content_of(hwnd).unwrap().borrow();
             assert_eq!(content.rows.len(), 3);
-            assert_eq!(content.selected, 1);
+            assert_eq!(content.selected, Some(1));
             let footer = content.footer.as_deref().map(String::from_utf16_lossy);
             assert_eq!(footer.as_deref(), Some("候補 11/12"));
         }
         paint(hwnd);
+        // 入力中の窓(区切りとキーの名前)も描ける
+        let style = Style::Input {
+            prediction_start: 2,
+        };
+        window.show(&items[..5], None, style, None, None).unwrap();
+        paint(hwnd);
+        {
+            let content = content_of(hwnd).unwrap().borrow();
+            assert_eq!(content.rows.len(), 5);
+            assert_eq!(content.selected, None);
+            assert_eq!(content.separator, Some(2));
+            assert_eq!(content.footer, None);
+        }
         window.hide();
         // 候補が空なら、隠す
-        window.show(&[], 0, Some(anchor), None).unwrap();
+        window
+            .show(&[], None, Style::Conversion, Some(anchor), None)
+            .unwrap();
         window.destroy();
         assert!(window.live().is_none());
         // 壊したあとも、また出せる
-        window.show(&items, 0, Some(anchor), None).unwrap();
+        window
+            .show(&items, Some(0), Style::Conversion, Some(anchor), None)
+            .unwrap();
         assert!(window.live().is_some());
     }
 }
