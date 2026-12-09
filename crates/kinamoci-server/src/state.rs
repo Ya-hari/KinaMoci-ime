@@ -99,13 +99,21 @@ impl ServerState {
                         started.elapsed(),
                         data_dir.display()
                     );
+                    // 最初の変換が遅くならないよう、使えるようにする前に、一度変換して温めておく
+                    let warm = Instant::now();
+                    crate::engine::warm_up(&loaded.converter);
+                    crate::log!("engine warmed up in {:?}", warm.elapsed());
                     state.set_engine(loaded.converter, loaded.dictionaries);
                     // 変換はもう使える。言語モデルは、そのあとで付ける
                     if let Some(converter) = state.engine() {
                         let started = Instant::now();
                         match crate::engine::load_language_model(&data_dir, &converter) {
                             Ok(true) => {
-                                crate::log!("language model loaded in {:?}", started.elapsed())
+                                crate::log!("language model loaded in {:?}", started.elapsed());
+                                // 言語モデルを使う最初の変換も、遅くならないように
+                                let warm = Instant::now();
+                                crate::engine::warm_up(&converter);
+                                crate::log!("language model warmed up in {:?}", warm.elapsed());
                             }
                             Ok(false) => crate::log!("no language model"),
                             Err(message) => {
