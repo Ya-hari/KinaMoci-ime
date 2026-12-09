@@ -95,6 +95,13 @@ fn to_live_options(conversion: settings::Conversion) -> session::LiveOptions {
     }
 }
 
+fn to_space_width(width: settings::SpaceWidth) -> session::SpaceWidth {
+    match width {
+        settings::SpaceWidth::Follow => session::SpaceWidth::FollowMode,
+        settings::SpaceWidth::Half => session::SpaceWidth::Half,
+    }
+}
+
 fn to_wire_mode(mode: session::Mode) -> ime::Mode {
     match mode {
         session::Mode::Direct => ime::Mode::Direct,
@@ -272,13 +279,17 @@ impl ImeConnection {
                     None => unknown_session(id, session),
                 }
             }
-            Request::TestKey(params) => match self.sessions.get(&params.session) {
-                Some(s) => ok(
-                    id,
-                    &TestKeyResult {
-                        eaten: s.test_key(&to_core_event(&params)),
-                    },
-                ),
+            Request::TestKey(params) => match self.sessions.get_mut(&params.session) {
+                Some(s) => {
+                    // 入力していないときの Space の幅は、設定で変わるので、聞かれるたびに合わせる
+                    s.set_space_width(to_space_width(state.conversion_settings().space_width));
+                    ok(
+                        id,
+                        &TestKeyResult {
+                            eaten: s.test_key(&to_core_event(&params)),
+                        },
+                    )
+                }
                 None => unknown_session(id, params.session),
             },
             Request::SendKey(params) => match self.sessions.get_mut(&params.session) {
@@ -288,6 +299,7 @@ impl ImeConnection {
                     // 設定の読み直しが、次のキーから効く
                     let conversion = state.conversion_settings();
                     s.set_live(to_live_options(conversion));
+                    s.set_space_width(to_space_width(conversion.space_width));
                     s.set_prediction(conversion.prediction);
                     if conversion.prediction {
                         state.ensure_prediction_ready();
@@ -709,16 +721,58 @@ mod tests {
                 Request::CreateSession,
                 test_key(1, Key::Char { ch: 'k' }),
                 test_key(1, Key::Char { ch: ' ' }),
-                // TestKey では、入力は始まらない。入力中でないとき、Space・Enter は、アプリに渡す
-                send(1, Key::Space),
+                // TestKey では、入力は始まらない。入力中でないとき、Enter は、アプリに渡す
                 send(1, Key::Enter),
             ],
         );
         assert_eq!(result_of(&responses[2])["eaten"], true);
         assert_eq!(result_of(&responses[3])["eaten"], false);
-        for r in &responses[4..] {
-            assert!(!output(r).consumed);
-        }
+        assert!(!output(&responses[4]).consumed);
+    }
+
+    #[test]
+    fn idle_space_is_full_width_in_hiragana_and_follows_the_setting() {
+        let dir =
+            std::env::temp_dir().join(format!("kinamoci-server-space-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("settings.json");
+        let space = |conversion: &str, shift: bool| {
+            let text = format!(
+                r#"{{"format":"kinamoci-settings","version":1,"conversion":{conversion}}}"#
+            );
+            std::fs::write(&path, text).unwrap();
+            let state = ServerState::new("1", Some(path.clone()));
+            state.set_engine(mini(), Vec::new());
+            let params = KeyParams {
+                session: 1,
+                key: Key::Space,
+                modifiers: Modifiers {
+                    shift,
+                    ..Modifiers::default()
+                },
+            };
+            let responses = run(
+                &state,
+                &[
+                    hello(),
+                    Request::CreateSession,
+                    Request::TestKey(params),
+                    Request::SendKey(params),
+                ],
+            );
+            let eaten = result_of(&responses[2])["eaten"] == true;
+            let out = output(&responses[3]);
+            assert_eq!(eaten, out.consumed);
+            out.committed
+        };
+        let full = Some("\u{3000}".to_string());
+        // 既定: ひらがなは全角、Shift で半角(アプリに渡す)
+        assert_eq!(space("{}", false), full);
+        assert_eq!(space("{}", true), None);
+        // 常に半角
+        assert_eq!(space(r#"{"space_width":"half"}"#, false), None);
+        assert_eq!(space(r#"{"space_width":"half"}"#, true), None);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

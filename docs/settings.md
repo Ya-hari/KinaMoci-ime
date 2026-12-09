@@ -58,7 +58,7 @@
 
 ```json
 {
-  "conversion": { "live": true, "live_space": "last", "prediction": true }
+  "conversion": { "live": true, "live_space": "last", "space_width": "follow", "prediction": true }
 }
 ```
 
@@ -66,6 +66,7 @@
 |---|---|---|
 | `conversion.live` | 真偽。ライブ変換(打っている途中の読みを、変換して見せる) | `true` |
 | `conversion.live_space` | `"last"` / `"first"`。ライブ変換中の Space で、最初に選ぶ文節 | `"last"` |
+| `conversion.space_width` | `"follow"` / `"half"`。入力していないときの Space の幅。`"follow"` は入力モードに従う(ひらがなは全角、直接入力は半角。Shift+Space で逆)。`"half"` はいつも半角 | `"follow"` |
 | `conversion.prediction` | 真偽。予測変換(入力中に、変換候補と予測を出し、Tab で選ぶ) | `true` |
 
 - 次のキーから効く

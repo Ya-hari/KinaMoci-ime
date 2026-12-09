@@ -217,11 +217,19 @@ fn remote_keys_go_to_the_server_and_its_output_is_used() {
 }
 
 #[test]
+fn idle_space_is_asked_of_the_server_because_it_may_be_full_width() {
+    // ひらがなの Space は全角スペースにするので、入力中でなくても、サーバーに聞く(半角のときは、サーバーが「受け取らない」と答える)
+    let world = new_world();
+    let mut b = backend(&world);
+    b.test_key(&KeyEvent::new(Key::Space));
+    assert_eq!(calls(&world), ["Hello", "CreateSession", "TestKey"]);
+}
+
+#[test]
 fn keys_that_do_not_start_input_never_reach_the_server() {
     let world = new_world();
     let mut b = backend(&world);
     for event in [
-        KeyEvent::new(Key::Space),
         KeyEvent::new(Key::Enter),
         KeyEvent::new(Key::Left),
         keypad('1'),
