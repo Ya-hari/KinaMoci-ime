@@ -4,7 +4,7 @@
 [package]
 name = "kinamoci-settings-gpui"
 description = "KinaMoci の設定画面(GPUI 版の試作)"
-version = "0.1.1"
+version = "0.1.2"
 edition = "2024"
 # GPUI のスナップショットの元の Zed は、新しい Rust を使う(zed の rust-toolchain.toml)
 rust-version = "1.100"
