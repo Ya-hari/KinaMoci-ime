@@ -1,0 +1,11 @@
+# typed	reading	expected	tags	note
+# 見本(作り話の文)。打ったローマ字・意図した読み・正しい表記・種類のタグ(任意)・メモ(任意)
+kyouhaiitenkidesune	きょうはいいてんきですね	今日はいい天気ですね		打ち間違いなし(基準)
+kyoihaiitenkidesune	きょうはいいてんきですね	今日はいい天気ですね	missing	「u」が抜けた
+watasihanakanodeus	わたしはなかのです	私は中野です	swap	「su」が「us」に入れ替わった
+kinouhaamegafuttteita	きのうはあめがふっていた	昨日は雨が降っていた	extra	「t」が 1 つ余計
+oiwaisimasu	おいわいします	お祝いします		打ち間違いなし(基準)
+oiwaiwimasu	おいわいします	お祝いします	adjacent	「s」の隣の「w」を押した
+tyuumonsimasita	ちゅうもんしました	注文しました		打ち間違いなし(基準)
+tyuumonsimasitq	ちゅうもんしました	注文しました	adjacent	「a」の隣の「q」を押した
+arigatougozaimasuu	ありがとうございます	ありがとうございます	extra	「u」が余計
