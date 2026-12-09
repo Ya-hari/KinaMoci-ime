@@ -57,7 +57,7 @@ result: {
   "uptime_secs": 1234,
   "engine": "not_connected",                 // "not_connected" | "loading" | "running" | "error"(下の注)
   "dictionaries": [ { "id": "mozc", "name": "Mozc" }, { "id": "sudachi", "name": "Sudachi(名詞)" } ],   // PR 3 までは、空の配列
-  "learned_words": null,                     // 学習ができるまで null(整数になったら、学習した語の数)
+  "learned_words": 120,                      // 学習した語の数(読み→表記の組)
   "settings": {
     "path": "C:\\Users\\…\\settings.json",
     "loaded_at": "2026-11-30T09:12:34Z",
@@ -85,6 +85,10 @@ result: { "warnings": [ { "key": "…", "message": "…" } ] }
 ```
 
 - 読み直しは、同期。反映できたら、応答が返る(候補ウィンドウは、次に開くとき、開いているものは、その場で)
+
+### `ClearLearning`
+
+学習(覚えた語とつながり)を、全部忘れる。保存先のファイルも、空に書き直す。`params`・`result` は空。
 
 ### `Shutdown`
 

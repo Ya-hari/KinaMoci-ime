@@ -93,6 +93,11 @@ fn dispatch(state: &ServerState, hello_done: &mut bool, message: &RequestMessage
                 serde_json::to_value(ReloadResult { warnings }).expect("JSON にできる"),
             ))
         }
+        Request::ClearLearning => {
+            state.clear_learning();
+            log!("learning cleared");
+            reply(ResponseMessage::ok(id, json!({})))
+        }
         Request::Shutdown => {
             log!("shutdown requested");
             state.request_shutdown();

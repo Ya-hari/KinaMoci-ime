@@ -192,6 +192,9 @@ pub struct KeyParams {
     pub key: Key,
     #[serde(default)]
     pub modifiers: Modifiers,
+    /// 学習しない場所(パスワード欄など)か。true の間は、確定した言葉を覚えない(今までの学習の並びは使う)
+    #[serde(default)]
+    pub no_learning: bool,
 }
 
 /// `TestKey` の結果。
@@ -388,6 +391,7 @@ impl<T: Read + Write> ImeClient<T> {
             session,
             key,
             modifiers,
+            no_learning: false,
         }))?;
         Ok(result.eaten)
     }
@@ -399,10 +403,22 @@ impl<T: Read + Write> ImeClient<T> {
         key: Key,
         modifiers: Modifiers,
     ) -> Result<Output, ClientError> {
+        self.send_key_in(session, key, modifiers, false)
+    }
+
+    /// `send_key` に、学習しない場所か(`no_learning`)を付けたもの。パスワード欄などでは true にする。
+    pub fn send_key_in(
+        &mut self,
+        session: u64,
+        key: Key,
+        modifiers: Modifiers,
+        no_learning: bool,
+    ) -> Result<Output, ClientError> {
         self.call_typed(&Request::SendKey(KeyParams {
             session,
             key,
             modifiers,
+            no_learning,
         }))
     }
 
@@ -505,6 +521,7 @@ mod tests {
                 shift: false,
                 keypad: false,
             },
+            no_learning: false,
         };
         let requests = [
             Request::Hello(HelloParams {

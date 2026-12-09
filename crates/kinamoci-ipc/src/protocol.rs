@@ -101,6 +101,8 @@ pub enum Request {
     GetStatus,
     GetEffectiveSettings,
     ReloadSettings,
+    /// 学習を、全部忘れる
+    ClearLearning,
     Shutdown,
 }
 
@@ -193,6 +195,7 @@ impl Request {
             Request::GetStatus => "GetStatus",
             Request::GetEffectiveSettings => "GetEffectiveSettings",
             Request::ReloadSettings => "ReloadSettings",
+            Request::ClearLearning => "ClearLearning",
             Request::Shutdown => "Shutdown",
         }
     }
@@ -224,6 +227,7 @@ impl Request {
             "GetStatus" => Ok(Request::GetStatus),
             "GetEffectiveSettings" => Ok(Request::GetEffectiveSettings),
             "ReloadSettings" => Ok(Request::ReloadSettings),
+            "ClearLearning" => Ok(Request::ClearLearning),
             "Shutdown" => Ok(Request::Shutdown),
             other => Err(ErrorBody::new(
                 ErrorCode::UnknownMethod,
@@ -248,6 +252,7 @@ mod tests {
             Request::GetStatus,
             Request::GetEffectiveSettings,
             Request::ReloadSettings,
+            Request::ClearLearning,
             Request::Shutdown,
         ];
         for (i, request) in requests.iter().enumerate() {

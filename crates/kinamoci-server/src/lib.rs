@@ -11,6 +11,7 @@
 
 pub mod engine;
 pub mod ime_serve;
+pub mod learning_store;
 pub mod log;
 pub mod serve;
 pub mod state;

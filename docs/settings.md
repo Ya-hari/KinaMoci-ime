@@ -54,6 +54,20 @@
 - `frosted_glass` は、ぼかしの PR(最後)まで、効かない(値は、いまから読み書きできる)
 - アクセントの色の選択肢(赤茶 `#8A3B3B`・緑 `#5E7A3E`・茶 `#8C5A33`・青 `#2F4F7A`・灰 `#4A4440`)は、設定画面の見た目の話で、ファイルには、色の値だけを入れる(ほかの色も、手で書ける)
 
+### 学習
+
+```json
+{ "learning": { "enabled": true } }
+```
+
+| キー | 型・値 | 既定値 |
+|---|---|---|
+| `learning.enabled` | 真偽。選んだ候補を覚えて、次から上に出す(書かなければオン、`false` でオフ) | `true` |
+
+- オフの間は、覚えず、覚えたものも使わない(消さない)。次のキーから効く
+- 保存先は `%LOCALAPPDATA%\KinaMoci\learning\learning.tsv`(中身と考え方は [learning.md](learning.md))
+- **保存の処理(`apply_to`)は、`learning` を書き換えない**(`conversion` と同じ)
+
 ### 変換
 
 ```json

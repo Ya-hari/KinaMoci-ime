@@ -98,6 +98,13 @@ fn main() {
 
     let state = Arc::new(ServerState::new(version, settings_path));
     state.start_engine_loading(data_dir);
+    if let Some(path) = value_of("--learning")
+        .map(std::path::PathBuf::from)
+        .or_else(kinamoci_server::learning_store::default_path)
+    {
+        state.load_learning(path);
+        state.start_learning_saver();
+    }
     for warning in &state.status().settings.warnings {
         log!("settings: {} {}", warning.key, warning.message);
     }
@@ -129,7 +136,12 @@ fn main() {
         }
     });
 
-    match run(&pipe_path, state) {
+    let result = run(&pipe_path, Arc::clone(&state));
+    // 止まるときに、まだ書いていない学習を書く
+    if state.save_learning() {
+        log!("learning saved at shutdown");
+    }
+    match result {
         Ok(()) => log!("stopped"),
         Err(PipeError::AlreadyRunning) => {
             log!("another server is already running; exiting");

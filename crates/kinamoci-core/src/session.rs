@@ -13,6 +13,7 @@ use kinamoci_dict::kana;
 
 use crate::alnum;
 use crate::bunsetsu;
+use crate::learning::{self, Committed, Learning, SharedLearning};
 use crate::live::{self, LiveClause, LiveConversion};
 use crate::predict;
 use crate::romaji::{Composer, RomajiTable};
@@ -438,7 +439,7 @@ pub struct ConversionClause {
 
 /// 読みの全体を変換に入れたときの文節(Space を押したときと同じ区切りと候補)。
 pub fn conversion_clauses(converter: &Converter, reading: &str) -> Vec<ConversionClause> {
-    split_clauses(converter, reading, true)
+    split_clauses(converter, reading, true, None)
         .into_iter()
         .map(|clause| ConversionClause {
             reading: clause.reading,
@@ -466,20 +467,31 @@ impl Clause {
 ///
 /// 言語モデルがあれば、1 位は並べ替えた 1 位([`Converter::best`])。`whole_input`(読みが入力の全体)で
 /// 文節が 1 つだけなら、候補の一覧も並べ替えた順にする(文の一部だけを見るときは、文脈が足りないので、辞書の順)。
-fn split_clauses(converter: &Converter, reading: &str, whole_input: bool) -> Vec<Clause> {
+///
+/// `learning` があれば、文節ごとに、覚えた表記を先頭にする(区切りは変えない)。
+fn split_clauses(
+    converter: &Converter,
+    reading: &str,
+    whole_input: bool,
+    learning: Option<&Learning>,
+) -> Vec<Clause> {
     let segments = converter.best(reading).segments;
     let segments = bunsetsu::split_adjective_noun(converter, segments);
     let groups = bunsetsu::group(converter.connection(), &segments);
     let ranked_list = whole_input && groups.len() == 1;
-    groups
-        .into_iter()
-        .map(|range| {
-            let words = &segments[range];
-            let clause_reading: String = words.iter().map(|w| w.reading.as_str()).collect();
-            let best: String = words.iter().map(|w| w.surface.as_str()).collect();
-            clause_with_first(converter, clause_reading, best, ranked_list)
-        })
-        .collect()
+    let mut clauses: Vec<Clause> = Vec::new();
+    for range in groups {
+        let words = &segments[range];
+        let clause_reading: String = words.iter().map(|w| w.reading.as_str()).collect();
+        let best: String = words.iter().map(|w| w.surface.as_str()).collect();
+        let mut clause = clause_with_first(converter, clause_reading, best, ranked_list);
+        if let Some(learning) = learning {
+            let prev = clauses.last().map(|c| (c.surface(), c.reading.as_str()));
+            learning.promote(prev, &clause.reading, &mut clause.candidates);
+        }
+        clauses.push(clause);
+    }
+    clauses
 }
 
 /// ライブ変換で見せている文節を、そのまま変換中の文節にする(見せている表記が、候補の先頭)。
@@ -525,10 +537,14 @@ fn with_shown(shown: &[LiveClause], rest: &str) -> String {
 }
 
 /// 長さを決めた 1 つの文節(その読みだけを変換した候補)。
-fn single_clause(converter: &Converter, reading: &str) -> Clause {
+fn single_clause(converter: &Converter, reading: &str, learning: Option<&Learning>) -> Clause {
+    let mut candidates = alnum::arrange(reading, candidate_list(converter, reading));
+    if let Some(learning) = learning {
+        learning.promote(None, reading, &mut candidates);
+    }
     Clause {
         reading: reading.to_string(),
-        candidates: alnum::arrange(reading, candidate_list(converter, reading)),
+        candidates,
         selected: 0,
     }
 }
@@ -551,6 +567,8 @@ enum Action {
     Pass,
     /// 入力していないときの Space を、全角スペースにして確定する
     FullWidthSpace,
+    /// 選んでいる候補の学習を忘れる(Ctrl+Delete)
+    ForgetSelected,
     /// 文字を読みに足す(直接からは、入力を始める)
     Append(char),
     Backspace,
@@ -814,6 +832,10 @@ pub struct Session {
     space_width: SpaceWidth,
     /// 候補を一度に出す数(1〜`PAGE_SIZE`)
     page_size: usize,
+    /// 覚えたもの(なければ、学習しない)
+    learning: Option<SharedLearning>,
+    /// このあとの確定を、覚えない(パスワードの欄など)。キーごとに、DLL が伝える
+    no_learning: bool,
 }
 
 impl Session {
@@ -826,6 +848,8 @@ impl Session {
             suggest: Suggest::default(),
             space_width: SpaceWidth::default(),
             page_size: PAGE_SIZE,
+            learning: None,
+            no_learning: false,
         }
     }
 
@@ -838,6 +862,17 @@ impl Session {
     /// 入力していないときの Space の幅。
     pub fn set_space_width(&mut self, width: SpaceWidth) {
         self.space_width = width;
+    }
+
+    /// 覚えたものを使う。`None` なら、学習しない(順も変えない)。
+    pub fn set_learning(&mut self, learning: Option<SharedLearning>) {
+        self.live.conversion.set_learning(learning.clone());
+        self.learning = learning;
+    }
+
+    /// このあとの確定を、覚えないか(パスワードの欄、プライベートの窓)。覚えたものの順は、使う。
+    pub fn set_no_learning(&mut self, no_learning: bool) {
+        self.no_learning = no_learning;
     }
 
     /// 予測変換を使うか。
@@ -1040,6 +1075,10 @@ impl Session {
                 }
             }
             State::Converting { .. } => {
+                // Ctrl+Delete: 選んでいる候補の学習を忘れる(確定しない)
+                if event.key == Key::Delete && event.modifiers.ctrl && !event.modifiers.alt {
+                    return Action::ForgetSelected;
+                }
                 if event.ctrl_or_alt() {
                     return Action::CommitSelectedSwallow;
                 }
@@ -1097,6 +1136,15 @@ impl Session {
                 let mut out = self.shown();
                 out.committed = Some(FULL_WIDTH_SPACE.to_string());
                 out
+            }
+            Action::ForgetSelected => {
+                if let (Some(shared), State::Converting { clauses, focus }) =
+                    (&self.learning, &self.state)
+                {
+                    let clause = &clauses[*focus];
+                    learning::write(shared).forget(&clause.reading, clause.surface());
+                }
+                self.shown()
             }
             Action::NextPrediction | Action::PrevPrediction => {
                 self.suggest.step(action == Action::NextPrediction);
@@ -1267,7 +1315,12 @@ impl Session {
                     };
                     (clauses, focus)
                 } else {
-                    (split_clauses(converter, &reading, true), 0)
+                    let shared = self.learning.clone();
+                    let guard = shared.as_ref().map(learning::read);
+                    (
+                        split_clauses(converter, &reading, true, guard.as_deref()),
+                        0,
+                    )
                 };
                 self.live.clear();
                 self.suggest.clear();
@@ -1292,6 +1345,7 @@ impl Session {
     /// いまの文節を、1 文字長く(`extend`)・短くする。長くするときは、あとの文節から文字を取る。
     /// 変えた文節の候補を選び直し、そのあとの読みは、文節に分け直す。長さは、1 文字より短くならない。
     fn resize_clause(&mut self, extend: bool, engine: Option<&Converter>) {
+        let shared = self.learning.clone();
         let (Some(converter), State::Converting { clauses, focus }) = (engine, &mut self.state)
         else {
             return;
@@ -1314,10 +1368,12 @@ impl Session {
             rest.insert(0, own.pop().expect("1 文字より長い"));
         }
         clauses.truncate(*focus + 1);
-        clauses[*focus] = single_clause(converter, &own.iter().collect::<String>());
+        let guard = shared.as_ref().map(learning::read);
+        let learned = guard.as_deref();
+        clauses[*focus] = single_clause(converter, &own.iter().collect::<String>(), learned);
         if !rest.is_empty() {
             let rest: String = rest.iter().collect();
-            clauses.extend(split_clauses(converter, &rest, false));
+            clauses.extend(split_clauses(converter, &rest, false, learned));
         }
     }
 
@@ -1330,6 +1386,20 @@ impl Session {
 
     /// いまの内容(入力なら読みかライブ変換の表示、変換なら選んでいる候補)を取り出して、直接に戻る。
     fn take_committed(&mut self) -> Option<String> {
+        // 覚えるもの(読み、表記、候補を動かして選んだか)。ライブ変換の表示のまま確定したものは、回数だけ数える
+        let records: Vec<(String, String, bool)> = match &self.state {
+            State::Converting { clauses, .. } => clauses
+                .iter()
+                .map(|c| (c.reading.clone(), c.surface().to_string(), c.selected != 0))
+                .collect(),
+            State::Input(_) if self.suggest.selected_text().is_none() => self
+                .live
+                .shown
+                .iter()
+                .map(|c| (c.reading.clone(), c.surface.clone(), false))
+                .collect(),
+            _ => Vec::new(),
+        };
         let committed = match &self.state {
             State::Direct => None,
             State::Input(buffer) => Some(match self.suggest.selected_text() {
@@ -1343,7 +1413,27 @@ impl Session {
         self.state = State::Direct;
         self.live.clear();
         self.suggest.clear();
+        self.record_learning(&records);
         committed
+    }
+
+    /// 確定した文節を、覚える(学習が使えて、覚えない場所でないときだけ)。
+    fn record_learning(&self, records: &[(String, String, bool)]) {
+        let Some(shared) = self.learning.as_ref().filter(|_| !self.no_learning) else {
+            return;
+        };
+        if records.is_empty() {
+            return;
+        }
+        let committed: Vec<Committed> = records
+            .iter()
+            .map(|(reading, surface, chosen)| Committed {
+                reading,
+                surface,
+                chosen: *chosen,
+            })
+            .collect();
+        learning::write(shared).record(None, &committed, learning::today());
     }
 
     fn commit_now(&mut self) -> Output {
@@ -1876,6 +1966,119 @@ mod tests {
         let out = key(&mut s, Key::Enter, Some(&engine));
         assert_eq!(out.committed, Some(expected));
         assert!(out.preedit.is_none() && !s.is_composing());
+    }
+
+    fn shared_learning() -> SharedLearning {
+        Arc::new(std::sync::RwLock::new(Learning::new()))
+    }
+
+    fn learning_session(shared: &SharedLearning) -> Session {
+        let mut s = session();
+        s.set_learning(Some(Arc::clone(shared)));
+        s
+    }
+
+    /// `kyou` を打って Space で変換して、`moves` 回だけ次の候補へ進めて確定する。確定した文字を返す。
+    fn convert_kyou(s: &mut Session, engine: &Converter, moves: usize) -> String {
+        type_str(s, "kyou", Some(engine));
+        key(s, Key::Space, Some(engine));
+        for _ in 0..moves {
+            key(s, Key::Space, Some(engine));
+        }
+        key(s, Key::Enter, Some(engine)).committed.unwrap()
+    }
+
+    #[test]
+    fn a_candidate_picked_by_the_user_comes_first_next_time() {
+        let engine = mini();
+        let shared = shared_learning();
+        let mut s = learning_session(&shared);
+        // 学習を使わないときの 1 位。その読みで初めて確定するときに選んだものは、次からすぐ 1 位
+        let first = convert_kyou(&mut session(), &engine, 0);
+        let picked = convert_kyou(&mut s, &engine, 1);
+        assert_ne!(first, picked);
+        // 次は、選んだものが 1 位
+        assert_eq!(convert_kyou(&mut s, &engine, 0), picked);
+        // 別の Session(別のアプリ)にも効く
+        let mut other = learning_session(&shared);
+        assert_eq!(convert_kyou(&mut other, &engine, 0), picked);
+        // 学習を使わない Session は、今までどおり
+        let mut plain = session();
+        assert_eq!(convert_kyou(&mut plain, &engine, 0), first);
+    }
+
+    #[test]
+    fn committing_the_first_candidate_only_counts() {
+        let engine = mini();
+        let shared = shared_learning();
+        let mut s = learning_session(&shared);
+        let first = convert_kyou(&mut s, &engine, 0);
+        assert!(learning::read(&shared).word_count() > 0);
+        assert_eq!(convert_kyou(&mut s, &engine, 0), first);
+        assert_eq!(learning::read(&shared).preferred(None, "きょう"), None);
+    }
+
+    #[test]
+    fn no_learning_flag_records_nothing_but_keeps_the_order() {
+        let engine = mini();
+        let shared = shared_learning();
+        let mut s = learning_session(&shared);
+        s.set_no_learning(true);
+        convert_kyou(&mut s, &engine, 1);
+        assert!(learning::read(&shared).is_empty());
+        // 覚えたものの順は、使う
+        s.set_no_learning(false);
+        let picked = convert_kyou(&mut s, &engine, 1);
+        s.set_no_learning(true);
+        assert_eq!(convert_kyou(&mut s, &engine, 0), picked);
+    }
+
+    #[test]
+    fn ctrl_delete_forgets_the_selected_candidate() {
+        let engine = mini();
+        let shared = shared_learning();
+        let mut s = learning_session(&shared);
+        let first = convert_kyou(&mut session(), &engine, 0);
+        let picked = convert_kyou(&mut s, &engine, 1);
+        type_str(&mut s, "kyou", Some(&engine));
+        key(&mut s, Key::Space, Some(&engine));
+        assert_eq!(s.candidates().unwrap().0[0], picked);
+        let ctrl_delete = KeyEvent::with(
+            Key::Delete,
+            Modifiers {
+                ctrl: true,
+                ..Modifiers::default()
+            },
+        );
+        let out = s.send_key(&ctrl_delete, Some(&engine));
+        // 確定せず、変換中のまま
+        assert!(out.consumed && out.committed.is_none() && s.is_composing());
+        key(&mut s, Key::Escape, Some(&engine));
+        key(&mut s, Key::Escape, Some(&engine));
+        assert!(!s.is_composing());
+        assert_eq!(convert_kyou(&mut s, &engine, 0), first);
+    }
+
+    #[test]
+    fn live_conversion_shows_the_learned_surface() {
+        let engine = mini();
+        let shared = shared_learning();
+        let mut s = learning_session(&shared);
+        let first = convert_kyou(&mut session(), &engine, 0);
+        let picked = convert_kyou(&mut s, &engine, 1);
+        s.set_live(LiveOptions {
+            enabled: true,
+            ..LiveOptions::default()
+        });
+        let out = type_str(&mut s, "kyou", Some(&engine));
+        let shown = preedit_text(&out);
+        assert_eq!(shown, picked);
+        assert_ne!(shown, first);
+        // Enter で確定しても、同じ
+        assert_eq!(
+            key(&mut s, Key::Enter, Some(&engine)).committed,
+            Some(picked)
+        );
     }
 
     #[test]
