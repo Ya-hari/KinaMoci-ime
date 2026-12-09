@@ -28,6 +28,8 @@ struct World {
     connects: u32,
     /// 届いた要求の `method`
     calls: Vec<String>,
+    /// 届いた `SendKey` の `params`
+    send_params: Vec<Value>,
     /// `SendKey` と `Commit` への答え(順に使う。なければ、受け取らなかったことにする)
     outputs: VecDeque<Value>,
     eat: bool,
@@ -52,6 +54,7 @@ fn new_world() -> Shared {
         now: Instant::now(),
         connects: 0,
         calls: Vec::new(),
+        send_params: Vec::new(),
         outputs: VecDeque::new(),
         eat: true,
         log: Vec::new(),
@@ -75,6 +78,9 @@ impl Write for FakeStream {
         let id = request["id"].clone();
         let mut world = self.world.borrow_mut();
         world.calls.push(method.clone());
+        if method == "SendKey" {
+            world.send_params.push(request["params"].clone());
+        }
         if world.mode != Behavior::Normal {
             return Ok(buf.len());
         }
@@ -1042,4 +1048,23 @@ fn registering_a_word_gives_a_message_once() {
     b.send_key(&key('a'));
     assert_eq!(b.take_message(), Some("登録しました"));
     assert_eq!(b.take_message(), None);
+}
+
+#[test]
+fn the_no_learning_flag_goes_with_each_key() {
+    let world = new_world();
+    let mut backend = backend(&world);
+    // 何も言わなければ、学習する
+    backend.send_key(&key('k'));
+    backend.set_no_learning(true);
+    backend.send_key(&key('y'));
+    backend.set_no_learning(false);
+    backend.send_key(&key('o'));
+    let flags: Vec<bool> = world
+        .borrow()
+        .send_params
+        .iter()
+        .map(|p| p["no_learning"].as_bool().unwrap_or(false))
+        .collect();
+    assert_eq!(flags, [false, true, false]);
 }

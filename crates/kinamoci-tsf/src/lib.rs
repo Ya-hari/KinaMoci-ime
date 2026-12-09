@@ -30,6 +30,8 @@ mod guids;
 #[cfg(windows)]
 mod input_mode;
 #[cfg(windows)]
+mod input_scope;
+#[cfg(windows)]
 mod keys;
 #[cfg(windows)]
 mod lang_bar;
