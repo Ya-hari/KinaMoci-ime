@@ -184,6 +184,13 @@ fn unique(list: Vec<String>) -> Vec<String> {
     out
 }
 
+/// [`arrange`] の先頭を決めるのに、1 位 `best` のほかの候補が要るか。
+/// 要るのは、後ろに語が続くまとまりで、1 位が半角のまとまりで始まらないときだけ。
+pub(crate) fn needs_candidates(reading: &str, best: &str) -> bool {
+    let prefix: String = reading.chars().take_while(|&c| is_run_char(c)).collect();
+    prefix.len() < reading.len() && !best.starts_with(&halfwidth(&prefix))
+}
+
 /// 読みがまとまりで始まる文節の候補を、並べ直す。ほかの文節は、そのまま。
 ///
 /// - まとまりだけの文節: [`variants`](打ったとおりの半角が先頭)のあとに、辞書の候補

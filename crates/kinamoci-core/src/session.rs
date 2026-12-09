@@ -13,6 +13,7 @@ use kinamoci_dict::kana;
 
 use crate::alnum;
 use crate::bunsetsu;
+use crate::live::{self, LiveClause, LiveConversion};
 use crate::romaji::{Composer, RomajiTable};
 use crate::{Conversion, Converter};
 
@@ -93,6 +94,22 @@ impl KeyEvent {
     fn ctrl_or_alt(&self) -> bool {
         self.modifiers.ctrl || self.modifiers.alt
     }
+}
+
+/// ライブ変換中の Space で、最初に選ぶ文節。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum SpaceClause {
+    #[default]
+    Last,
+    First,
+}
+
+/// ライブ変換の設定。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct LiveOptions {
+    /// 打っている途中の読みを、変換して見せる
+    pub enabled: bool,
+    pub space: SpaceClause,
 }
 
 /// 入力中の文字列の状態。
@@ -320,6 +337,21 @@ impl InputBuffer {
         alnum::ascii_in_context(&text)
     }
 
+    /// 保留中のローマ字を除いた読み(ライブ変換で変換する部分)。カーソルが末尾のときに使う。
+    fn settled_reading(&self) -> String {
+        let (romaji, literal) = self.split();
+        if !literal.is_empty() {
+            return self.reading();
+        }
+        alnum::ascii_in_context(&fullwidth_letters(&self.composer(romaji).kana()))
+    }
+
+    /// 保留中のローマ字が `n` だけか(確定すると `ん` になる)。
+    fn pending_is_n(&self) -> bool {
+        let (romaji, literal) = self.split();
+        literal.is_empty() && self.composer(romaji).pending() == "n"
+    }
+
     /// カーソルより左の読み。保留中のローマ字も確定させる。
     fn head_reading(&self) -> String {
         let (romaji, literal) = self.split();
@@ -421,24 +453,51 @@ fn split_clauses(converter: &Converter, reading: &str, whole_input: bool) -> Vec
             let words = &segments[range];
             let clause_reading: String = words.iter().map(|w| w.reading.as_str()).collect();
             let best: String = words.iter().map(|w| w.surface.as_str()).collect();
-            let mut candidates = vec![best];
-            let others = if ranked_list {
-                with_kana(converter.ranked(&clause_reading, NBEST), &clause_reading)
-            } else {
-                candidate_list(converter, &clause_reading)
-            };
-            for candidate in others {
-                if !candidates.contains(&candidate) {
-                    candidates.push(candidate);
-                }
-            }
-            Clause {
-                candidates: alnum::arrange(&clause_reading, candidates),
-                reading: clause_reading,
-                selected: 0,
-            }
+            clause_with_first(converter, clause_reading, best, ranked_list)
         })
         .collect()
+}
+
+/// ライブ変換で見せている文節を、そのまま変換中の文節にする(見せている表記が、候補の先頭)。
+fn clauses_from_live(converter: &Converter, shown: Vec<LiveClause>) -> Vec<Clause> {
+    let ranked_list = shown.len() == 1;
+    shown
+        .into_iter()
+        .map(|c| clause_with_first(converter, c.reading, c.surface, ranked_list))
+        .collect()
+}
+
+/// `first` を候補の先頭にした文節。`ranked_list` なら、残りの候補を、並べ替えた順にする。
+fn clause_with_first(
+    converter: &Converter,
+    reading: String,
+    first: String,
+    ranked_list: bool,
+) -> Clause {
+    let mut candidates = vec![first];
+    let others = if ranked_list {
+        with_kana(converter.ranked(&reading, NBEST), &reading)
+    } else {
+        candidate_list(converter, &reading)
+    };
+    for candidate in others {
+        if !candidates.contains(&candidate) {
+            candidates.push(candidate);
+        }
+    }
+    Clause {
+        candidates: alnum::arrange(&reading, candidates),
+        reading,
+        selected: 0,
+    }
+}
+
+/// 表示中の文節(`shown`)の表記のあとに、`rest` の残り(`shown` の読みより後ろ)をつなぐ。
+fn with_shown(shown: &[LiveClause], rest: &str) -> String {
+    let converted: usize = shown.iter().map(|c| c.reading.chars().count()).sum();
+    let mut text: String = shown.iter().map(|c| c.surface.as_str()).collect();
+    text.extend(rest.chars().skip(converted));
+    text
 }
 
 /// 長さを決めた 1 つの文節(その読みだけを変換した候補)。
@@ -508,11 +567,69 @@ enum Action {
     ToggleMode,
 }
 
+/// ライブ変換の、入力中の状態。
+#[derive(Default)]
+struct Live {
+    options: LiveOptions,
+    conversion: LiveConversion,
+    /// 変換して見せている文節。読みの先頭からの部分で、そのあとは、かなのまま出す。空なら、全部かな
+    shown: Vec<LiveClause>,
+}
+
+impl Live {
+    /// 全部かなに戻して、固定も外す。
+    fn clear(&mut self) {
+        self.conversion.clear();
+        self.shown.clear();
+    }
+
+    fn shown_reading(&self) -> String {
+        self.shown.iter().map(|c| c.reading.as_str()).collect()
+    }
+
+    /// 打ったあと: かなが変わっていたら、変換し直す(ローマ字が保留になっただけなら、そのまま)。
+    fn after_typing(&mut self, buffer: &InputBuffer, engine: Option<&Converter>) {
+        let Some(converter) = engine.filter(|_| self.options.enabled && buffer.after.is_empty())
+        else {
+            self.clear();
+            return;
+        };
+        let reading = buffer.settled_reading();
+        if live::too_short(&reading) {
+            self.clear();
+        } else if self.shown_reading() != reading {
+            self.shown = self.conversion.update(converter, &reading);
+        }
+    }
+
+    /// 消したあと: 固定していない部分は、かなで見せる(何を消しているかが分かる)。
+    fn after_backspace(&mut self, buffer: &InputBuffer) {
+        let reading = buffer.settled_reading();
+        // 保留中のローマ字を消しただけなら、そのまま
+        if self.shown_reading() != reading {
+            self.conversion.release_unmatched(&reading);
+            self.shown = self.conversion.fixed().to_vec();
+        }
+    }
+
+    /// 確定の直前: 保留中の `n` は `ん` になるので、`ん` まで含めて変換し直す。
+    fn before_commit(&mut self, buffer: &InputBuffer, engine: Option<&Converter>) {
+        if let Some(converter) = engine
+            && !self.shown.is_empty()
+            && buffer.pending_is_n()
+            && self.shown_reading() == buffer.settled_reading()
+        {
+            self.shown = self.conversion.update(converter, &buffer.reading());
+        }
+    }
+}
+
 /// 入力中の状態。1 つの入力の窓口(スレッド)につき 1 つ。
 pub struct Session {
     table: Arc<RomajiTable>,
     state: State,
     mode: Mode,
+    live: Live,
 }
 
 impl Session {
@@ -521,6 +638,15 @@ impl Session {
             table,
             state: State::Direct,
             mode: Mode::default(),
+            live: Live::default(),
+        }
+    }
+
+    /// ライブ変換の設定を決める。オフにしたら、入力中の表示は、かなに戻る。
+    pub fn set_live(&mut self, options: LiveOptions) {
+        self.live.options = options;
+        if !options.enabled {
+            self.live.clear();
         }
     }
 
@@ -555,11 +681,20 @@ impl Session {
     pub fn preedit(&self) -> Option<Preedit> {
         match &self.state {
             State::Direct => None,
-            State::Input(buffer) => Some(Preedit {
-                cursor: buffer.cursor(),
-                text: buffer.text(),
-                state: PreeditState::Input,
-            }),
+            State::Input(buffer) => {
+                let text = with_shown(&self.live.shown, &buffer.text());
+                // 変換して見せている間は、カーソルは末尾(←→ を押すと、かなに戻る)
+                let cursor = if self.live.shown.is_empty() {
+                    buffer.cursor()
+                } else {
+                    text.chars().count()
+                };
+                Some(Preedit {
+                    cursor,
+                    text,
+                    state: PreeditState::Input,
+                })
+            }
             State::Converting { clauses, focus } => Some(Preedit {
                 text: clauses.iter().map(Clause::surface).collect(),
                 // 選んでいる文節の終わり
@@ -675,6 +810,7 @@ impl Session {
         match action {
             Action::ToggleMode => {
                 // 入力中なら、画面に出ているとおりに確定する。そのあと、モードを切り替える
+                self.settle_live(engine);
                 let out = self.commit_now();
                 self.mode = match self.mode {
                     Mode::Direct => Mode::Hiragana,
@@ -693,6 +829,9 @@ impl Session {
                         self.state = State::Input(buffer);
                     }
                 }
+                if let State::Input(buffer) = &self.state {
+                    self.live.after_typing(buffer, engine);
+                }
                 self.shown()
             }
             Action::Backspace => {
@@ -700,13 +839,20 @@ impl Session {
                     buffer.backspace();
                     if buffer.is_empty() {
                         self.state = State::Direct;
+                        self.live.clear();
+                    } else {
+                        self.live.after_backspace(buffer);
                     }
                 }
                 self.shown()
             }
             Action::Delete => {
-                if let State::Input(buffer) = &mut self.state {
+                // 末尾の Delete は何も消さないので、表示も変えない
+                if let State::Input(buffer) = &mut self.state
+                    && !buffer.after.is_empty()
+                {
                     buffer.delete_forward();
+                    self.live.clear();
                     if buffer.is_empty() {
                         self.state = State::Direct;
                     }
@@ -714,6 +860,8 @@ impl Session {
                 self.shown()
             }
             Action::MoveLeft | Action::MoveRight | Action::MoveHome | Action::MoveEnd => {
+                // カーソルを動かすときは、全部かなに戻す
+                self.live.clear();
                 if let State::Input(buffer) = &mut self.state {
                     match action {
                         Action::MoveLeft => buffer.move_left(),
@@ -725,9 +873,17 @@ impl Session {
                 self.shown()
             }
             Action::Convert => self.convert(engine),
-            Action::CommitInput | Action::CommitInputSwallow => self.commit_now(),
+            Action::CommitInput | Action::CommitInputSwallow => {
+                self.settle_live(engine);
+                self.commit_now()
+            }
             Action::Cancel => {
-                self.state = State::Direct;
+                // 変換して見せていたら、まず、かなに戻す
+                if self.live.shown.is_empty() {
+                    self.state = State::Direct;
+                } else {
+                    self.live.clear();
+                }
                 self.shown()
             }
             Action::NextCandidate | Action::PrevCandidate => {
@@ -788,6 +944,7 @@ impl Session {
                 let committed = self.take_committed();
                 let mut buffer = InputBuffer::new(Arc::clone(&self.table));
                 buffer.push(c);
+                self.live.after_typing(&buffer, engine);
                 self.state = State::Input(buffer);
                 let mut output = self.shown();
                 output.committed = committed;
@@ -804,11 +961,24 @@ impl Session {
         let reading = buffer.reading();
         match engine {
             Some(converter) => {
-                let clauses = split_clauses(converter, &reading, true);
-                self.state = State::Converting { clauses, focus: 0 };
+                let (clauses, focus) = if self.live.options.enabled {
+                    // 固定した文節は、そのまま。ほかは、保留中のローマ字も確定させて、変換し直す
+                    let shown = self.live.conversion.update(converter, &reading);
+                    let clauses = clauses_from_live(converter, shown);
+                    let focus = match self.live.options.space {
+                        SpaceClause::Last => clauses.len().saturating_sub(1),
+                        SpaceClause::First => 0,
+                    };
+                    (clauses, focus)
+                } else {
+                    (split_clauses(converter, &reading, true), 0)
+                };
+                self.live.clear();
+                self.state = State::Converting { clauses, focus };
                 self.shown()
             }
             None => {
+                self.live.clear();
                 self.state = State::Direct;
                 Output {
                     consumed: true,
@@ -853,16 +1023,24 @@ impl Session {
         }
     }
 
-    /// いまの内容(入力なら読み、変換なら選んでいる候補)を取り出して、直接に戻る。
+    /// 確定の直前に、ライブ変換の表示を仕上げる。
+    fn settle_live(&mut self, engine: Option<&Converter>) {
+        if let State::Input(buffer) = &self.state {
+            self.live.before_commit(buffer, engine);
+        }
+    }
+
+    /// いまの内容(入力なら読みかライブ変換の表示、変換なら選んでいる候補)を取り出して、直接に戻る。
     fn take_committed(&mut self) -> Option<String> {
         let committed = match &self.state {
             State::Direct => None,
-            State::Input(buffer) => Some(buffer.reading()),
+            State::Input(buffer) => Some(with_shown(&self.live.shown, &buffer.reading())),
             State::Converting { clauses, .. } => {
                 Some(clauses.iter().map(Clause::surface).collect())
             }
         };
         self.state = State::Direct;
+        self.live.clear();
         committed
     }
 
@@ -891,6 +1069,7 @@ impl Session {
     /// 確定せずに、状態を捨てる(アプリの側が、入力中の文字列を終わらせたとき)。
     pub fn reset(&mut self) {
         self.state = State::Direct;
+        self.live.clear();
     }
 
     /// いま画面に出ている内容で確定する(フォーカスの移動などで、DLL が確定させたいとき)。
@@ -1954,5 +2133,171 @@ mod tests {
         let engine = mini_with(&[("23", 1, 1, 100, "二三"), ("3がつ", 1, 1, 100, "3月")]);
         assert_eq!(engine.convert("123").segments.len(), 1);
         assert_eq!(engine.convert("3がつ").text(), "3月");
+    }
+
+    fn live_session(space: SpaceClause) -> Session {
+        let mut s = session();
+        s.set_live(LiveOptions {
+            enabled: true,
+            space,
+        });
+        s
+    }
+
+    const TYPED: &str = "kyouhaiitenkidesune";
+    const READING: &str = "きょうはいいてんきですね";
+
+    /// 文全体を、Space で変換した表記。
+    fn converted_text(engine: &Converter) -> String {
+        let mut s = session();
+        type_str(&mut s, TYPED, Some(engine));
+        preedit_text(&key(&mut s, Key::Space, Some(engine)))
+    }
+
+    #[test]
+    fn live_conversion_is_off_by_default() {
+        let engine = crate::testutil::mini();
+        let mut s = session();
+        let out = type_str(&mut s, TYPED, Some(&engine));
+        assert_eq!(preedit_text(&out), READING);
+    }
+
+    #[test]
+    fn live_conversion_shows_the_converted_text_while_typing() {
+        let engine = crate::testutil::mini();
+        let expected = converted_text(&engine);
+        assert_ne!(expected, READING);
+        let mut s = live_session(SpaceClause::Last);
+        let out = type_str(&mut s, TYPED, Some(&engine));
+        let preedit = out.preedit.unwrap();
+        assert_eq!(preedit.text, expected);
+        assert_eq!(preedit.cursor, expected.chars().count());
+        assert_eq!(preedit.state, PreeditState::Input);
+        assert!(s.candidates().is_none());
+
+        // ローマ字が保留になっただけなら、変換した表示のあとに付く
+        let out = type_str(&mut s, "k", Some(&engine));
+        assert_eq!(preedit_text(&out), format!("{expected}ｋ"));
+        // その 1 文字を消しても、変換した表示のまま
+        let out = key(&mut s, Key::Backspace, Some(&engine));
+        assert_eq!(preedit_text(&out), expected);
+
+        // Enter は、見えているとおりに確定する
+        let out = key(&mut s, Key::Enter, Some(&engine));
+        assert_eq!(out.committed.as_deref(), Some(expected.as_str()));
+        assert!(!s.is_composing());
+    }
+
+    #[test]
+    fn one_mora_is_not_converted_while_typing() {
+        let engine = crate::testutil::mini();
+        let mut s = live_session(SpaceClause::Last);
+        assert_eq!(preedit_text(&type_str(&mut s, "ki", Some(&engine))), "き");
+    }
+
+    #[test]
+    fn backspace_and_escape_go_back_to_kana() {
+        let engine = crate::testutil::mini();
+        let mut s = live_session(SpaceClause::Last);
+        type_str(&mut s, TYPED, Some(&engine));
+        let out = key(&mut s, Key::Backspace, Some(&engine));
+        assert_eq!(preedit_text(&out), "きょうはいいてんきです");
+        // 次の文字を打つと、また変換する
+        let out = type_str(&mut s, "ne", Some(&engine));
+        assert_eq!(preedit_text(&out), converted_text(&engine));
+
+        // Esc は、まずかなに戻し、次で取り消す
+        let out = key(&mut s, Key::Escape, Some(&engine));
+        assert_eq!(preedit_text(&out), READING);
+        assert!(s.is_composing());
+        key(&mut s, Key::Escape, Some(&engine));
+        assert!(!s.is_composing());
+    }
+
+    #[test]
+    fn moving_the_cursor_shows_the_reading() {
+        let engine = crate::testutil::mini();
+        let mut s = live_session(SpaceClause::Last);
+        type_str(&mut s, TYPED, Some(&engine));
+        let preedit = key(&mut s, Key::Left, Some(&engine)).preedit.unwrap();
+        assert_eq!(preedit.text, READING);
+        assert_eq!(preedit.cursor, READING.chars().count() - 1);
+        // 途中に打っている間は、かなのまま
+        let out = type_str(&mut s, "a", Some(&engine));
+        assert_eq!(preedit_text(&out), "きょうはいいてんきですあね");
+    }
+
+    #[test]
+    fn space_starts_from_the_last_or_the_first_clause() {
+        let engine = crate::testutil::mini();
+        for space in [SpaceClause::Last, SpaceClause::First] {
+            let mut s = live_session(space);
+            type_str(&mut s, TYPED, Some(&engine));
+            let out = key(&mut s, Key::Space, Some(&engine));
+            assert_eq!(preedit_text(&out), converted_text(&engine));
+            let (lengths, focus) = s.clauses().unwrap();
+            assert!(lengths.len() > 1);
+            let expected = match space {
+                SpaceClause::Last => lengths.len() - 1,
+                SpaceClause::First => 0,
+            };
+            assert_eq!(focus, expected);
+            // 見せていた表記が、候補の先頭
+            assert_eq!(s.candidates().unwrap().1, 0);
+            // Esc は、かなの読みに戻す
+            let out = key(&mut s, Key::Escape, Some(&engine));
+            assert_eq!(preedit_text(&out), READING);
+        }
+    }
+
+    #[test]
+    fn a_pending_n_is_converted_on_commit() {
+        let engine = crate::testutil::mini();
+        let mut s = live_session(SpaceClause::Last);
+        // 「きょうはいいてん」の最後の n は、まだ保留
+        let shown = preedit_text(&type_str(&mut s, "kyouhaiiten", Some(&engine)));
+        assert!(shown.ends_with('ｎ'), "{shown}");
+        let committed = key(&mut s, Key::Enter, Some(&engine)).committed.unwrap();
+        let expected: String = crate::live::clauses(&engine, "きょうはいいてん")
+            .iter()
+            .map(|c| c.surface.as_str())
+            .collect();
+        assert_eq!(committed, expected);
+    }
+
+    #[test]
+    fn committing_without_the_engine_keeps_what_is_shown() {
+        let engine = crate::testutil::mini();
+        let mut s = live_session(SpaceClause::Last);
+        let shown = preedit_text(&type_str(&mut s, TYPED, Some(&engine)));
+        assert_eq!(s.commit().committed, Some(shown));
+    }
+
+    #[test]
+    fn long_input_stays_fixed_when_deleting() {
+        let engine = crate::testutil::mini();
+        let mut s = live_session(SpaceClause::Last);
+        let shown = preedit_text(&type_str(&mut s, &TYPED.repeat(3), Some(&engine)));
+        let out = key(&mut s, Key::Backspace, Some(&engine));
+        let after = preedit_text(&out);
+        // 固定した前の部分は漢字のまま、後ろはかな
+        let head: String = shown.chars().take(4).collect();
+        assert!(after.starts_with(&head), "{after}");
+        assert!(after.ends_with("です"), "{after}");
+        assert_eq!(out.preedit.unwrap().cursor, after.chars().count());
+        // 確定は、見えているとおり
+        assert_eq!(
+            key(&mut s, Key::Enter, Some(&engine)).committed,
+            Some(after)
+        );
+    }
+
+    #[test]
+    fn turning_live_conversion_off_shows_the_reading() {
+        let engine = crate::testutil::mini();
+        let mut s = live_session(SpaceClause::Last);
+        type_str(&mut s, TYPED, Some(&engine));
+        s.set_live(LiveOptions::default());
+        assert_eq!(s.preedit().unwrap().text, READING);
     }
 }

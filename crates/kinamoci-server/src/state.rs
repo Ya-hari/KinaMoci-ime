@@ -224,6 +224,16 @@ impl ServerState {
             .clone()
     }
 
+    /// いま使っている、変換の設定(キーのたびに見るので、全体は複製しない)。
+    pub fn conversion_settings(&self) -> settings::Conversion {
+        self.inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .loaded
+            .settings
+            .conversion
+    }
+
     /// `format`・`version` つきの、いま使っている設定(`GetEffectiveSettings` の `settings`)。
     pub fn effective_settings(&self) -> Value {
         self.settings().to_value()

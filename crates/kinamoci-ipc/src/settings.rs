@@ -114,10 +114,30 @@ pub struct AppModeRule {
     pub initial: InitialMode,
 }
 
+/// ライブ変換中の Space で、最初に選ぶ文節。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SpaceClause {
+    /// 末尾の文節
+    #[default]
+    Last,
+    /// 最初の文節
+    First,
+}
+
+/// 変換。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Conversion {
+    /// ライブ変換(打っている途中の読みを、変換して見せる)
+    pub live: bool,
+    pub live_space: SpaceClause,
+}
+
 /// 設定(version 1)。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Settings {
     pub appearance: Appearance,
+    pub conversion: Conversion,
     /// 利用者の、アプリごとの最初の入力モード。組み込みの一覧より先に見る
     pub app_modes: Vec<AppModeRule>,
     /// どの一覧にも合わないアプリの、最初の入力モード
@@ -295,6 +315,22 @@ impl Settings {
             &mut warnings,
         );
 
+        flag(
+            "conversion.live",
+            &["conversion", "live"],
+            &mut settings.conversion.live,
+            &mut warnings,
+        );
+        if let Some(value) = lookup(root, &["conversion", "live_space"]) {
+            match SpaceClause::deserialize(value) {
+                Ok(space) => settings.conversion.live_space = space,
+                Err(_) => warnings.push(Warning::new(
+                    "conversion.live_space",
+                    "\"last\"・\"first\" のどちらでもありません。既定値(\"last\")にしました",
+                )),
+            }
+        }
+
         if let Some(value) = root.get("default_initial_mode") {
             match InitialMode::deserialize(value) {
                 Ok(mode) => settings.default_initial_mode = mode,
@@ -334,6 +370,7 @@ impl Settings {
     pub fn to_value(&self) -> Value {
         let mut value = json!({});
         self.apply_to(&mut value);
+        value["conversion"] = serde_json::to_value(self.conversion).expect("JSON にできる");
         value["default_initial_mode"] =
             serde_json::to_value(self.default_initial_mode).expect("文字列");
         value["app_modes"] = serde_json::to_value(&self.app_modes).expect("JSON にできる");
@@ -342,7 +379,7 @@ impl Settings {
 
     /// `raw` の、知っているキーだけを書き換える(知らないキーは、そのまま残す)。
     ///
-    /// `app_modes` と `default_initial_mode` は、**書き換えない**(設定画面に、まだ編集の項目がない。
+    /// `conversion`・`app_modes`・`default_initial_mode` は、**書き換えない**(設定画面に、まだ編集の項目がない。
     /// 書き戻すと、読めなかった行や、新しい版が足した項目を、消してしまうため)。
     pub fn apply_to(&self, raw: &mut Value) {
         if !raw.is_object() {
@@ -732,5 +769,36 @@ mod tests {
         loaded.settings.apply_to(&mut raw);
         assert_eq!(raw["app_modes"], rows);
         assert!(raw.get("default_initial_mode").is_none());
+    }
+
+    #[test]
+    fn reads_the_conversion_settings() {
+        assert!(!Settings::default().conversion.live);
+        assert_eq!(Settings::default().conversion.live_space, SpaceClause::Last);
+
+        let loaded = load_json(
+            r#"{"format":"kinamoci-settings","version":1,"conversion":{"live":true,"live_space":"first"}}"#,
+        );
+        assert!(loaded.warnings.is_empty());
+        assert!(loaded.settings.conversion.live);
+        assert_eq!(loaded.settings.conversion.live_space, SpaceClause::First);
+        assert_eq!(
+            Settings::from_value(&loaded.settings.to_value()).settings,
+            loaded.settings
+        );
+
+        let loaded = load_json(
+            r#"{"format":"kinamoci-settings","version":1,"conversion":{"live":"yes","live_space":"middle"}}"#,
+        );
+        assert_eq!(loaded.settings.conversion, Conversion::default());
+        let keys: Vec<&str> = loaded.warnings.iter().map(|w| w.key.as_str()).collect();
+        assert_eq!(keys, ["conversion.live", "conversion.live_space"]);
+    }
+
+    #[test]
+    fn saving_keeps_the_hand_written_conversion_settings() {
+        let mut raw = json!({ "conversion": { "live": true } });
+        Settings::default().apply_to(&mut raw);
+        assert_eq!(raw["conversion"]["live"], true);
     }
 }
