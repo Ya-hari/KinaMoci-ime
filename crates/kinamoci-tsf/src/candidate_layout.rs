@@ -35,6 +35,8 @@ pub enum Style {
     /// 入力中。前に変換候補、`prediction_start` から後ろに予測を並べる(`docs/prediction.md`)。
     /// 番号は付けない(入力中の数字キーは、文字として打つため)
     Input { prediction_start: usize },
+    /// 短い知らせ(1 行。番号もキーも付けない)
+    Notice,
 }
 
 /// サーバーの指定から、強調する行と、窓の種類を決める。
@@ -100,6 +102,18 @@ pub fn lines(items: &[String], selected: Option<usize>, style: Style, page_size:
                     .then(|| format!("候補 {}/{}", selected + 1, items.len())),
             }
         }
+        Style::Notice => Lines {
+            rows: items
+                .iter()
+                .take(1)
+                .map(|item| Row {
+                    number: None,
+                    text: item.clone(),
+                    hint: None,
+                })
+                .collect(),
+            ..Lines::default()
+        },
         Style::Input { prediction_start } => {
             let start = prediction_start.min(items.len());
             Lines {
@@ -308,5 +322,15 @@ mod tests {
         assert_eq!(place(at(100, 500), 300, 2000, WORK).1, 0);
         // 文字が画面の下にはみ出していても、窓は画面の中
         assert_eq!(place(at(100, 1100), 300, 400, WORK).1, 640);
+    }
+
+    #[test]
+    fn a_notice_is_one_plain_row() {
+        let items = vec!["準備中です".to_string(), "余計".to_string()];
+        let shown = lines(&items, None, Style::Notice, 9);
+        assert_eq!(shown.rows.len(), 1);
+        assert_eq!(shown.rows[0].text, "準備中です");
+        assert!(shown.rows[0].number.is_none() && shown.rows[0].hint.is_none());
+        assert!(shown.selected.is_none() && shown.footer.is_none());
     }
 }

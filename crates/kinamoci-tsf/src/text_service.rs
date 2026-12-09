@@ -17,7 +17,7 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, OnceLock};
 
 use kinamoci_core::romaji::RomajiTable;
-use kinamoci_core::session::{Key, KeyEvent, Mode, Output, PreeditState};
+use kinamoci_core::session::{Key, KeyEvent, Mode, Notice, Output, PreeditState};
 use windows::Win32::Foundation::{HWND, LPARAM, RECT, WPARAM};
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
 use windows::Win32::System::Variant::VARIANT;
@@ -34,10 +34,10 @@ use windows::Win32::UI::TextServices::{
 use windows::core::{BOOL, ComObject, GUID, IUnknownImpl, Interface, Ref, Result, implement};
 
 use kinamoci_core::app_modes;
-use kinamoci_ipc::ime::{Candidates, CandidatesKind};
+use kinamoci_ipc::ime::{Candidates, CandidatesKind, WindowLook};
 
 use crate::backend::{self, Backend};
-use crate::candidate_layout::{self, Rect};
+use crate::candidate_layout::{self, Rect, Style};
 use crate::candidate_window::CandidateWindow;
 use crate::com::{OBJECT_COUNT, call, guarded};
 use crate::display_attribute;
@@ -310,6 +310,8 @@ fn finish_composition(
     composition: Rc<RefCell<Option<ITfComposition>>>,
     committed: Option<String>,
     when: TF_CONTEXT_EDIT_CONTEXT_FLAGS,
+    // 確定した文字の位置を知りたいとき(「準備中」の表示の位置)
+    anchor: Option<Rc<Cell<Option<Anchor>>>>,
 ) -> Result<()> {
     let session_context = context.clone();
     run_edit_session(&context, client_id, when, move |ec| {
@@ -329,6 +331,9 @@ fn finish_composition(
             // 確定した文字に下線が残らないようにして、カーソルを文字の後ろに置く
             let _ = clear_display_attribute(&context, ec, &range);
             move_caret_to_end(&context, ec, &range)?;
+        }
+        if let Some(anchor) = &anchor {
+            anchor.set(text_position(&context, ec, &range));
         }
         call!(composition.EndComposition(ec))
     })
@@ -362,6 +367,8 @@ pub struct TextService {
     composition: Rc<RefCell<Option<ITfComposition>>>,
     /// 候補ウィンドウ。`state` を借りていない間に触る(窓の操作の中で、呼び戻されることがある)
     candidate_window: RefCell<CandidateWindow>,
+    /// 知らせの窓を出しているか(次のキーで消す)
+    notice_shown: Cell<bool>,
     /// タスクバーの入力モードの表示。`state` を借りていない間に触る(言語バーから、呼び戻される)
     indicator: RefCell<Option<ComObject<ModeButton>>>,
     /// Windows に伝えた入力モード(変わったときだけ、書く)
@@ -388,6 +395,7 @@ impl TextService {
             }),
             composition: Rc::new(RefCell::new(None)),
             candidate_window: RefCell::new(CandidateWindow::default()),
+            notice_shown: Cell::new(false),
             indicator: RefCell::new(None),
             published_mode: Cell::new(None),
             mode_query: RefCell::new(None),
@@ -586,6 +594,9 @@ impl ITfKeyEventSink_Impl for TextService_Impl {
 impl TextService_Impl {
     /// キーを処理して、画面に反映する。受け取ったら `true`。
     fn handle_key(&self, pic: Ref<ITfContext>, event: &KeyEvent) -> Result<BOOL> {
+        if self.notice_shown.replace(false) {
+            self.with_candidate_window(CandidateWindow::hide);
+        }
         let Some(out) = self.with_state(|s| s.backend.send_key(event)) else {
             return Ok(BOOL::from(false));
         };
@@ -718,6 +729,7 @@ impl TextService_Impl {
                 Rc::clone(&self.composition),
                 out.committed,
                 TF_ES_ASYNCDONTCARE,
+                None,
             )
         });
         if let Err(e) = result {
@@ -751,7 +763,20 @@ impl TextService_Impl {
         let anchor = Rc::new(Cell::new(None));
         let Some(preedit) = out.preedit else {
             // 入力中の文字がない: 確定する(または、あれば消す)
-            return finish_composition(context, client_id, composition, out.committed, TF_ES_SYNC);
+            let notice = out.notice == Some(Notice::EngineNotReady);
+            let anchor = Rc::new(Cell::new(None));
+            finish_composition(
+                context,
+                client_id,
+                composition,
+                out.committed,
+                TF_ES_SYNC,
+                notice.then(|| Rc::clone(&anchor)),
+            )?;
+            if notice {
+                self.show_notice("準備中です", anchor.get());
+            }
+            return Ok(());
         };
         if out.committed.is_some() {
             finish_composition(
@@ -760,6 +785,7 @@ impl TextService_Impl {
                 Rc::clone(&composition),
                 out.committed,
                 TF_ES_SYNC,
+                None,
             )?;
         }
         let atom = match preedit.state {
@@ -797,6 +823,31 @@ impl TextService_Impl {
                 f(&mut window);
             }
             Ok(())
+        });
+    }
+
+    /// 短い知らせを、文字のそばに出す(「準備中です」など)。次のキーで消える。位置が分からなければ、出さない。
+    fn show_notice(&self, text: &str, anchor: Option<Anchor>) {
+        let Some(anchor) = anchor else {
+            return;
+        };
+        self.with_candidate_window(|window| {
+            let result = window.show(
+                &[text.to_string()],
+                None,
+                Style::Notice,
+                "",
+                &WindowLook::default(),
+                Some(anchor.rect),
+                anchor.owner,
+            );
+            match result {
+                Ok(()) => self.notice_shown.set(true),
+                Err(reason) => {
+                    log!("candidate window: {reason}");
+                    window.hide();
+                }
+            }
         });
     }
 

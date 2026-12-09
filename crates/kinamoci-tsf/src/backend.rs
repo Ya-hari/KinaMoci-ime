@@ -35,6 +35,10 @@ pub const RETRY_DELAYS: [Duration; 3] = [
     Duration::from_secs(60),
 ];
 
+/// 時間切れのあと、次のキーですぐ試し直す回数の上限。サーバーが、起動の直後で遅いだけなら、数回で追いつく。
+/// これを超えても答えないときは、ふつうの間(`RETRY_DELAYS`)をあける。
+pub const QUICK_RETRIES: u32 = 3;
+
 /// サーバーへのつなぎ方。本物は、名前付きパイプ。テストでは、偽の通信路。
 pub trait Connector {
     type Stream: Read + Write;
@@ -69,6 +73,8 @@ struct ConnectFailure {
     message: String,
     /// パイプがない(サーバーが動いていない)
     not_found: bool,
+    /// 時間切れ
+    timed_out: bool,
 }
 
 struct Remote<S: Read + Write> {
@@ -88,6 +94,8 @@ pub struct Backend<C: Connector> {
     /// 逃げ道に落ちたとき、まだ確定していない文字(次のキー、または `commit` で確定する)
     pending: Option<String>,
     failures: u32,
+    /// 続けて、時間切れになった回数(サーバーが答えたら、0 に戻す)
+    timeouts: u32,
     /// パイプがなかった回数(次に試すまでの間を決める。あきらめる回数には数えない)
     absences: u32,
     retry_at: Option<Instant>,
@@ -117,6 +125,7 @@ impl<C: Connector> Backend<C> {
             shown: None,
             pending: None,
             failures: 0,
+            timeouts: 0,
             absences: 0,
             retry_at: None,
             gave_up: false,
@@ -158,6 +167,7 @@ impl<C: Connector> Backend<C> {
         self.shown = None;
         self.pending = None;
         self.failures = 0;
+        self.timeouts = 0;
         self.absences = 0;
         self.retry_at = None;
         self.gave_up = false;
@@ -172,6 +182,8 @@ impl<C: Connector> Backend<C> {
 
     /// サーバーの答えを、画面に反映する内容にする。候補の一覧は、ここで覚える。
     fn apply_remote(&mut self, mut out: ime::Output) -> Output {
+        // サーバーが答えた
+        self.timeouts = 0;
         let candidates = out.candidates.take();
         let out = self.apply(from_ipc_output(out));
         self.candidates = candidates;
@@ -348,7 +360,14 @@ impl<C: Connector> Backend<C> {
         self.pending = self.shown.take().map(|p| p.text);
         self.candidates = None;
         self.local = self.fresh_local();
-        self.note_failure();
+        if error.is_timeout() && self.timeouts < QUICK_RETRIES {
+            // 1 回の時間切れでは、長く止めない。次のキーで、つなぎ直す(待つ上限の 200 ms は、そのまま)。
+            // つなぎ直した接続は、別の Session になる(遅れて来た返事が、混ざらない)
+            self.timeouts += 1;
+            self.retry_at = None;
+        } else {
+            self.note_failure();
+        }
     }
 
     fn note_failure(&mut self) {
@@ -431,6 +450,10 @@ impl<C: Connector> Backend<C> {
                     self.retry_at = Some(self.connector.now() + AFTER_LAUNCH_DELAY);
                 } else if failure.not_found {
                     self.note_absent();
+                } else if failure.timed_out && self.timeouts < QUICK_RETRIES {
+                    // 1 回の時間切れでは、長く止めない。次のキーで、また試す
+                    self.timeouts += 1;
+                    self.retry_at = None;
                 } else {
                     self.note_failure();
                 }
@@ -460,10 +483,17 @@ impl<C: Connector> Backend<C> {
         let other = |message: String| ConnectFailure {
             message,
             not_found: false,
+            timed_out: false,
+        };
+        let failed = |e: ClientError| ConnectFailure {
+            message: e.to_string(),
+            not_found: false,
+            timed_out: e.is_timeout(),
         };
         let mut client = self.connector.connect().map_err(|e| ConnectFailure {
             message: e.to_string(),
             not_found: e.kind() == io::ErrorKind::NotFound,
+            timed_out: e.kind() == io::ErrorKind::TimedOut,
         })?;
         let hello = client
             .hello(
@@ -471,16 +501,14 @@ impl<C: Connector> Backend<C> {
                 env!("CARGO_PKG_VERSION"),
                 self.app.as_deref(),
             )
-            .map_err(|e| other(e.to_string()))?;
+            .map_err(failed)?;
         if hello.protocol != PROTOCOL_VERSION {
             return Err(other(format!(
                 "protocol mismatch (server {}, dll {PROTOCOL_VERSION})",
                 hello.protocol
             )));
         }
-        let info = client
-            .create_session_info()
-            .map_err(|e| other(e.to_string()))?;
+        let info = client.create_session_info().map_err(failed)?;
         let session = info.session;
         let server_mode = match info.mode {
             Some(ime::Mode::Direct) => Some(Mode::Direct),
@@ -492,7 +520,7 @@ impl<C: Connector> Backend<C> {
                 // 利用者が切り替えたモードを、サーバーに合わせさせる(サーバーが、別のモードで始まったとき)
                 client
                     .send_key(session, ime::Key::ToggleMode, ime::Modifiers::default())
-                    .map_err(|e| other(e.to_string()))?;
+                    .map_err(failed)?;
             } else {
                 self.mode = server_mode;
                 self.local.set_mode(server_mode);
