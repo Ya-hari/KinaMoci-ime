@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.1.2](https://github.com/Ya-hari/KinaMoci-ime/compare/v0.1.1...v0.1.2) (2026-12-09)
+
+
+### 修正
+
+* Win+Space の一覧とタスクバーに、KinaMoci のアイコンを出す ([#71](https://github.com/Ya-hari/KinaMoci-ime/issues/71)) ([738d82f](https://github.com/Ya-hari/KinaMoci-ime/commit/738d82f5208b94cea3e1c96fbf25deb94f724d5c))
+* アンインストールで PowerShell の窓を出さず、段階と記録を画面に出す ([#81](https://github.com/Ya-hari/KinaMoci-ime/issues/81)) ([477a745](https://github.com/Ya-hari/KinaMoci-ime/commit/477a745543c36a0ff40c629a72332c095c047eb3))
+* インストーラーを日本語と英語にし、追加タスクを足して、PowerShell の窓を出さない ([#75](https://github.com/Ya-hari/KinaMoci-ime/issues/75)) ([f38d732](https://github.com/Ya-hari/KinaMoci-ime/commit/f38d732f7b219d37ec1fd72f60681b29f2eb0b74))
+* インストール中の画面に段階と記録の欄を足し、「使い方を開く」の英語版を用意する ([#80](https://github.com/Ya-hari/KinaMoci-ime/issues/80)) ([702530a](https://github.com/Ya-hari/KinaMoci-ime/commit/702530addfd4f7d35d60e9c994d9b9bb3f320c3c))
+* タスクバーに入力モードを「あ」「A」で出し、クリックで切り替える ([#78](https://github.com/Ya-hari/KinaMoci-ime/issues/78)) ([c71a914](https://github.com/Ya-hari/KinaMoci-ime/commit/c71a9140a706df5a30a10106f4f92150f31b1d54))
+* タスクバーの「あ」「A」を、標準の太さで、拡大率に合わせて描く ([#84](https://github.com/Ya-hari/KinaMoci-ime/issues/84)) ([3882bfc](https://github.com/Ya-hari/KinaMoci-ime/commit/3882bfcc245f2a084821339379179f10407dd45e))
+* 入力モードを Windows に伝え、アイコンに 40 px を足す ([#86](https://github.com/Ya-hari/KinaMoci-ime/issues/86)) ([3dfab05](https://github.com/Ya-hari/KinaMoci-ime/commit/3dfab05ebcbfbbb9277157746d4ca2a42741ab5e))
+* 設定画面に「使い方」を足し、インストールの完了画面から開けるようにする ([#76](https://github.com/Ya-hari/KinaMoci-ime/issues/76)) ([e2574e5](https://github.com/Ya-hari/KinaMoci-ime/commit/e2574e583b3830c28dca07eaea02b660bbfcf371))
+
 ## [0.1.1](https://github.com/Ya-hari/KinaMoci-ime/compare/v0.1.0...v0.1.1) (2026-12-08)
 
 
