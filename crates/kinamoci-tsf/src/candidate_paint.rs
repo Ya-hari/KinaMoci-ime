@@ -113,7 +113,7 @@ impl Surface {
 }
 
 /// 影。
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Shadow {
     pub color: Rgb,
     /// いちばん濃いところの不透明度(0〜1)
@@ -135,19 +135,28 @@ fn erfc(x: f32) -> f32 {
     if x >= 0.0 { value } else { 2.0 - value }
 }
 
-/// 下地(`surface`)から、窓の画像を作る。`body` が窓の本体(影は、その外側に出る)。
-///
-/// - 本体の外は、影だけ(窓の形でくり抜く)
-/// - 本体の縁(`border_width` 画素)は `border` の色
-/// - 結果は、透明度を掛けた `0xAARRGGBB`
-pub fn finish(
-    surface: &Surface,
+/// 窓の縁と影。窓の大きさと色が同じなら、中身(文字)が変わっても同じなので、作ったものを使い回せる。
+/// 中身の部分(縁より内側)は、空けてある。
+pub struct Frame {
+    width: usize,
+    /// 縁と影の画素(`0xAARRGGBB`、透明度を掛けた色)。中身の部分は 0
+    pixels: Vec<u32>,
+    /// 行ごとの、中身の部分(`[始まり, 終わり)`)。なければ、空
+    spans: Vec<(usize, usize)>,
+}
+
+/// 縁と影を作る。`background` は、縁の内側の色(縁となじませる)。
+#[allow(clippy::too_many_arguments)]
+pub fn frame(
+    width: usize,
+    height: usize,
     body: IRect,
     radius: i32,
     border: Rgb,
     border_width: i32,
+    background: Rgb,
     shadow: Shadow,
-) -> Vec<u32> {
+) -> Frame {
     let (cx, cy) = (
         body.x as f32 + body.w as f32 / 2.0,
         body.y as f32 + body.h as f32 / 2.0,
@@ -158,12 +167,23 @@ pub fn finish(
     let sigma = (shadow.blur / 2.0).max(0.001);
     let reach = sigma * 3.0;
     let border_color = unpack(pack(border));
+    let content = unpack(pack(background));
     let shadow_color = unpack(pack(shadow.color));
-    let mut out = vec![0u32; surface.pixels.len()];
-    for y in 0..surface.height {
-        for x in 0..surface.width {
+    let mut pixels = vec![0u32; width * height];
+    let mut spans = vec![(0usize, 0usize); height];
+    for y in 0..height {
+        let mut span: Option<(usize, usize)> = None;
+        for x in 0..width {
             let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
             let d = rounded_box(px, py, cx, cy, hw, hh, radius);
+            // 縁より内側は、本体の色がそのまま出る(影は、本体の下に隠れる)。中身の部分として覚える
+            if d < -border_width - 1.0 {
+                span = Some(match span {
+                    Some((from, _)) => (from, x + 1),
+                    None => (x, x + 1),
+                });
+                continue;
+            }
             let body_coverage = coverage(d);
             // 影: 本体を下にずらした形の外側へ、なだらかに薄くなる
             let ds = rounded_box(px, py, cx, cy + shadow.dy, hw, hh, radius);
@@ -176,7 +196,6 @@ pub fn finish(
             if alpha <= 0.0 {
                 continue;
             }
-            let content = unpack(surface.pixels[y * surface.width + x]);
             // 縁の幅だけ内側までは、縁の色。その内側は、下地
             let inner = coverage(d + border_width);
             let mut rgb = [0.0f32; 3];
@@ -185,17 +204,64 @@ pub fn finish(
                 rgb[i] = body_rgb * body_coverage
                     + shadow_color[i] * shadow_alpha * (1.0 - body_coverage);
             }
-            // `rgb` は、すでに透明度を掛けた値(本体は不透明、影は `shadow_alpha`)
             let to_u8 = |v: f32| v.round().clamp(0.0, 255.0) as u32;
             let a = to_u8(alpha * 255.0);
             // 透明度を超える色は、ありえない(丸めの誤差で超えたら、収める)
-            out[y * surface.width + x] = a << 24
+            pixels[y * width + x] = a << 24
                 | to_u8(rgb[0]).min(a) << 16
                 | to_u8(rgb[1]).min(a) << 8
                 | to_u8(rgb[2]).min(a);
         }
+        spans[y] = span.unwrap_or((0, 0));
+    }
+    Frame {
+        width,
+        pixels,
+        spans,
+    }
+}
+
+/// 縁と影(`frame`)に、中身(`surface`)をはめる。結果は、透明度を掛けた `0xAARRGGBB`。
+pub fn compose(frame: &Frame, surface: &Surface) -> Vec<u32> {
+    let mut out = frame.pixels.clone();
+    for (y, &(from, to)) in frame.spans.iter().enumerate() {
+        let row = y * frame.width;
+        for (to_pixel, from_pixel) in out[row + from..row + to]
+            .iter_mut()
+            .zip(&surface.pixels[row + from..row + to])
+        {
+            *to_pixel = 0xFF00_0000 | (from_pixel & 0x00FF_FFFF);
+        }
     }
     out
+}
+
+/// 下地(`surface`)から、窓の画像を作る(`frame` と `compose` を続けたもの。試験で使う)。
+#[cfg(test)]
+pub fn finish(
+    surface: &Surface,
+    body: IRect,
+    radius: i32,
+    border: Rgb,
+    border_width: i32,
+    shadow: Shadow,
+) -> Vec<u32> {
+    // 縁の内側の色は、本体の真ん中の画素の色にする
+    let middle = surface.pixels[(body.y as usize + body.h as usize / 2) * surface.width
+        + body.x as usize
+        + body.w as usize / 2];
+    let background = [(middle >> 16) as u8, (middle >> 8) as u8, middle as u8];
+    let frame = frame(
+        surface.width,
+        surface.height,
+        body,
+        radius,
+        border,
+        border_width,
+        background,
+        shadow,
+    );
+    compose(&frame, surface)
 }
 
 #[cfg(test)]

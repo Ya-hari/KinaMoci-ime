@@ -8,7 +8,10 @@
 
 pub mod backend;
 pub mod candidate_layout;
+// 窓(Windows だけ)が使う、画素の計算。どの OS でもテストできるように、ここでもビルドする(Windows 以外では、使われない)
+#[cfg_attr(not(windows), allow(dead_code))]
 mod candidate_look;
+#[cfg_attr(not(windows), allow(dead_code))]
 mod candidate_paint;
 pub mod stop;
 

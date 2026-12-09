@@ -24,10 +24,10 @@ use windows::Win32::Foundation::{
 use windows::Win32::Graphics::Gdi::{
     AC_SRC_ALPHA, AC_SRC_OVER, ANTIALIASED_QUALITY, BI_RGB, BITMAPINFO, BITMAPINFOHEADER,
     BLENDFUNCTION, CreateCompatibleDC, CreateDIBSection, CreateFontIndirectW, DEFAULT_CHARSET,
-    DIB_RGB_COLORS, DT_LEFT, DT_NOPREFIX, DT_RIGHT, DT_SINGLELINE, DT_VCENTER, DeleteDC,
-    DeleteObject, DrawTextW, GetDC, GetMonitorInfoW, GetTextExtentPoint32W, HDC, HFONT, LOGFONTW,
-    MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromRect, ReleaseDC, SelectObject, SetBkMode,
-    SetTextColor, TRANSPARENT,
+    DIB_RGB_COLORS, DeleteDC, DeleteObject, ETO_OPTIONS, ExtTextOutW, GetDC, GetMonitorInfoW,
+    GetTextExtentPoint32W, GetTextMetricsW, HDC, HFONT, LOGFONTW, MONITOR_DEFAULTTONEAREST,
+    MONITORINFO, MonitorFromRect, ReleaseDC, SelectObject, SetBkMode, SetTextAlign, SetTextColor,
+    TA_LEFT, TA_RIGHT, TA_TOP, TEXTMETRICW, TRANSPARENT,
 };
 use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
@@ -110,6 +110,18 @@ fn make_font(pixels: i32) -> HFONT {
     unsafe { CreateFontIndirectW(&logfont) }
 }
 
+/// フォントの、1 行の高さ。
+fn font_height(dc: HDC, font: HFONT) -> i32 {
+    let mut metrics = TEXTMETRICW::default();
+    // SAFETY: `dc` は有効。選んだフォントは、下で戻す
+    unsafe {
+        let old = SelectObject(dc, font.into());
+        let _ = GetTextMetricsW(dc, &mut metrics);
+        SelectObject(dc, old);
+    }
+    metrics.tmHeight
+}
+
 fn delete_font(font: HFONT) {
     if !font.is_invalid() {
         // SAFETY: このモジュールが作って、どの DC にも選んでいないフォント
@@ -123,15 +135,20 @@ struct Fonts {
     key: (i32, i32),
     main: HFONT,
     small: HFONT,
+    /// 文字の高さ(上下の真ん中に置くため)
+    main_height: i32,
+    small_height: i32,
 }
 
 impl Fonts {
-    fn ensure(&mut self, metrics: &Metrics) {
+    fn ensure(&mut self, dc: HDC, metrics: &Metrics) {
         let key = (metrics.font, metrics.small_font);
         if self.key != key || self.main.is_invalid() {
             self.release();
             self.main = make_font(metrics.font);
             self.small = make_font(metrics.small_font);
+            self.main_height = font_height(dc, self.main);
+            self.small_height = font_height(dc, self.small);
             self.key = key;
         }
     }
@@ -190,29 +207,24 @@ fn text_width(dc: HDC, font: HFONT, text: &[u16]) -> i32 {
     size.cx
 }
 
-fn draw_text(dc: HDC, font: HFONT, text: &[u16], rect: IRect, color: Rgb, right: bool) {
+/// 文字を描く(フォントと、揃え方は、呼ぶ前に決めてある)。`x` は、左寄せなら左端、右寄せなら右端。`y` は上端。
+fn draw_text(dc: HDC, text: &[u16], x: i32, y: i32, color: Rgb) {
     if text.is_empty() {
         return;
     }
-    let mut text = text.to_vec();
-    let mut area = RECT {
-        left: rect.x,
-        top: rect.y,
-        right: rect.x + rect.w,
-        bottom: rect.y + rect.h,
-    };
-    let align = if right { DT_RIGHT } else { DT_LEFT };
-    // SAFETY: `dc`・`text`・`area` は有効。選んだフォントは、下で戻す
+    // SAFETY: `dc`・`text` は有効
     unsafe {
-        let old = SelectObject(dc, font.into());
         SetTextColor(dc, colorref(color));
-        DrawTextW(
+        let _ = ExtTextOutW(
             dc,
-            &mut text,
-            &mut area,
-            align | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX,
+            x,
+            y,
+            ETO_OPTIONS(0),
+            None,
+            PCWSTR(text.as_ptr()),
+            text.len() as u32,
+            None,
         );
-        SelectObject(dc, old);
     }
 }
 
@@ -359,7 +371,7 @@ fn render(
     )
 }
 
-/// 文字を、画像(`dc` に選んである)に描く。
+/// 文字を、画像(`dc` に選んである)に描く。フォントごとにまとめて描く(選び直しを減らす)。
 #[allow(clippy::too_many_arguments)]
 fn draw_texts(
     dc: HDC,
@@ -376,60 +388,59 @@ fn draw_texts(
     let inner_width = geometry.body.w - 2 * inset;
     let top = geometry.body.y + inset;
     let numbered = rows.iter().any(|r| r.number.is_some());
-    // SAFETY: `dc` は有効
-    unsafe { SetBkMode(dc, TRANSPARENT) };
-    for (i, row) in rows.iter().enumerate() {
-        let selected = lines.selected == Some(i);
-        let y = top + i as i32 * m.row_height;
-        let (main, sub) = if selected {
+    let right_edge = left + inner_width - m.right;
+    let colors = |i: usize| {
+        if lines.selected == Some(i) {
             (p.on_accent, p.on_accent)
         } else {
             (p.text, p.sub)
-        };
-        let mut x = left + m.left;
+        }
+    };
+    // 行の上端から、文字の上端まで(上下の真ん中)
+    let y_of = |i: usize, height: i32| top + i as i32 * m.row_height + (m.row_height - height) / 2;
+    // SAFETY: `dc` は有効。選んだフォントは、下で戻す
+    let old = unsafe {
+        SetBkMode(dc, TRANSPARENT);
+        SelectObject(dc, fonts.main.into())
+    };
+    // 候補の文字(左寄せ)
+    // SAFETY: `dc` は有効
+    unsafe { SetTextAlign(dc, TA_LEFT | TA_TOP) };
+    let x = left + m.left + if numbered { m.number_width + m.gap } else { 0 };
+    for (i, row) in rows.iter().enumerate() {
+        draw_text(dc, &row.text, x, y_of(i, fonts.main_height), colors(i).0);
+    }
+    // 番号(左寄せ)・右に薄く出すもの(右寄せ)・「候補 n/N」
+    // SAFETY: `dc` は有効
+    unsafe { SelectObject(dc, fonts.small.into()) };
+    for (i, row) in rows.iter().enumerate() {
         if let Some(number) = &row.number {
-            let cell = IRect {
-                x,
-                y,
-                w: m.number_width,
-                h: m.row_height,
-            };
-            draw_text(dc, fonts.small, number, cell, sub, false);
+            draw_text(
+                dc,
+                number,
+                left + m.left,
+                y_of(i, fonts.small_height),
+                colors(i).1,
+            );
         }
-        if numbered {
-            x += m.number_width + m.gap;
-        }
-        let right_edge = left + inner_width - m.right;
-        let side_width = text_width(dc, fonts.small, &row.side);
-        let side_room = if side_width > 0 {
-            side_width + m.reading_gap
-        } else {
-            0
-        };
-        let text = IRect {
-            x,
-            y,
-            w: (right_edge - side_room - x).max(0),
-            h: m.row_height,
-        };
-        draw_text(dc, fonts.main, &row.text, text, main, false);
-        let side = IRect {
-            x: right_edge - side_width,
-            y,
-            w: side_width,
-            h: m.row_height,
-        };
-        draw_text(dc, fonts.small, &row.side, side, sub, true);
+    }
+    // SAFETY: `dc` は有効
+    unsafe { SetTextAlign(dc, TA_RIGHT | TA_TOP) };
+    for (i, row) in rows.iter().enumerate() {
+        draw_text(
+            dc,
+            &row.side,
+            right_edge,
+            y_of(i, fonts.small_height),
+            colors(i).1,
+        );
     }
     if !footer.is_empty() {
-        let area = IRect {
-            x: left,
-            y: top + rows.len() as i32 * m.row_height,
-            w: inner_width - m.right,
-            h: m.footer_height,
-        };
-        draw_text(dc, fonts.small, footer, area, p.sub, true);
+        let y = top + rows.len() as i32 * m.row_height + (m.footer_height - fonts.small_height) / 2;
+        draw_text(dc, footer, right_edge, y, p.sub);
     }
+    // SAFETY: 選んだフォントを戻す
+    unsafe { SelectObject(dc, old) };
 }
 
 /// 候補ウィンドウ。アプリのスレッドごとに 1 つ。窓は、最初に出すときに作る。
@@ -437,6 +448,20 @@ fn draw_texts(
 pub struct CandidateWindow {
     hwnd: Option<HWND>,
     fonts: Fonts,
+    /// 縁と影。窓の大きさと色が同じなら、使い回す(毎回の計算を避ける)
+    frame: Option<(FrameKey, candidate_paint::Frame)>,
+}
+
+/// 縁と影が同じになる条件。
+#[derive(PartialEq)]
+struct FrameKey {
+    size: (usize, usize),
+    body: IRect,
+    radius: i32,
+    border_width: i32,
+    border: Rgb,
+    background: Rgb,
+    shadow: Shadow,
 }
 
 impl CandidateWindow {
@@ -512,7 +537,6 @@ impl CandidateWindow {
         let dpi = unsafe { GetDpiForWindow(hwnd) };
         let metrics = Metrics::new(look.font_size, look.corner_radius, dpi);
         let palette = candidate_look::palette(is_dark(look.theme), &look.accent);
-        self.fonts.ensure(&metrics);
         let rows = row_texts(&lines, reading, look);
         let footer = lines.footer.as_deref().map(wide).unwrap_or_default();
 
@@ -524,6 +548,7 @@ impl CandidateWindow {
             if memory.is_invalid() {
                 return Err("could not create a device context");
             }
+            self.fonts.ensure(memory, &metrics);
             let body_width = measure(memory, &self.fonts, &metrics, &rows, &footer);
             let (geometry, mut surface) =
                 render(&metrics, &palette, &lines, &rows, &footer, body_width);
@@ -555,7 +580,7 @@ impl CandidateWindow {
 
     #[allow(clippy::too_many_arguments)]
     fn paint_and_present(
-        &self,
+        &mut self,
         hwnd: HWND,
         screen: HDC,
         memory: HDC,
@@ -603,19 +628,38 @@ impl CandidateWindow {
             for (to, from) in surface.pixels.iter_mut().zip(pixels.iter()) {
                 *to = from & 0x00FF_FFFF;
             }
-            let finished = candidate_paint::finish(
-                surface,
-                geometry.body,
-                m.radius,
-                p.border,
-                m.border,
-                Shadow {
-                    color: p.shadow,
-                    opacity: p.shadow_opacity,
-                    blur: m.shadow_blur as f32,
-                    dy: m.shadow_dy as f32,
-                },
-            );
+            let shadow = Shadow {
+                color: p.shadow,
+                opacity: p.shadow_opacity,
+                blur: m.shadow_blur as f32,
+                dy: m.shadow_dy as f32,
+            };
+            let key = FrameKey {
+                size: (surface.width, surface.height),
+                body: geometry.body,
+                radius: m.radius,
+                border_width: m.border,
+                border: p.border,
+                background: p.background,
+                shadow,
+            };
+            if self.frame.as_ref().is_none_or(|(k, _)| *k != key) {
+                let frame = candidate_paint::frame(
+                    surface.width,
+                    surface.height,
+                    key.body,
+                    key.radius,
+                    key.border,
+                    key.border_width,
+                    key.background,
+                    shadow,
+                );
+                self.frame = Some((key, frame));
+            }
+            let finished = match &self.frame {
+                Some((_, frame)) => candidate_paint::compose(frame, surface),
+                None => return Err("no frame"),
+            };
             pixels.copy_from_slice(&finished);
             let size = SIZE {
                 cx: width,
@@ -882,5 +926,60 @@ mod tests {
             windows.push(window);
         }
         std::thread::sleep(std::time::Duration::from_secs(60));
+    }
+
+    /// 窓を出す時間を測る(`--ignored --nocapture`。`--release` で測る)。
+    #[test]
+    #[ignore = "時間を測る用"]
+    fn time_showing_the_window() {
+        let items: Vec<String> = (1..=9).map(|i| format!("変換候補の例{i}")).collect();
+        let look = WindowLook {
+            show_reading: true,
+            ..WindowLook::default()
+        };
+        let anchor = Rect {
+            left: 300,
+            top: 300,
+            right: 304,
+            bottom: 324,
+        };
+        let mut window = CandidateWindow::default();
+        let t = std::time::Instant::now();
+        window
+            .show(
+                &items,
+                Some(0),
+                Style::Conversion,
+                "よみ",
+                &look,
+                Some(anchor),
+                None,
+            )
+            .unwrap();
+        println!("first show (creates the window): {:?}", t.elapsed());
+        let n = 200;
+        let mut times = Vec::new();
+        for i in 0..n {
+            let t = std::time::Instant::now();
+            window
+                .show(
+                    &items,
+                    Some(i % 9),
+                    Style::Conversion,
+                    "よみ",
+                    &look,
+                    Some(anchor),
+                    None,
+                )
+                .unwrap();
+            times.push(t.elapsed());
+        }
+        times.sort();
+        println!(
+            "show: median {:?}, p95 {:?}, max {:?}",
+            times[n / 2],
+            times[n * 95 / 100],
+            times[n - 1]
+        );
     }
 }
