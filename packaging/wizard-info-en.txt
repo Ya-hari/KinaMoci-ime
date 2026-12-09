@@ -12,4 +12,4 @@ It appears during installation. Choose Yes.
 ■ The files are not signed
 Windows may show a warning.
 
-KinaMoci's own screens (settings, recovery, removal) are in Japanese only.
+KinaMoci's own screens (settings, recovery) are in Japanese only. The removal screen follows the language you choose here.
