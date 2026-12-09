@@ -109,8 +109,8 @@ pub fn run(converter: &Converter, cases: &[Case], options: &Options) {
         ("直近 4 回", Rule::Recent(4)),
         ("直近 5 回", Rule::Recent(5)),
         (
-            "全体の半分より多く、または直近 3 回が同じ",
-            Rule::MajorityOrStreak(3),
+            "全体の半分より多く、または直近 3 回が同じ(既定)",
+            Rule::default(),
         ),
     ];
     for (name, rule) in rules {
@@ -170,7 +170,7 @@ pub fn run(converter: &Converter, cases: &[Case], options: &Options) {
             switches.join("、")
         );
     }
-    // G は、全体の半分より多く、の学習で測る
+    // G は、既定の決まりの学習で測る
     let learning = {
         let mut l = Learning::new();
         sequential(&prepared, &orders[0], &mut l, false);
