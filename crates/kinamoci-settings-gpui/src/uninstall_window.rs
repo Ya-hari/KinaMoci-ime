@@ -20,6 +20,7 @@ use gpui_kit::component::{Disableable as _, h_flex, v_flex};
 use gpui_kit::*;
 
 use crate::theme;
+use crate::trace;
 use crate::uninstall::{self, Kind, Screen, UI_TIMEOUT};
 
 enum Message {
@@ -44,9 +45,14 @@ pub fn run(root: PathBuf, english: bool) -> i32 {
     let flags = Arc::new(Flags::default());
     let worker: Rc<RefCell<Option<Worker>>> = Rc::default();
     // GPUI は、画面を作れないと panic することがある。そのときも、解除はする
-    let _ = catch_unwind(AssertUnwindSafe(|| {
+    let shown = catch_unwind(AssertUnwindSafe(|| {
         show_window(&root, english, &flags, &worker)
     }));
+    trace::log(format!(
+        "window: the app loop ended (panicked={}) worker_started={}",
+        shown.is_err(),
+        worker.borrow().is_some()
+    ));
     let worker = worker.borrow_mut().take();
     let (text, kind) = match worker {
         Some(worker) => match worker.join() {
@@ -56,7 +62,11 @@ pub fn run(root: PathBuf, english: bool) -> i32 {
         // 画面が出せなかったので、まだ始めていない
         None => uninstall::uninstall(&root, english, |_| {}),
     };
-    if !flags.received.load(Ordering::SeqCst) {
+    let received = flags.received.load(Ordering::SeqCst);
+    trace::log(format!(
+        "window: finishing received={received} kind={kind:?}"
+    ));
+    if !received {
         uninstall::show(&text, kind);
     }
     i32::from(kind == Kind::Failed)
@@ -84,7 +94,9 @@ fn show_window(
                 // 解除が終わるまで、閉じられない
                 let closable = Arc::clone(&flags);
                 window.on_window_should_close(cx, move |_, _| {
-                    closable.finished.load(Ordering::SeqCst)
+                    let allowed = closable.finished.load(Ordering::SeqCst);
+                    trace::log(format!("ui: close requested allowed={allowed}"));
+                    allowed
                 });
                 let (sender, receiver) = mpsc::unbounded();
                 *worker.borrow_mut() = Some(start(root, english, Arc::clone(&flags), sender));
@@ -109,6 +121,7 @@ fn start(
         let (text, kind) = uninstall::uninstall(&root, english, |line| {
             let _ = sender.unbounded_send(Message::Line(line.to_owned()));
         });
+        trace::log(format!("worker: the script ended kind={kind:?}"));
         flags.finished.store(true, Ordering::SeqCst);
         if sender
             .unbounded_send(Message::Finished(text.clone(), kind))
@@ -118,6 +131,10 @@ fn start(
             while !flags.received.load(Ordering::SeqCst) && Instant::now() < deadline {
                 std::thread::sleep(Duration::from_millis(100));
             }
+            trace::log(format!(
+                "worker: waited for the screen received={}",
+                flags.received.load(Ordering::SeqCst)
+            ));
             if !flags.received.load(Ordering::SeqCst) {
                 // 画面が固まっている。結果はメッセージで出して、終える(閉じられない画面を残さない)
                 uninstall::show(&text, kind);
@@ -140,12 +157,26 @@ impl UninstallView {
         mut messages: UnboundedReceiver<Message>,
         cx: &mut Context<Self>,
     ) -> Self {
+        if trace::enabled() {
+            // 画面のスレッドが動いているかを、1 秒ごとに記録する(止まったら、記録も止まる)
+            cx.spawn(async move |_, cx| {
+                loop {
+                    cx.background_executor().timer(Duration::from_secs(1)).await;
+                    trace::log("ui: tick");
+                }
+            })
+            .detach();
+        }
         cx.spawn(async move |this, cx| {
             while let Some(message) = messages.next().await {
                 let updated = this.update(cx, |view, cx| {
                     match message {
-                        Message::Line(line) => view.screen.apply(&line),
+                        Message::Line(line) => {
+                            trace::log("ui: got a line");
+                            view.screen.apply(&line);
+                        }
                         Message::Finished(text, kind) => {
+                            trace::log("ui: got the result");
                             view.screen.finish(&text, kind);
                             flags.received.store(true, Ordering::SeqCst);
                         }

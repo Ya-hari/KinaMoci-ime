@@ -24,6 +24,8 @@ use std::process::{Command, Stdio};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
+use crate::trace;
+
 /// 一時フォルダに作る、コピー先のフォルダの名前の頭。
 const COPY_PREFIX: &str = "KinaMoci-uninstall-";
 const EXE_NAME: &str = "kinamoci-settings.exe";
@@ -73,6 +75,15 @@ pub fn from_args(args: impl IntoIterator<Item = OsString>) -> Option<Request> {
 /// 終了コードを返す(0 = 解除した、または、コピーに引き継いだ)。
 pub fn run(request: &Request) -> i32 {
     let english = request.english;
+    trace::install_panic_hook();
+    trace::log(format!(
+        "start mode={}",
+        if request.root.is_some() {
+            "run"
+        } else {
+            "relaunch"
+        }
+    ));
     let Some(root) = &request.root else {
         return match relaunch(english) {
             Ok(()) => 0,
@@ -244,7 +255,7 @@ fn relaunch(english: bool) -> std::io::Result<()> {
     std::fs::create_dir(&dir)?;
     let copy = dir.join(EXE_NAME);
     std::fs::copy(&exe, &copy)?;
-    Command::new(&copy)
+    let child = Command::new(&copy)
         .arg("--uninstall")
         .arg("--root")
         .arg(root)
@@ -252,6 +263,7 @@ fn relaunch(english: bool) -> std::io::Result<()> {
         // カレントフォルダがインストール先だと、消せなくなる
         .current_dir(&dir)
         .spawn()?;
+    trace::log(format!("relaunch: started the copy pid={}", child.id()));
     Ok(())
 }
 
@@ -360,36 +372,63 @@ fn run_with_timeout(
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()?;
+    trace::log(format!("script: spawned child pid={}", child.id()));
     // 読むのは別のスレッド。出力の管が閉じなくても(子が管を持ったまま残る、など)、ここは時間で進める
     let (sender, receiver) = mpsc::channel::<String>();
     if let Some(stdout) = child.stdout.take() {
         std::thread::spawn(move || {
             let mut reader = BufReader::new(stdout);
             let mut bytes = Vec::new();
+            let mut count = 0_u32;
             // 日本語の行は UTF-8 ではないことがあるので、バイトで読む(使う「##」の行は ASCII)
-            while reader.read_until(b'\n', &mut bytes).is_ok_and(|n| n > 0) {
+            let end = loop {
+                match reader.read_until(b'\n', &mut bytes) {
+                    Ok(0) => break "eof".to_owned(),
+                    Ok(n) => {
+                        count += 1;
+                        trace::log(format!("reader: line {count} bytes={n}"));
+                    }
+                    Err(error) => break format!("error {error}"),
+                }
                 let line = String::from_utf8_lossy(&bytes).trim_end().to_owned();
                 if sender.send(line).is_err() {
-                    break;
+                    break "receiver gone".to_owned();
                 }
                 bytes.clear();
-            }
+            };
+            trace::log(format!("reader: end after {count} lines ({end})"));
         });
     }
-    let deadline = Instant::now() + timeout;
+    let started = Instant::now();
+    let deadline = started + timeout;
     let mut output = String::new();
     let mut reading = true;
     let mut exited: Option<(Option<i32>, Instant)> = None;
+    let (mut delivered, mut last_line, mut last_beat) = (0_u32, started, started);
     loop {
+        if trace::enabled() && last_beat.elapsed() >= Duration::from_secs(1) {
+            last_beat = Instant::now();
+            trace::log(format!(
+                "main: tick reading={reading} exited={} delivered={delivered} idle={:.1}s",
+                exited.is_some(),
+                last_line.elapsed().as_secs_f32()
+            ));
+        }
         if reading {
             match receiver.recv_timeout(Duration::from_millis(100)) {
                 Ok(line) => {
+                    delivered += 1;
+                    last_line = Instant::now();
+                    trace::log(format!("main: deliver line {delivered}"));
                     on_line(&line);
                     output.push_str(&line);
                     output.push('\n');
                     continue;
                 }
-                Err(RecvTimeoutError::Disconnected) => reading = false,
+                Err(RecvTimeoutError::Disconnected) => {
+                    trace::log("main: reader channel closed");
+                    reading = false;
+                }
                 Err(RecvTimeoutError::Timeout) => {}
             }
         } else {
@@ -398,14 +437,19 @@ fn run_with_timeout(
         if exited.is_none()
             && let Some(status) = child.try_wait()?
         {
+            trace::log(format!("main: child exited code={:?}", status.code()));
             exited = Some((status.code(), Instant::now()));
         }
         if let Some((code, at)) = exited
             && (!reading || at.elapsed() >= DRAIN_TIMEOUT)
         {
+            trace::log(format!(
+                "main: return code={code:?} reading={reading} delivered={delivered}"
+            ));
             return Ok((output, code));
         }
         if Instant::now() >= deadline {
+            trace::log("main: timeout, killing the script");
             let _ = child.kill();
             let _ = child.wait();
             return Err(std::io::Error::from(std::io::ErrorKind::TimedOut));

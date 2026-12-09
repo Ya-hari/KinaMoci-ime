@@ -3,6 +3,7 @@
 
 mod open;
 mod theme;
+mod trace;
 mod uninstall;
 mod uninstall_window;
 mod window;
