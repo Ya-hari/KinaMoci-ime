@@ -158,6 +158,7 @@ params: { "session": 1 }    result: <SendKey と同じ形>
 - **右クリック**: 「ひらがな」「英数」「使い方」「設定を開く」「KinaMoci の復旧」「KinaMoci について」。AppContainer のアプリと昇格したアプリでは、ほかのプログラムを開く項目を、選べない
 - 出せなくても、入力は続ける(`tsf.log` に書く)。緊急停止のときは、出さない
 - 表示には、TSF のカテゴリ `GUID_TFCAT_TIPCAP_SYSTRAYSUPPORT` の登録が要る(更新のあと、登録し直される)
+- 入力モードは、Windows にも伝える(`input_mode.rs`。コンパートメントの「オン・オフ」と「変換モード」)。カテゴリ `GUID_TFCAT_TIPCAP_INPUTMODECOMPARTMENT` を登録する。伝えるだけで、アプリなどが書き換えても、KinaMoci のモードは変えない
 
 ## キーの形
 

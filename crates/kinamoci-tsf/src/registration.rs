@@ -4,7 +4,7 @@
 //! 1. COM のクラス: `HKLM\SOFTWARE\Classes\CLSID\{クラス ID}\InprocServer32`(DLL のパスと、`ThreadingModel = Apartment`)
 //! 2. TSF のプロファイル: 日本語(0x0411)の「KinaMoci」。アイコンは、この DLL の中のもの(`build.rs` が入れる)
 //! 3. TSF のカテゴリ: キーボードの入力メソッドであること、入力中の文字列の見た目(下線)を提供すること、ストアアプリ(AppContainer)でも使えること、
-//!    タスクバーに入力モードを出すこと
+//!    タスクバーに入力モードを出すこと、入力モードを Windows に伝えること(`input_mode.rs`)
 //!
 //! HKLM に書くので、管理者権限が必要(`scripts/windows/install.ps1` が、昇格して実行する)。
 //! 「イマーシブ対応」(`GUID_TFCAT_TIPCAP_IMMERSIVESUPPORT`)がないと、TSF は、AppContainer のアプリ(スタートメニューの検索窓など)に、DLL を読み込まない。
@@ -20,8 +20,9 @@ use windows::Win32::System::Registry::{
 use windows::Win32::UI::Input::KeyboardAndMouse::HKL;
 use windows::Win32::UI::TextServices::{
     CLSID_TF_CategoryMgr, CLSID_TF_InputProcessorProfiles, GUID_TFCAT_DISPLAYATTRIBUTEPROVIDER,
-    GUID_TFCAT_TIP_KEYBOARD, GUID_TFCAT_TIPCAP_IMMERSIVESUPPORT, GUID_TFCAT_TIPCAP_SYSTRAYSUPPORT,
-    ITfCategoryMgr, ITfInputProcessorProfileMgr, ITfInputProcessorProfiles,
+    GUID_TFCAT_TIP_KEYBOARD, GUID_TFCAT_TIPCAP_IMMERSIVESUPPORT,
+    GUID_TFCAT_TIPCAP_INPUTMODECOMPARTMENT, GUID_TFCAT_TIPCAP_SYSTRAYSUPPORT, ITfCategoryMgr,
+    ITfInputProcessorProfileMgr, ITfInputProcessorProfiles,
 };
 use windows::core::{GUID, Interface, PCWSTR, Result};
 
@@ -123,11 +124,12 @@ fn with_key(subkey: &str, f: impl FnOnce(HKEY) -> Result<()>) -> Result<()> {
 }
 
 /// 登録するカテゴリ。解除でも、同じものを消す。
-pub(crate) const CATEGORIES: [GUID; 4] = [
+pub(crate) const CATEGORIES: [GUID; 5] = [
     GUID_TFCAT_TIP_KEYBOARD,
     GUID_TFCAT_DISPLAYATTRIBUTEPROVIDER,
     GUID_TFCAT_TIPCAP_IMMERSIVESUPPORT,
     GUID_TFCAT_TIPCAP_SYSTRAYSUPPORT,
+    GUID_TFCAT_TIPCAP_INPUTMODECOMPARTMENT,
 ];
 
 /// COM のクラスと、TSF のプロファイル・カテゴリを登録する。
@@ -335,6 +337,22 @@ mod tests {
         // SAFETY: `exe` は 0 で終わる文字列。番号に -1 を渡すと、数を返すだけ(何も書かない)
         let count = unsafe { ExtractIconExW(PCWSTR(exe.as_ptr()), -1, None, None, 0) };
         assert_eq!(count, 1);
+    }
+
+    #[test]
+    fn the_ime_icon_has_every_required_size_in_32_bits() {
+        // Microsoft の IME の要件の大きさ。アルファ付きの 32 ビットで入れる
+        let ico = include_bytes!("../../../assets/brand/kinamoci.ico");
+        let count = u16::from_le_bytes([ico[4], ico[5]]) as usize;
+        let entries: Vec<(u8, u16)> = (0..count)
+            .map(|i| {
+                let at = 6 + 16 * i;
+                (ico[at], u16::from_le_bytes([ico[at + 6], ico[at + 7]]))
+            })
+            .collect();
+        for size in [16, 20, 24, 32, 40, 48] {
+            assert!(entries.contains(&(size, 32)), "{size} px がない");
+        }
     }
 
     #[test]

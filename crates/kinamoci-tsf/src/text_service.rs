@@ -44,6 +44,7 @@ use crate::display_attribute;
 use crate::guids::{
     GUID_DISPLAY_ATTRIBUTE_CONVERTED, GUID_DISPLAY_ATTRIBUTE_INPUT, GUID_DISPLAY_ATTRIBUTE_TARGET,
 };
+use crate::input_mode;
 use crate::keys;
 use crate::lang_bar::{self, ModeButton};
 use crate::log::log;
@@ -361,6 +362,8 @@ pub struct TextService {
     candidate_window: RefCell<CandidateWindow>,
     /// タスクバーの入力モードの表示。`state` を借りていない間に触る(言語バーから、呼び戻される)
     indicator: RefCell<Option<ComObject<ModeButton>>>,
+    /// Windows に伝えた入力モード(変わったときだけ、書く)
+    published_mode: Cell<Option<Mode>>,
     /// サーバーに最初のモードを聞いている途中(捨てると、答えを受け取らない)
     mode_query: RefCell<Option<ModeQuery>>,
 }
@@ -384,6 +387,7 @@ impl TextService {
             composition: Rc::new(RefCell::new(None)),
             candidate_window: RefCell::new(CandidateWindow::default()),
             indicator: RefCell::new(None),
+            published_mode: Cell::new(None),
             mode_query: RefCell::new(None),
         }
     }
@@ -448,6 +452,7 @@ impl ITfTextInputProcessor_Impl for TextService_Impl {
                 taken
             });
             self.set_mode_query(None);
+            self.published_mode.set(None);
             if let Some((Some(thread_mgr), _)) = &taken {
                 self.remove_indicator(thread_mgr);
             }
@@ -505,6 +510,8 @@ impl ITfTextInputProcessorEx_Impl for TextService_Impl {
             });
             // 組み込みの一覧のモードで、すぐに出す。利用者の一覧による違いは、答えが届いたら直す
             self.add_indicator(&thread_mgr);
+            self.published_mode.set(None);
+            self.show_mode();
             self.ask_mode();
             log!("activated: {}", process_summary());
             Ok(())
@@ -540,7 +547,7 @@ impl ITfKeyEventSink_Impl for TextService_Impl {
                 .with_state(|s| s.backend.test_key(&event))
                 .unwrap_or(false);
             // つなぎ直して、モードが変わることがある
-            self.refresh_indicator();
+            self.show_mode();
             Ok(BOOL::from(eaten))
         })
     }
@@ -580,7 +587,7 @@ impl TextService_Impl {
         let Some(out) = self.with_state(|s| s.backend.send_key(event)) else {
             return Ok(BOOL::from(false));
         };
-        self.refresh_indicator();
+        self.show_mode();
         if !out.consumed {
             return Ok(BOOL::from(false));
         }
@@ -618,7 +625,7 @@ impl TextService_Impl {
     fn adopt_mode(&self, mode: Mode) {
         if self.is_active() {
             self.with_state(|s| s.backend.adopt_initial_mode(mode));
-            self.refresh_indicator();
+            self.show_mode();
         }
     }
 
@@ -653,11 +660,30 @@ impl TextService_Impl {
         self.with_state(|s| s.backend.mode()).unwrap_or_default()
     }
 
-    fn refresh_indicator(&self) {
+    /// いまの入力モードを、タスクバーの表示と、Windows に反映する。
+    fn show_mode(&self) {
         let mode = self.mode();
+        self.publish_mode(mode);
         let button = self.indicator.try_borrow().ok().and_then(|b| b.clone());
         if let Some(button) = button {
             button.set_mode(mode);
+        }
+    }
+
+    fn publish_mode(&self, mode: Mode) {
+        // 書くと、ほかの部品がその場で呼ばれる。状態を借りたまま書かない
+        let Some((thread_mgr, client_id)) = self
+            .with_state(|s| s.thread_mgr.clone().map(|t| (t, s.client_id)))
+            .flatten()
+        else {
+            return;
+        };
+        if self.published_mode.replace(Some(mode)) == Some(mode) {
+            return;
+        }
+        // 伝えられなくても、入力は続ける
+        if let Err(e) = input_mode::publish(&thread_mgr, client_id, mode) {
+            log!("could not tell Windows the input mode: {e}");
         }
     }
 
@@ -676,7 +702,7 @@ impl TextService_Impl {
         else {
             return;
         };
-        self.refresh_indicator();
+        self.show_mode();
         self.with_candidate_window(CandidateWindow::hide);
         let composing = self.composition.try_borrow().is_ok_and(|c| c.is_some());
         if out.committed.is_none() && !composing {
