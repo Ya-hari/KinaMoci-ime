@@ -73,6 +73,24 @@ try {
     Set-Content -LiteralPath (Join-Path $src 'sudachi.kmdic') -Value 'new sudachi content' -Encoding ASCII
     $again = Sync-ServerData $src $data
     Check (($again.Count -eq 1) -and ($again[0] -eq 'sudachi.kmdic')) '変わった辞書だけ、コピーする'
+    # 入れたときのハッシュの記録(.sha256)があれば、入れ先を読み直さずに「同じ」と決める(同じ大きさで中身が違うものは、記録がなければ見つかる)
+    Check (Test-Path -LiteralPath (Join-Path $data 'sudachi.kmdic.sha256')) '入れたときの、ハッシュの記録が残る'
+    $same = Join-Path $data 'mozc.kmcon'
+    $before = (Get-FileHash -LiteralPath $same -Algorithm SHA256).Hash
+    Check ((Get-Content -LiteralPath "$same.sha256" -TotalCount 1).Trim() -eq $before) '記録は、内容のハッシュ'
+    Remove-Item -LiteralPath "$same.sha256" -Force
+    Check ((Sync-ServerData $src $data).Count -eq 0) '記録がなくても、同じなら、コピーしない'
+    Check (Test-Path -LiteralPath "$same.sha256") '記録は、作り直す'
+    Write-Host '== パッケージのハッシュの一覧'
+    $pk = Join-Path $tmp 'pk'; New-Item -ItemType Directory -Force (Join-Path $pk 'data') | Out-Null
+    Set-Content -LiteralPath (Join-Path $pk 'data\x.bin') -Value 'abc' -Encoding ASCII
+    $real = (Get-FileHash -LiteralPath (Join-Path $pk 'data\x.bin') -Algorithm SHA256).Hash
+    Set-Content -LiteralPath (Join-Path $pk 'manifest.sha256') -Value ('{0}  data/x.bin' -f ('A' * 64)) -Encoding ASCII
+    Import-HashManifest $pk
+    Check ((Get-PackageFileHash (Join-Path $pk 'data\x.bin')) -eq ('A' * 64)) '一覧にあれば、その値(読まない)'
+    Set-Content -LiteralPath (Join-Path $pk 'other.bin') -Value 'z' -Encoding ASCII
+    Check ((Get-PackageFileHash (Join-Path $pk 'other.bin')) -eq (Get-FileHash -LiteralPath (Join-Path $pk 'other.bin') -Algorithm SHA256).Hash) '一覧になければ、計算する'
+    Import-HashManifest $tmp
     Expect-Throw { Assert-FreeSpace $tmp ([long]::MaxValue / 2) } '空き容量が足りなければ、例外'
     Assert-FreeSpace $tmp 1KB
     Check $true '少ないコピーなら、通る'
@@ -100,6 +118,14 @@ try {
     Check (-not $def.Settings.StopIfGoingOnBatteries) '電池に切り替わっても止めない'
     Check (-not $def.Settings.Hidden) 'タスク スケジューラに見える(利用者が無効にできる)'
 
+    Write-Host '== ctl が、標準エラーに出して、失敗で終わるとき(起動したばかりのサーバー)'
+    $fake = Join-Path $tmp 'fake-ctl.cmd'
+    Set-Content -LiteralPath $fake -Value "@echo error: the server does not answer 1>&2`n@exit /b 4" -Encoding ASCII
+    $saved = $ErrorActionPreference
+    $ErrorActionPreference = 'Stop'
+    try { $r = Invoke-Ctl $fake @('status') } finally { $ErrorActionPreference = $saved }
+    Check ($r.Code -eq 4) '$ErrorActionPreference が Stop でも、例外にならず、終了コードを返す'
+    Check ((Test-ServerRunning $fake) -eq $null) '答えないときは、動いているかどうか分からない($null)'
     Write-Host '== ctl がないとき'
     Check ((Invoke-Ctl (Join-Path $tmp 'none.exe') @('status')).Code -eq -1) 'Invoke-Ctl は、コード -1'
     Check ($null -eq (Test-ServerRunning (Join-Path $tmp 'none.exe'))) '動いているかは、分からない($null)'

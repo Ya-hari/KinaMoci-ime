@@ -64,6 +64,8 @@ $ErrorActionPreference = 'Stop'
 . "$PSScriptRoot\appentry.ps1"
 
 $ReportEnabled = [bool]$Report
+# パッケージの SHA-256 の一覧(あれば)。入れ直しのとき、大きいファイルを読み直さないために使う
+Import-HashManifest ([IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\..')))
 # 失敗したときに、どこで失敗したかを知らせる(##ERROR)
 $errorCode = 'unknown'
 $elevatedLog = Join-Path (Get-InstallRoot) 'install.log'
@@ -221,6 +223,8 @@ try {
             $progress = Join-Path (Get-InstallRoot) "install-progress-$RunId.txt"
             $shown = 0
             $childError = $false
+            $clock = [Diagnostics.Stopwatch]::StartNew()
+            $tick = 0
             do {
                 $done = $child.HasExited
                 $lines = @(Read-ReportLines $progress)
@@ -228,6 +232,8 @@ try {
                     Write-Host $lines[$shown]
                     if ($lines[$shown] -like '##ERROR *') { $childError = $true }
                 }
+                # 1 秒ごとに、経過の秒数を知らせる(止まって見えないように。setup.exe が、段階の文の後ろに出す)
+                if ([int]$clock.Elapsed.TotalSeconds -gt $tick) { $tick = [int]$clock.Elapsed.TotalSeconds; Send-Report 'TICK' "$tick" }
                 if (-not $done) { Start-Sleep -Milliseconds 200 }
             } until ($done)
             # 記録を 1 つにまとめる
