@@ -228,7 +228,7 @@ impl Render for UninstallView {
                     .border_1()
                     .border_color(theme::border())
                     .rounded(px(6.))
-                    .bg(theme::face())
+                    .bg(theme::control_face())
                     .px(px(8.))
                     .py(px(6.))
                     .text_size(px(12.))

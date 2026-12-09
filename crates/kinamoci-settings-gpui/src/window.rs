@@ -9,11 +9,14 @@ use futures::StreamExt as _;
 use futures::channel::mpsc::UnboundedReceiver;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::input::{Textarea, TextareaState};
+use gpui_kit::component::slider::{Slider, SliderEvent, SliderState};
 use gpui_kit::component::{Disableable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use kinamoci_ipc::settings;
+use kinamoci_ipc::settings::{self, Settings, Theme};
 
+use crate::controls::{self, Click};
+use crate::model::{self, AppearanceView};
 use crate::open::{self, Page};
 use crate::theme;
 use crate::worker::{self, Command, Event, StatusView, Worker};
@@ -92,6 +95,12 @@ struct SettingsView {
     /// 使い方の「打って試す」欄
     trial: Entity<TextareaState>,
     commands: Sender<Command>,
+    /// 今の設定(見た目は保存する。変換のオン・オフは、保存の対応ができるまで、この画面の中だけ)
+    settings: Settings,
+    radius: Entity<SliderState>,
+    font_size: Entity<SliderState>,
+    /// 色の一式に反映した、(ダークか、アクセントの色)
+    applied: Option<(bool, String)>,
 }
 
 impl SettingsView {
@@ -124,8 +133,49 @@ impl SettingsView {
         if let Some(path) = &settings_path {
             status.warnings = worker::format_warnings(&settings::load(path).warnings);
         }
+        let settings = settings_path
+            .as_ref()
+            .map(|path| settings::load(path).settings)
+            .unwrap_or_default();
+        let w = &settings.appearance.candidate_window;
+        let radius = cx.new(|_| {
+            SliderState::new()
+                .min(0.)
+                .max(16.)
+                .step(1.)
+                .default_value(f32::from(w.corner_radius))
+        });
+        let font_size = cx.new(|_| {
+            SliderState::new()
+                .min(12.)
+                .max(22.)
+                .step(1.)
+                .default_value(f32::from(w.font_size))
+        });
+        cx.subscribe(&radius, |view, _, event: &SliderEvent, cx| {
+            if let SliderEvent::Change(value) = event {
+                let v = value.end().round() as i32;
+                view.change(cx, |a| a.corner_radius = v);
+            }
+        })
+        .detach();
+        cx.subscribe(&font_size, |view, _, event: &SliderEvent, cx| {
+            if let SliderEvent::Change(value) = event {
+                let v = value.end().round() as i32;
+                view.change(cx, |a| a.font_size = v);
+            }
+        })
+        .detach();
+        // 「OS に合わせる」のとき、OS の配色が変わったら描き直す
+        window
+            .observe_window_appearance(|window, _| window.refresh())
+            .detach();
         Self {
             page,
+            settings,
+            radius,
+            font_size,
+            applied: None,
             status,
             note: String::new(),
             note_failed: false,
@@ -146,6 +196,53 @@ impl SettingsView {
                     self.status.warnings = warnings;
                 }
             }
+        }
+    }
+
+    /// 設定を保存する(書くのは、ワーカーのスレッド)。
+    fn commit(&mut self, cx: &mut Context<Self>) {
+        let _ = self.commands.send(Command::Save(self.settings.clone()));
+        cx.notify();
+    }
+
+    /// 見た目の値を直して、保存する。
+    fn change(&mut self, cx: &mut Context<Self>, edit: impl FnOnce(&mut AppearanceView)) {
+        let mut view = model::view_of(&self.settings);
+        edit(&mut view);
+        model::apply(&mut self.settings, &view);
+        self.commit(cx);
+    }
+
+    /// 見た目を初期値に戻す。
+    fn reset_appearance(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        model::reset_appearance(&mut self.settings);
+        let view = model::view_of(&self.settings);
+        self.radius.update(cx, |s, cx| {
+            s.set_value(view.corner_radius as f32, window, cx);
+        });
+        self.font_size.update(cx, |s, cx| {
+            s.set_value(view.font_size as f32, window, cx);
+        });
+        self.commit(cx);
+    }
+
+    /// 押されたときに、画面の値を変える処理を作る。
+    fn tap(
+        cx: &mut Context<Self>,
+        f: impl Fn(&mut Self, &mut Context<Self>) + 'static,
+    ) -> Option<Click> {
+        Some(Box::new(cx.listener(move |view, _, _, cx| f(view, cx))))
+    }
+
+    /// 設定の配色(ライト・ダーク・OS に合わせる)から、今がダークかを決める。
+    fn wants_dark(&self, window: &Window) -> bool {
+        match self.settings.appearance.theme {
+            Theme::Light => false,
+            Theme::Dark => true,
+            Theme::System => matches!(
+                window.appearance(),
+                WindowAppearance::Dark | WindowAppearance::VibrantDark
+            ),
         }
     }
 
@@ -225,6 +322,355 @@ impl SettingsView {
             }
         }
         rows
+    }
+
+    fn appearance(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let v = model::view_of(&self.settings);
+        let theme_radio = |cx: &mut Context<Self>, id: &'static str, label, value: i32| {
+            controls::radio(
+                id,
+                label,
+                v.theme == value,
+                Self::tap(cx, move |view, cx| view.change(cx, |a| a.theme = value)),
+            )
+        };
+        let dots = model::ACCENTS.iter().enumerate().map(|(i, hex)| {
+            let (r, g, b) = model::parse_hex(hex).unwrap_or((0x8A, 0x3B, 0x3B));
+            let color: Hsla = rgb(u32::from(r) << 16 | u32::from(g) << 8 | u32::from(b)).into();
+            let index = i as i32;
+            controls::color_dot(
+                ("accent", i),
+                color,
+                v.accent_index == index,
+                Self::tap(cx, move |view, cx| {
+                    view.change(cx, |a| a.accent_index = index)
+                }),
+            )
+        });
+        let dots: Vec<AnyElement> = dots.collect();
+        vec![
+            group("テーマ"),
+            row(
+                "配色",
+                "",
+                h_flex()
+                    .gap(px(18.))
+                    .child(theme_radio(cx, "theme-light", "ライト", 0))
+                    .child(theme_radio(cx, "theme-dark", "ダーク", 1))
+                    .child(theme_radio(cx, "theme-system", "OSに合わせる", 2)),
+            ),
+            row("アクセントの色", "", h_flex().gap(px(8.)).children(dots)),
+            group("候補ウィンドウ"),
+            row(
+                "角の丸さ",
+                "候補ウィンドウの角の丸み",
+                h_flex()
+                    .gap(px(12.))
+                    .child(controls::value_text(format!("{} px", v.corner_radius)))
+                    .child(Slider::new(&self.radius).w(px(180.))),
+            ),
+            row(
+                "文字の大きさ",
+                "候補の文字の大きさ",
+                h_flex()
+                    .gap(px(12.))
+                    .child(controls::value_text(format!("{} px", v.font_size)))
+                    .child(Slider::new(&self.font_size).w(px(180.))),
+            ),
+            row(
+                "一度に出す候補の数",
+                "数字キーの 1〜5 か 1〜9 で選べる数",
+                controls::segmented(
+                    "page-size",
+                    vec![
+                        (
+                            "5 件",
+                            Self::tap(cx, |view, cx| view.change(cx, |a| a.page_size = 5)),
+                        ),
+                        (
+                            "9 件",
+                            Self::tap(cx, |view, cx| view.change(cx, |a| a.page_size = 9)),
+                        ),
+                    ],
+                    usize::from(v.page_size != 5),
+                ),
+            ),
+            row(
+                "すりガラス",
+                "候補ウィンドウの後ろをぼかす(効くのは、あとの版から)",
+                controls::switch(
+                    "glass",
+                    v.glass,
+                    Self::tap(cx, move |view, cx| view.change(cx, |a| a.glass = !a.glass)),
+                ),
+            ),
+            row(
+                "候補の横に読みを出す",
+                "同じ読みの漢字が多いときに区別しやすくする",
+                controls::switch(
+                    "reading",
+                    v.reading,
+                    Self::tap(cx, move |view, cx| {
+                        view.change(cx, |a| a.reading = !a.reading)
+                    }),
+                ),
+            ),
+            group("動き"),
+            row(
+                "なめらかな動き",
+                "候補ウィンドウなどの動きをなめらかにする",
+                controls::switch(
+                    "smooth",
+                    v.smooth,
+                    Self::tap(cx, move |view, cx| {
+                        view.change(cx, |a| a.smooth = !a.smooth)
+                    }),
+                ),
+            ),
+        ]
+    }
+
+    fn input(&self) -> Vec<AnyElement> {
+        let off = |id: &'static str, items: &[&'static str]| {
+            controls::segmented(id, items.iter().map(|i| (*i, None)).collect(), 0)
+        };
+        vec![
+            controls::notice(NOT_YET),
+            group("入力モード"),
+            row(
+                "起動時の入力モード",
+                "",
+                off("initial-mode", &["ひらがな", "英数"]),
+            ),
+            row(
+                "入力方式",
+                "「ka」で「か」、「kya」で「きゃ」のように入力する",
+                off("method", &["ローマ字", "かな入力"]),
+            ),
+            group("文字の扱い"),
+            row("スペース", "", off("space", &["全角", "半角"])),
+            row(
+                "句読点",
+                "",
+                off("punctuation", &["、。", "，．", "、．", "，。"]),
+            ),
+            row("括弧と記号", "", off("symbols", &["全角", "半角"])),
+            row(
+                "「n」を単独で入れたとき「ん」にする",
+                "「nn」と打たなくても、次の文字で「ん」になる",
+                controls::switch("lone-n", true, None),
+            ),
+        ]
+    }
+
+    fn conversion(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let c = self.settings.conversion;
+        vec![
+            controls::notice(
+                "ライブ変換と予測変換のオン・オフは、保存のしくみが入るまで、この画面の中だけで切り替わります(エンジンにはまだ届きません)。",
+            ),
+            group("変換のしかた"),
+            row(
+                "ライブ変換",
+                "打っている途中の読みを、変換して見せる",
+                controls::switch(
+                    "live",
+                    c.live,
+                    Self::tap(cx, |view, cx| {
+                        view.settings.conversion.live = !view.settings.conversion.live;
+                        view.commit(cx);
+                    }),
+                ),
+            ),
+            row(
+                "予測変換",
+                "入力中に、変換候補と、読みの続きの予測を出す",
+                controls::switch(
+                    "prediction",
+                    c.prediction,
+                    Self::tap(cx, |view, cx| {
+                        view.settings.conversion.prediction = !view.settings.conversion.prediction;
+                        view.commit(cx);
+                    }),
+                ),
+            ),
+            controls::notice(NOT_YET),
+            group("候補の並べ方"),
+            row(
+                "並べ替え",
+                "言語モデルは、前後の語のつながりで、自然な候補を先に出す",
+                controls::segmented("order", vec![("辞書の順", None), ("言語モデル", None)], 1),
+            ),
+            row(
+                "不自然な候補の抑え方",
+                "強くすると、まれな変換が出にくくなる",
+                controls::static_slider(5., 0., 10.),
+            ),
+            group("確定のしかた"),
+            row(
+                "Enter で、先頭の候補に変換して確定する",
+                "オフのときは、変換せずに、読みのまま確定する(既定はオフ)",
+                controls::switch("enter-convert", false, None),
+            ),
+            row(
+                "文節の区切りを、変換前に見せる",
+                "",
+                controls::switch("show-clauses", false, None),
+            ),
+        ]
+    }
+
+    fn dictionaries(&self) -> Vec<AnyElement> {
+        let s = &self.status;
+        let mut rows = vec![
+            controls::notice(
+                "辞書のオン・オフと優先順位は、まだ使えません。読み込み中の辞書は、サーバーから取得して表示します。",
+            ),
+            group("読み込み中の辞書パック"),
+        ];
+        if s.dictionaries.is_empty() {
+            rows.push(row(
+                if s.engine_kind == 0 {
+                    "サーバーが停止中のため、取得できません"
+                } else {
+                    "読み込み中の辞書はありません"
+                },
+                "",
+                div(),
+            ));
+        }
+        for (id, name) in &s.dictionaries {
+            rows.push(row(
+                name.clone(),
+                format!("id: {id}"),
+                controls::switch(SharedString::from(format!("dict-{id}")), true, None),
+            ));
+        }
+        rows.push(group("ユーザー辞書"));
+        rows.push(row(
+            "単語を登録する",
+            "読みと表記を足して、自分の言葉を変換できるようにする",
+            Button::new("add-word").label("追加…").disabled(true),
+        ));
+        rows
+    }
+
+    fn learning(&self) -> Vec<AnyElement> {
+        vec![
+            controls::notice(NOT_YET),
+            group("学習"),
+            row(
+                "変換の学習を使う",
+                "選んだ候補を覚えて、次から先に出す",
+                controls::switch("learning", true, None),
+            ),
+            row(
+                "学習した語の数",
+                "",
+                controls::value_text(self.status.learned_words.clone()),
+            ),
+            group("データ"),
+            row(
+                "学習の内容を消す",
+                "学習データは、この PC の中だけに保存される",
+                Button::new("forget").label("消去…").disabled(true),
+            ),
+        ]
+    }
+
+    /// 右に出す、候補ウィンドウの見本(設定の値で変わる)。
+    fn preview(&self) -> impl IntoElement {
+        const SAMPLES: [(&str, &str); 9] = [
+            ("きな粉餅", "きなこもち"),
+            ("きなこもち", "きなこもち"),
+            ("黄な粉餅", "きなこもち"),
+            ("キナコモチ", "きなこもち"),
+            ("きな粉", "きなこ"),
+            ("黄粉", "きなこ"),
+            ("黄粉餅", "きなこもち"),
+            ("キナ粉餅", "きなこもち"),
+            ("きなこ餅", "きなこもち"),
+        ];
+        let w = &self.settings.appearance.candidate_window;
+        let radius = f32::from(w.corner_radius);
+        let font = f32::from(w.font_size);
+        let rows = SAMPLES
+            .iter()
+            .take(usize::from(w.page_size))
+            .enumerate()
+            .map(|(i, (word, reading))| {
+                let first = i == 0;
+                h_flex()
+                    .h(px(font + 12.))
+                    .px(px(8.))
+                    .gap(px(8.))
+                    .rounded(px((radius - 3.).max(0.)))
+                    .text_size(px(font))
+                    .when(first, |r| {
+                        r.bg(theme::accent()).text_color(theme::on_accent())
+                    })
+                    .child(
+                        div()
+                            .w(px(14.))
+                            .text_size(px(11.))
+                            .opacity(0.7)
+                            .child(format!("{}", i + 1)),
+                    )
+                    .child(div().flex_1().child(*word))
+                    .when(w.show_reading, |r| {
+                        r.child(div().text_size(px(11.)).opacity(0.7).child(*reading))
+                    })
+            });
+        v_flex()
+            .w(px(320.))
+            .flex_none()
+            .p(px(16.))
+            .gap(px(14.))
+            .bg(theme::preview_bg())
+            .child(
+                div()
+                    .text_size(px(12.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(theme::text_sub())
+                    .child("見本"),
+            )
+            .child(
+                h_flex()
+                    .px(px(10.))
+                    .py(px(8.))
+                    .rounded(px(6.))
+                    .bg(theme::card())
+                    .child("今日は")
+                    .child(
+                        div()
+                            .border_b_2()
+                            .border_color(theme::accent())
+                            .child("きなこもち"),
+                    )
+                    .child("を食べた"),
+            )
+            .child(
+                v_flex()
+                    .p(px(4.))
+                    .rounded(px(radius))
+                    .bg(theme::candidate_bg())
+                    .border_1()
+                    .border_color(theme::candidate_border())
+                    .shadow(vec![BoxShadow {
+                        color: theme::candidate_shadow(),
+                        offset: point(px(0.), px(4.)),
+                        blur_radius: px(12.),
+                        spread_radius: px(0.),
+                        inset: false,
+                    }])
+                    .children(rows),
+            )
+            .child(
+                div()
+                    .text_size(px(12.))
+                    .text_color(theme::text_hint())
+                    .child("変更はすぐ反映されます"),
+            )
     }
 
     fn usage(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
@@ -352,12 +798,41 @@ impl SettingsView {
 }
 
 impl Render for SettingsView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // 配色とアクセントの色が変わっていたら、色の一式を作り直す(描く前に)
+        let key = (
+            self.wants_dark(window),
+            self.settings.appearance.accent.clone(),
+        );
+        if self.applied.as_ref() != Some(&key) {
+            theme::set(key.0, &key.1, cx);
+            self.applied = Some(key);
+        }
         let rows = match self.page {
             Page::Home => self.home(cx),
             Page::Usage => self.usage(cx),
+            Page::Appearance => self.appearance(cx),
+            Page::Input => self.input(),
+            Page::Conversion => self.conversion(cx),
+            Page::Dictionaries => self.dictionaries(),
+            Page::Learning => self.learning(),
             Page::About => self.about(),
         };
+        let reset = (self.page == Page::Appearance).then(|| {
+            Button::new("reset-appearance")
+                .label("初期値に戻す")
+                .on_click(cx.listener(|view, _, window, cx| view.reset_appearance(window, cx)))
+        });
+        let list = div()
+            // ページごとの id にして、スクロールの位置を持ち越さない
+            .id(self.page.title())
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .overflow_y_scroll()
+            .px(px(28.))
+            .pb(px(12.))
+            .children(rows);
         h_flex()
             .size_full()
             .items_stretch()
@@ -374,29 +849,38 @@ impl Render for SettingsView {
                     .border_color(theme::border())
                     .rounded_tl(px(8.))
                     .child(
-                        div()
+                        h_flex()
                             .px(px(28.))
-                            .pt(px(20.))
+                            .pt(px(16.))
                             .pb(px(4.))
-                            .text_size(px(20.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(self.page.title()),
+                            .gap(px(12.))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .text_size(px(20.))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(self.page.title()),
+                            )
+                            .child(controls::disabled_search("設定を検索(準備中)"))
+                            .children(reset),
                     )
                     .child(
-                        // ページごとの id にして、スクロールの位置を持ち越さない
-                        div()
-                            .id(self.page.title())
+                        h_flex()
                             .flex_1()
                             .min_h_0()
-                            .overflow_y_scroll()
-                            .px(px(28.))
-                            .pb(px(12.))
-                            .children(rows),
+                            .items_stretch()
+                            .child(list)
+                            .when(self.page == Page::Appearance, |body| {
+                                body.child(self.preview())
+                            }),
                     )
                     .child(self.status_bar()),
             )
     }
 }
+
+/// まだ使えない項目の上に出す、お知らせ。
+const NOT_YET: &str = "この機能はまだ使えません。ここに並べた項目と値は仮の表示で、対応する機能ができたときに設定できるようになります。";
 
 /// まとまりの見出し。
 fn group(text: &'static str) -> AnyElement {
@@ -431,7 +915,12 @@ fn info(label: impl Into<SharedString>, value: impl Into<SharedString>) -> AnyEl
 }
 
 /// 左に名前と説明、右に操作の部品。
-fn row(label: &'static str, sub: &'static str, control: impl IntoElement) -> AnyElement {
+fn row(
+    label: impl Into<SharedString>,
+    sub: impl Into<SharedString>,
+    control: impl IntoElement,
+) -> AnyElement {
+    let sub: SharedString = sub.into();
     h_flex()
         .min_h(px(if sub.is_empty() { 34. } else { 52. }))
         .px(px(10.))
@@ -441,7 +930,7 @@ fn row(label: &'static str, sub: &'static str, control: impl IntoElement) -> Any
         .child(
             v_flex()
                 .flex_1()
-                .child(label)
+                .child(label.into())
                 .when(!sub.is_empty(), |texts| {
                     texts.child(
                         div()

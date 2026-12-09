@@ -2,21 +2,40 @@
 
 use std::path::{Path, PathBuf};
 
-/// この試作にあるページ。
+/// 設定画面のページ(Slint 版と同じ並び)。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Page {
     Home,
     Usage,
+    Appearance,
+    Input,
+    Conversion,
+    Dictionaries,
+    Learning,
     About,
 }
 
 impl Page {
-    pub const ALL: [Page; 3] = [Page::Home, Page::Usage, Page::About];
+    pub const ALL: [Page; 8] = [
+        Page::Home,
+        Page::Usage,
+        Page::Appearance,
+        Page::Input,
+        Page::Conversion,
+        Page::Dictionaries,
+        Page::Learning,
+        Page::About,
+    ];
 
     pub fn title(self) -> &'static str {
         match self {
             Page::Home => "ホーム",
             Page::Usage => "使い方",
+            Page::Appearance => "見た目",
+            Page::Input => "入力",
+            Page::Conversion => "変換",
+            Page::Dictionaries => "辞書パック",
+            Page::Learning => "学習",
             Page::About => "KinaMoci について",
         }
     }
