@@ -373,6 +373,24 @@ fn candidate_on_page(selected: usize, position: usize, count: usize) -> Option<u
     (index < count).then_some(index)
 }
 
+/// 変換に入ったときの、1 つの文節の読みと候補(先頭が 1 位)。評価(学習の測り方)のために、`Session` と同じ候補を出す。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConversionClause {
+    pub reading: String,
+    pub candidates: Vec<String>,
+}
+
+/// 読みの全体を変換に入れたときの文節(Space を押したときと同じ区切りと候補)。
+pub fn conversion_clauses(converter: &Converter, reading: &str) -> Vec<ConversionClause> {
+    split_clauses(converter, reading, true)
+        .into_iter()
+        .map(|clause| ConversionClause {
+            reading: clause.reading,
+            candidates: clause.candidates,
+        })
+        .collect()
+}
+
 /// 変換中の、1 つの文節。
 struct Clause {
     /// この文節の読み
