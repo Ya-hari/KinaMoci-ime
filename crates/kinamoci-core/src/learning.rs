@@ -13,6 +13,9 @@
 //! - つながりで印のある表記(同じ前の文節のあと)
 //! - 語で印があり、**その読みで確定した回数の半分より多く使った**表記。ずっと 1 位のまま使っている読みで、
 //!   たまに別の表記を選んでも、上げない
+//! - 語で、**その読みの直近 3 回の確定がすべて同じ**表記。好みが変わったとき、前の回数によらず 3 回で切り替える
+//!
+//! 語の決まりは [`Rule`] で選ぶ。既定は上の 3 つ([`Rule::default`])。
 //!
 //! ここは、覚える・引く・忘れるだけで、ファイルを読み書きしない。
 
@@ -28,15 +31,24 @@ pub const MAX_PAIRS: usize = 20_000;
 pub const FORGET_DAYS: u32 = 180;
 
 /// 語で 1 位に上げる決まり。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Rule {
     /// その読みで確定した全部の回数の、半分より多く使った表記(印があるもの)
-    #[default]
     Majority,
     /// その読みで、直近の `n` 回(`n` は [`MAX_RECENT`] まで)の確定の、半分より多く使った表記
     Recent(usize),
     /// `Majority` か、直近の `n` 回がすべて同じ表記(好みが変わったとき、早く切り替える)
     MajorityOrStreak(usize),
+}
+
+/// 既定の決まりで、「直近の同じ表記」を見る回数。
+pub const DEFAULT_STREAK: usize = 3;
+
+impl Default for Rule {
+    /// 全体の半分より多く、または直近 [`DEFAULT_STREAK`] 回が同じ(docs/learning.md)。
+    fn default() -> Rule {
+        Rule::MajorityOrStreak(DEFAULT_STREAK)
+    }
 }
 
 /// 読みごとに覚えておく、直近の確定の数。
@@ -408,7 +420,7 @@ mod tests {
 
     #[test]
     fn needs_more_than_half_of_commits() {
-        let mut learning = Learning::new();
+        let mut learning = Learning::with_rule(Rule::Majority);
         learning.record(None, &[c("きしゃ", "汽車", false)], 1);
         learning.record(None, &[c("きしゃ", "汽車", false)], 1);
         // 2 回は 1 位のまま使い、1 回だけ別の表記を選んでも、上げない
@@ -447,6 +459,21 @@ mod tests {
         // 全体の半分より多く、または直近 3 回が同じ: 3 回まで
         assert_eq!(picks_to_switch(Rule::MajorityOrStreak(3), 10), 3);
         assert_eq!(picks_to_switch(Rule::MajorityOrStreak(3), 1), 2);
+    }
+
+    #[test]
+    fn default_rule_switches_in_three_picks() {
+        assert_eq!(Rule::default(), Rule::MajorityOrStreak(DEFAULT_STREAK));
+        let mut learning = Learning::new();
+        for _ in 0..10 {
+            learning.record(None, &[c("きしゃ", "汽車", false)], 1);
+        }
+        for _ in 0..2 {
+            learning.record(None, &[c("きしゃ", "記者", true)], 2);
+            assert_eq!(learning.preferred(None, "きしゃ"), None);
+        }
+        learning.record(None, &[c("きしゃ", "記者", true)], 2);
+        assert_eq!(learning.preferred(None, "きしゃ"), Some("記者"));
     }
 
     #[test]
