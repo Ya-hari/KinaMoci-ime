@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.2.0](https://github.com/Ya-hari/KinaMoci-ime/compare/v0.1.2...v0.2.0) (2026-12-09)
+
+
+### 追加
+
+* ライブ変換の土台として、長い入力の前の文節を固定する ([#74](https://github.com/Ya-hari/KinaMoci-ime/issues/74)) ([110be1a](https://github.com/Ya-hari/KinaMoci-ime/commit/110be1aeb68a0e7a086ae40922efe0724ed8c4d1))
+* 予測変換の部品と、その測り方を足す ([#82](https://github.com/Ya-hari/KinaMoci-ime/issues/82)) ([995be0c](https://github.com/Ya-hari/KinaMoci-ime/commit/995be0c8afa300f54d317bc0e1c51889f480ffcb))
+
 ## [0.1.2](https://github.com/Ya-hari/KinaMoci-ime/compare/v0.1.1...v0.1.2) (2026-12-09)
 
 
