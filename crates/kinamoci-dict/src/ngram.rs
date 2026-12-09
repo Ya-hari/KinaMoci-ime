@@ -29,6 +29,7 @@
 use std::collections::HashMap;
 use std::ops::Range;
 use std::path::Path;
+use std::sync::OnceLock;
 
 use crate::bytes::{u32_at, u64_at};
 use crate::container::{ContainerHeader, ContainerWriter};
@@ -59,6 +60,20 @@ const TAG_TRIGRAM: [u8; 4] = *b"TRIG";
 const TAG_UNK_TYPES: [u8; 4] = *b"UNKT";
 
 const ENTRY_SIZE: usize = 12;
+
+fn reading_bytes<'a>(vocab: &'a [u8], word: &IndexedWord) -> &'a [u8] {
+    let from = word.start as usize + word.surface as usize + 1;
+    &vocab[from..from + word.reading as usize]
+}
+
+fn vocab_word<'a>(vocab: &'a [u8], word: &IndexedWord) -> Option<VocabWord<'a>> {
+    let start = word.start as usize;
+    Some(VocabWord {
+        surface: std::str::from_utf8(&vocab[start..start + word.surface as usize]).ok()?,
+        reading: std::str::from_utf8(reading_bytes(vocab, word)).ok()?,
+        id: word.id,
+    })
+}
 
 /// 2語の鍵。
 pub fn key2(a: u32, b: u32) -> u64 {
@@ -201,6 +216,37 @@ pub struct NgramModel {
     unk_types: u64,
     /// `表記<TAB>読み` → ID
     vocab: HashMap<Box<str>, u32>,
+    /// `VOCB` セクションの場所
+    vocab_range: Range<usize>,
+    /// 語を、読みの順に並べたもの(予測で使う。初めて使うときに作る)
+    reading_index: OnceLock<ReadingIndex>,
+}
+
+struct ReadingIndex {
+    /// 読みの順
+    words: Vec<IndexedWord>,
+    /// ID → `words` の中の位置(索引にない ID は `u32::MAX`)
+    positions: Vec<u32>,
+}
+
+/// 読みの索引の 1 語。文字は `VOCB` の中を指す(文字列を持たないので、小さい)。
+#[derive(Clone, Copy)]
+struct IndexedWord {
+    /// `VOCB` の中の、行の始まり
+    start: u32,
+    /// 表記の長さ(バイト)
+    surface: u16,
+    /// 読みの長さ(バイト)
+    reading: u16,
+    id: u32,
+}
+
+/// 語彙の 1 語。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct VocabWord<'a> {
+    pub surface: &'a str,
+    pub reading: &'a str,
+    pub id: u32,
 }
 
 impl NgramModel {
@@ -233,7 +279,7 @@ impl NgramModel {
             }
         };
 
-        let vocab_text = std::str::from_utf8(&bytes[vocab_range])
+        let vocab_text = std::str::from_utf8(&bytes[vocab_range.clone()])
             .map_err(|_| DictError::format("VOCB が UTF-8 ではありません"))?;
         let mut vocab = HashMap::new();
         let mut count = 0;
@@ -263,7 +309,104 @@ impl NgramModel {
             trigrams,
             unk_types,
             vocab,
+            vocab_range,
+            reading_index: OnceLock::new(),
         })
+    }
+
+    fn index(&self) -> &ReadingIndex {
+        self.reading_index.get_or_init(|| {
+            let vocab = &self.bytes()[self.vocab_range.clone()];
+            let mut words = Vec::with_capacity(self.vocab_len());
+            let mut start = 0;
+            for (id, line) in vocab.split(|&b| b == b'\n').enumerate() {
+                let at = start;
+                start += line.len() + 1;
+                // `<unk>`・`<s>`・`</s>` と、読みのない行は、入れない
+                let Some(tab) = line.iter().position(|&b| b == b'\t') else {
+                    continue;
+                };
+                let (Ok(at), Ok(surface), Ok(reading)) = (
+                    u32::try_from(at),
+                    u16::try_from(tab),
+                    u16::try_from(line.len() - tab - 1),
+                ) else {
+                    continue;
+                };
+                if reading > 0 {
+                    words.push(IndexedWord {
+                        start: at,
+                        surface,
+                        reading,
+                        id: id as u32,
+                    });
+                }
+            }
+            words.sort_unstable_by(|a, b| {
+                reading_bytes(vocab, a)
+                    .cmp(reading_bytes(vocab, b))
+                    .then(a.id.cmp(&b.id))
+            });
+            let mut positions = vec![u32::MAX; self.vocab_len()];
+            for (position, w) in words.iter().enumerate() {
+                if let Some(slot) = positions.get_mut(w.id as usize) {
+                    *slot = position as u32;
+                }
+            }
+            ReadingIndex { words, positions }
+        })
+    }
+
+    /// 読みの索引を、先に作る(作るのに時間がかかるので、使う前に裏で呼ぶ)。
+    pub fn prepare_reading_index(&self) {
+        self.index();
+    }
+
+    /// 読みが `prefix` で始まる語(読みの順)。
+    pub fn words_with_reading_prefix<'a>(
+        &'a self,
+        prefix: &'a str,
+    ) -> impl Iterator<Item = VocabWord<'a>> {
+        let vocab = &self.bytes()[self.vocab_range.clone()];
+        let index = &self.index().words;
+        let from = index.partition_point(|w| reading_bytes(vocab, w) < prefix.as_bytes());
+        index[from..]
+            .iter()
+            .take_while(move |w| reading_bytes(vocab, w).starts_with(prefix.as_bytes()))
+            .filter_map(move |w| vocab_word(vocab, w))
+    }
+
+    /// `v` のすぐあとに出たことのある語の ID と、2-gram の確率 α2(2-gram にあるもの)。
+    pub fn successors(&self, v: u32) -> impl Iterator<Item = (u32, f32)> {
+        let bytes = &self.bytes()[self.bigrams.clone()];
+        let count = bytes.len() / ENTRY_SIZE;
+        let first = key2(v, 0);
+        let (mut lo, mut hi) = (0, count);
+        while lo < hi {
+            let mid = (lo + hi) / 2;
+            if u64_at(bytes, mid * ENTRY_SIZE).is_some_and(|k| k < first) {
+                lo = mid + 1;
+            } else {
+                hi = mid;
+            }
+        }
+        (lo..count)
+            .map_while(move |i| {
+                let at = i * ENTRY_SIZE;
+                let key = u64_at(bytes, at)?;
+                let alpha = f32::from_bits(u32_at(bytes, at + 8)?);
+                Some((key, alpha))
+            })
+            .take_while(move |(key, _)| key >> 21 == u64::from(v))
+            .map(|(key, alpha)| ((key & ((1 << 21) - 1)) as u32, alpha))
+    }
+
+    /// ID の語の、表記と読み。`<unk>` などの特別な語と、範囲の外は `None`。
+    pub fn word(&self, id: u32) -> Option<VocabWord<'_>> {
+        let index = self.index();
+        let position = *index.positions.get(id as usize)?;
+        let word = index.words.get(position as usize)?;
+        vocab_word(&self.bytes()[self.vocab_range.clone()], word)
     }
 
     /// `<unk>` にした語の種類の数。
