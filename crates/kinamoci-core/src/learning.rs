@@ -6,8 +6,13 @@
 //! - つながり: 前の文節の表記と読み、今の文節の読みと表記
 //!
 //! 利用者が候補を動かして選んだもの(`chosen`)には「選んだ印」を付ける。印は、同じ読み(つながりなら、同じ前の文節と読み)
-//! で 1 つだけで、別の語を選ぶと、そちらに移る。印のある語を、次から 1 位に出す([`Learning::promote`])。
-//! 1 位のまま確定したものは、回数だけを数える(予測の材料)。
+//! で 1 つだけで、別の語を選ぶと、そちらに移る。1 位のまま確定したものは、回数だけを数える。
+//!
+//! 次から 1 位に出す([`Learning::promote`])のは、次のどちらか。
+//!
+//! - つながりで印のある表記(同じ前の文節のあと)
+//! - 語で印があり、**その読みで確定した回数の半分より多く使った**表記。ずっと 1 位のまま使っている読みで、
+//!   たまに別の表記を選んでも、上げない
 //!
 //! ここは、覚える・引く・忘れるだけで、ファイルを読み書きしない。
 
@@ -39,7 +44,7 @@ pub struct Learned {
     pub count: u32,
     /// 最後に使った日(1970-01-01 からの日数)
     pub day: u32,
-    /// 選んだ印。次から 1 位に出す
+    /// 選んだ印(その読みで、最後に利用者が選んだ表記)
     pub chosen: bool,
     /// 最後に使った順番(大きいほど新しい)。上限を超えたときに、小さいものから消す
     seq: u64,
@@ -131,7 +136,7 @@ impl Learning {
     }
 
     /// 読み `reading` の文節で、1 位に出す表記。前の文節(表記, 読み)のつながりで選んだものを先に、
-    /// なければ、その読みで選んだもの。どちらもなければ `None`。
+    /// なければ、その読みで選んだもののうち、確定した回数の半分より多く使ったもの。どちらもなければ `None`。
     pub fn preferred(&self, prev: Option<(&str, &str)>, reading: &str) -> Option<&str> {
         if let Some((prev_surface, prev_reading)) = prev {
             let key = (
@@ -143,7 +148,7 @@ impl Learning {
                 return Some(found);
             }
         }
-        self.words.get(reading).and_then(|list| chosen(list))
+        self.words.get(reading).and_then(|list| majority(list))
     }
 
     /// 候補の一覧で、[`Learning::preferred`] の表記を先頭に動かす。候補になければ、何もしない。動かしたら true。
@@ -243,6 +248,14 @@ fn chosen(list: &[Learned]) -> Option<&str> {
     list.iter().find(|l| l.chosen).map(|l| l.surface.as_str())
 }
 
+/// 印があり、その読みで確定した回数の半分より多く使った表記。
+fn majority(list: &[Learned]) -> Option<&str> {
+    let total: u64 = list.iter().map(|l| u64::from(l.count)).sum();
+    list.iter()
+        .find(|l| l.chosen && u64::from(l.count) * 2 > total)
+        .map(|l| l.surface.as_str())
+}
+
 /// `keep` が偽のものを消して、消した数を返す。空になった鍵も消す。
 fn retain_all<K: Eq + std::hash::Hash>(
     map: &mut HashMap<K, Vec<Learned>>,
@@ -312,14 +325,21 @@ mod tests {
     }
 
     #[test]
-    fn latest_choice_wins() {
+    fn needs_more_than_half_of_commits() {
         let mut learning = Learning::new();
-        learning.record(None, &[c("きしゃ", "記者", true)], 1);
-        learning.record(None, &[c("きしゃ", "帰社", true)], 2);
-        assert_eq!(learning.preferred(None, "きしゃ"), Some("帰社"));
-        // 1 位(帰社)のまま確定しても、印は動かない
-        learning.record(None, &[c("きしゃ", "帰社", false)], 3);
-        assert_eq!(learning.preferred(None, "きしゃ"), Some("帰社"));
+        learning.record(None, &[c("きしゃ", "汽車", false)], 1);
+        learning.record(None, &[c("きしゃ", "汽車", false)], 1);
+        // 2 回は 1 位のまま使い、1 回だけ別の表記を選んでも、上げない
+        learning.record(None, &[c("きしゃ", "記者", true)], 2);
+        assert_eq!(learning.preferred(None, "きしゃ"), None);
+        // ちょうど半分でも、上げない
+        learning.record(None, &[c("きしゃ", "記者", true)], 3);
+        assert_eq!(learning.preferred(None, "きしゃ"), None);
+        learning.record(None, &[c("きしゃ", "記者", true)], 4);
+        assert_eq!(learning.preferred(None, "きしゃ"), Some("記者"));
+        // 上がったあと、1 位のまま確定しても、そのまま
+        learning.record(None, &[c("きしゃ", "記者", false)], 5);
+        assert_eq!(learning.preferred(None, "きしゃ"), Some("記者"));
     }
 
     #[test]
@@ -331,7 +351,9 @@ mod tests {
             1,
         );
         learning.record(None, &[c("きしゃ", "汽車", true)], 2);
+        learning.record(None, &[c("きしゃ", "汽車", true)], 3);
         assert_eq!(learning.preferred(None, "きしゃ"), Some("汽車"));
+        // つながりは、回数の割合を見ず、選んだ表記を使う
         assert_eq!(
             learning.preferred(Some(("新聞", "しんぶん")), "きしゃ"),
             Some("記者")
