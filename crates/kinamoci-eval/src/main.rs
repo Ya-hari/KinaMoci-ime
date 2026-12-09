@@ -19,6 +19,7 @@ mod memory;
 mod metrics;
 mod testset;
 mod timing;
+mod typing;
 
 use std::collections::{BTreeMap, HashMap};
 use std::error::Error;
@@ -126,6 +127,23 @@ struct Cli {
     /// `--timing` で、遅い順に出す件数
     #[arg(long, default_value_t = 10)]
     timing_slowest: usize,
+
+    /// 読みを 1 文字ずつ打ったことにして、ライブ変換の固定(長い入力の前の文節を固定する)を測る。
+    /// 正解率の表は出さない。読みや表記も出さない
+    #[arg(long)]
+    typing: bool,
+
+    /// `--typing` で、固定していない読みがこの文字数を超えたら固定する
+    #[arg(long, default_value_t = kinamoci_core::live::FIX_OVER)]
+    typing_fix_over: usize,
+
+    /// `--typing` で、固定せずに残す末尾の文節の数
+    #[arg(long, default_value_t = kinamoci_core::live::KEEP_CLAUSES)]
+    typing_keep: usize,
+
+    /// `--typing` で、続くこの数の問題をつないで、長い入力にする
+    #[arg(long, default_value_t = 1)]
+    typing_join: usize,
 
     /// メモリの内訳(ヒープ等・mmap したファイル)を、言語モデルを開く前後と、評価のあとに出す(Linux)
     #[arg(long)]
@@ -347,6 +365,20 @@ fn main() -> Result<(), Box<dyn Error>> {
             }
         );
         run_timing(&cli, &converter, model.as_ref(), &cases);
+        return Ok(());
+    }
+    if cli.typing {
+        if let Some(model) = model {
+            let weight = cli.lm_weight.last().copied().unwrap_or(1.0);
+            if !converter.attach_language_model(model, weight) {
+                return Err("言語モデルを使えません".into());
+            }
+        }
+        let cases = typing::join(&cases, cli.typing_join);
+        print!(
+            "{}",
+            typing::report(&converter, &cases, cli.typing_fix_over, cli.typing_keep)
+        );
         return Ok(());
     }
     // 重みを複数渡されたら、最後以外は表だけを出す(dev で重みを比べるため)
