@@ -13,9 +13,12 @@ import { DictionariesPage } from "pages/dictionaries-page.slint";
 import { LearningPage } from "pages/learning-page.slint";
 import { UsagePage } from "pages/usage-page.slint";
 import { AboutPage } from "pages/about-page.slint";
+import { UninstallWindow } from "uninstall.slint";
 
 // Rust 側(src/ui_bridge.rs)が、設定や状態を読み書きするために使う
 export { Ui }
+// 解除の画面(src/uninstall.rs)
+export { UninstallWindow }
 
 // 全体の組み立てだけ。サイドバーとメインが一体で、右にプレビュー、下にステータスバー。
 export component App inherits Window {

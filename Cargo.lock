@@ -2584,6 +2584,7 @@ dependencies = [
  "kinamoci-ipc",
  "slint",
  "slint-build",
+ "windows",
 ]
 
 [[package]]

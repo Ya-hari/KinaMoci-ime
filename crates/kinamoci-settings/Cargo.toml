@@ -14,6 +14,17 @@ kinamoci-ipc.workspace = true
 # 最新の 1.x を使う(Rust 1.95 以上が要る。ワークスペースの MSRV が 1.95)。
 slint = "1"
 
+# 解除の結果のメッセージと、解除の画面に入力メソッドを読み込ませないため(src/uninstall.rs)
+[target.'cfg(windows)'.dependencies.windows]
+version = "0.62"
+features = [
+    "Win32_Storage_FileSystem",
+    "Win32_UI_HiDpi",
+    "Win32_UI_Input_Ime",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+]
+
 [build-dependencies]
 slint-build = "1"
 # 版の情報(プロパティの「詳細」)を埋め込む(build.rs)

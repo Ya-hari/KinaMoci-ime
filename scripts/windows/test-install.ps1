@@ -51,7 +51,11 @@ function Get-KinaMociRegistration {
     return [pscustomobject]@{ Com = [bool]$dll; Tip = [bool]$dll; DllPath = $dll; DllExists = [bool]($dll -and (Test-Path -LiteralPath $dll)); Threading = 'Apartment'; Profile = [bool]$dll; Categories = [bool]$dll; Complete = [bool]$dll }
 }
 function Invoke-Regsvr32([string]$dllPath, [switch]$Unregister) {
-    if ($Unregister) { Remove-Item -LiteralPath $StateFile -ErrorAction SilentlyContinue; return 0 }
+    if ($Unregister) {
+        if ($env:KINAMOCI_TEST_UNREGISTER_FAILS) { return 5 }
+        Remove-Item -LiteralPath $StateFile -ErrorAction SilentlyContinue
+        return 0
+    }
     if ($env:KINAMOCI_TEST_REGSVR_FAILS) { return 5 }
     Set-Content -LiteralPath $StateFile -Value $dllPath -Encoding UTF8
     return 0
@@ -89,13 +93,13 @@ function Install-Package([string[]]$extra = @()) {
 function Get-Reports { return @($script:output -split "`r?`n" | Where-Object { $_ -match '^##(STEP|WARN|ERROR) ' }) -join ', ' }
 function Get-Details { return @($script:output -split "`r?`n" | Where-Object { $_ -match '^##(LOG|DATA) ' } | ForEach-Object { $_ -replace '^##', '' }) -join ', ' }
 
-# 「アプリと機能」の項目の UninstallString を、そのまま使う(-Pause を除くと、入力を待たない)
-function Uninstall-FromEntry([string[]]$extra = @(), [string]$stdin = $null, [switch]$KeepPause) {
+# 「アプリと機能」の項目の UninstallString は、設定画面の解除のモード。テストの exe は偽物なので、
+# それが動かすもの(インストール先の uninstall.ps1)を、直接動かす
+function Uninstall-FromEntry([string[]]$extra = @()) {
     $command = (Get-ItemProperty "$testKey\Uninstall").UninstallString
-    if ($command -notmatch '^"[^"]+" -NoProfile -ExecutionPolicy Bypass -File "([^"]+)" -Clean -Pause$') { throw "unexpected UninstallString: $command" }
-    $a = @('-File', $Matches[1], '-Clean')
-    if ($KeepPause) { $a += '-Pause' }
-    return Invoke-Child ($a + $extra) $stdin
+    if ($command -notmatch '^"([^"]+\\kinamoci-settings\.exe)" --uninstall --lang (ja|en)$') { throw "unexpected UninstallString: $command" }
+    $root = Split-Path -Parent (Split-Path -Parent $Matches[1])
+    return Invoke-Child (@('-File', (Join-Path $root 'scripts\uninstall.ps1'), '-Clean') + $extra)
 }
 
 try {
@@ -131,6 +135,13 @@ try {
     Remove-Item Env:KINAMOCI_TEST_REGSVR_FAILS
 
     Write-Host '== 登録'
+    $oldCopy = Join-Path $tmp 'KinaMoci-uninstall-1-2'
+    New-Item -ItemType Directory -Force $oldCopy | Out-Null
+    Set-Content -LiteralPath (Join-Path $oldCopy 'kinamoci-settings.exe') -Value 'old' -Encoding ASCII
+    $env:KINAMOCI_TEST_UNELEVATED = '1'
+    Check ((Install-Package @('-Report')) -eq 0) '昇格して登録'
+    Remove-Item Env:KINAMOCI_TEST_UNELEVATED
+    Check (-not (Test-Path -LiteralPath $oldCopy)) '前の解除で残ったコピーを消す'
     $code = Install-Package
     Check ($code -eq 0) "終了コード 0($code)"
     if ($code -ne 0) { Write-Host $script:output }
@@ -151,13 +162,13 @@ try {
 
     Write-Host '== 戻り先の入力メソッドがないときは、解除しない'
     $env:KINAMOCI_TEST_NO_OTHER_IME = '1'
-    $code = Uninstall-FromEntry -KeepPause -stdin ''
+    $code = Uninstall-FromEntry
     Check ($code -eq 1) "終了コード 1($code)"
     Check ((Test-Path "$testKey\Uninstall") -and (Test-Path -LiteralPath (Join-Path $installRoot 'data'))) '何も消さない'
     Remove-Item Env:KINAMOCI_TEST_NO_OTHER_IME
 
     Write-Host '== 「アプリと機能」から解除(インストール先のスクリプトが、自分のフォルダを消す)'
-    $code = Uninstall-FromEntry -KeepPause -stdin ''
+    $code = Uninstall-FromEntry
     Check ($code -eq 0) "終了コード 0($code)"
     if ($code -ne 0) { Write-Host $script:output }
     Check (-not (Test-Path "$testKey\Uninstall")) '項目が消えた'
@@ -235,9 +246,58 @@ try {
     Write-Host '== 解除で、インストールの記録も消える'
     Check ((Uninstall-FromEntry) -eq 0) '解除'
     Check (-not (Test-Path -LiteralPath $installRoot)) 'インストール先が消えた'
+
+    # 解除の結果(注意と失敗の理由)だけを見る
+    function Get-Outcome { return @($script:output -split "`r?`n" | Where-Object { $_ -match '^##(WARN|ERROR) ' }) -join ', ' }
+    Write-Host '== 窓を出さない解除(昇格した側の結果を受け取る)'
+    Check ((Install-Package @('-Language', 'en')) -eq 0) '登録'
+    Check ((Get-ItemProperty "$testKey\Uninstall").UninstallString -match ' --uninstall --lang en$') '解除の言語は、インストールの言語'
+    $env:KINAMOCI_TEST_UNELEVATED = '1'
+    $env:KINAMOCI_TEST_UAC_CANCELLED = '1'
+    $code = Uninstall-FromEntry @('-Report')
+    Check (($code -eq 1) -and ((Get-Outcome) -eq '##ERROR uac')) "管理者の確認を断った($code): $(Get-Outcome)"
+    Check (Test-Path -LiteralPath (Join-Path $tmp 'registered.txt')) '登録は残る'
+    Remove-Item Env:KINAMOCI_TEST_UAC_CANCELLED
+    $env:KINAMOCI_TEST_NO_OTHER_IME = '1'
+    $code = Uninstall-FromEntry @('-Report')
+    Check (($code -eq 1) -and ((Get-Outcome) -eq '##ERROR noime')) "戻り先がない($code): $(Get-Outcome)"
+    Remove-Item Env:KINAMOCI_TEST_NO_OTHER_IME
+    $env:KINAMOCI_TEST_UNREGISTER_FAILS = '1'
+    $code = Uninstall-FromEntry @('-Report')
+    Check (($code -eq 1) -and ((Get-Outcome) -eq '##ERROR register')) "登録が残った($code): $(Get-Outcome)"
+    Remove-Item Env:KINAMOCI_TEST_UNREGISTER_FAILS
+    $code = Uninstall-FromEntry @('-Report')
+    Check (($code -eq 0) -and ((Get-Outcome) -eq '')) "解除($code): $(Get-Outcome)"
+    Check (-not (Test-Path -LiteralPath $installRoot)) 'インストール先が消えた(解除の記録も残らない)'
+    Check (Test-Path -LiteralPath (Join-Path $tmp 'KinaMoci-uninstall.log')) '本人の記録は残る'
+    $details = @($script:output -split "`r?`n" | Where-Object { $_ -match '^##(STEP|LOG) ' } | ForEach-Object { $_ -replace '^##', '' }) -join ', '
+    foreach ($line in 'STEP check, LOG check-ime', 'STEP admin, LOG admin-ok, STEP unregister, LOG unregistered', 'STEP remove, LOG shortcuts-removed', 'LOG removed data', 'LOG entry-removed', 'STEP verify, LOG selected-ok') {
+        Check ($details.Contains($line)) "記録の欄: $line"
+    }
+    if ($script:failed) { Write-Host $details }
+
+    Write-Host '== 窓を出さない解除で、使用中のファイルがある'
+    $env:KINAMOCI_TEST_UNELEVATED = $null
+    Check ((Install-Package) -eq 0) '登録'
+    $dll = Get-Content -LiteralPath (Join-Path $tmp 'registered.txt') -TotalCount 1
+    $stream = [IO.File]::Open($dll, 'Open', 'Read', 'None')
+    try {
+        $env:KINAMOCI_TEST_UNELEVATED = '1'
+        $code = Uninstall-FromEntry @('-Report')
+        Check (($code -eq 0) -and ((Get-Outcome) -eq '##WARN leftover')) "注意を伝える($code): $(Get-Outcome)"
+        Check ($script:output -match '\[admin\]') '記録に、昇格した側の分も入る'
+    } finally { $stream.Dispose() }
+    Remove-Item Env:KINAMOCI_TEST_UNELEVATED
+
+    Write-Host '== 設定画面がないときの「アンインストール」は、PowerShell'
+    Remove-Item -LiteralPath (Join-Path $pkg 'bin\kinamoci-settings.exe')
+    Check ((Install-Package) -eq 0) '登録'
+    $command = (Get-ItemProperty "$testKey\Uninstall").UninstallString
+    Check ($command -match '^"[^"]+" -NoProfile -ExecutionPolicy Bypass -File "([^"]+)" -Clean -Pause$') '-Clean -Pause'
+    Check ((Invoke-Child @('-File', $Matches[1], '-Clean', '-Pause') '') -eq 0) '解除できる'
 }
 finally {
-    Remove-Item Env:KINAMOCI_TEST_ROOT, Env:KINAMOCI_TEST_KEY, Env:KINAMOCI_TEST_REGSVR_FAILS, Env:KINAMOCI_TEST_NO_OTHER_IME, Env:KINAMOCI_TEST_UNELEVATED, Env:KINAMOCI_TEST_UAC_CANCELLED -ErrorAction SilentlyContinue
+    Remove-Item Env:KINAMOCI_TEST_ROOT, Env:KINAMOCI_TEST_KEY, Env:KINAMOCI_TEST_REGSVR_FAILS, Env:KINAMOCI_TEST_NO_OTHER_IME, Env:KINAMOCI_TEST_UNELEVATED, Env:KINAMOCI_TEST_UAC_CANCELLED, Env:KINAMOCI_TEST_UNREGISTER_FAILS -ErrorAction SilentlyContinue
     Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue
     Remove-Item -Path $testKey -Recurse -Force -ErrorAction SilentlyContinue
 }

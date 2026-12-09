@@ -1,0 +1,80 @@
+// 解除の画面(kinamoci-settings.exe --uninstall)。上に今の段階、進み具合、下に記録の欄。中身は src/uninstall.rs が入れる。
+import { ListView } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import { Button } from "components/button.slint";
+
+export component UninstallWindow inherits Window {
+    title: "KinaMoci";
+    // 窓の左上とタスクバーのアイコン(kinamoci.ico と同じ絵。ビルドのときに埋め込まれる)
+    icon: @image-url("../../../assets/brand/icons/kinamoci-64.png");
+    preferred-width: 560px;
+    preferred-height: 400px;
+    min-width: 420px;
+    min-height: 300px;
+    background: Theme.main;
+    default-font-family: "Yu Gothic UI";
+
+    in property <string> headline;
+    in property <float> progress;
+    in property <[string]> lines;
+    in property <string> close-text;
+    // 解除が終わるまで、閉じられない
+    in property <bool> finished;
+    callback dismiss();
+
+    VerticalLayout {
+        padding: 16px;
+        spacing: 10px;
+        Text {
+            text: root.headline;
+            font-size: 15px;
+            font-weight: 600;
+            color: Theme.text;
+            wrap: word-wrap;
+        }
+        Rectangle {
+            height: 8px;
+            border-radius: 4px;
+            background: Theme.field-hover;
+            Rectangle {
+                x: 0;
+                width: parent.width * clamp(root.progress, 0, 1);
+                border-radius: parent.border-radius;
+                background: Theme.accent;
+            }
+        }
+        Rectangle {
+            vertical-stretch: 1;
+            border-width: 1px;
+            border-color: Theme.border;
+            border-radius: Theme.radius-medium;
+            background: Theme.control-face;
+            list := ListView {
+                x: 8px;
+                y: 6px;
+                width: parent.width - 12px;
+                height: parent.height - 12px;
+                // 新しい行が見えるように、いちばん下まで送る
+                changed content-height => {
+                    self.content-y = min(0px, self.visible-height - self.content-height);
+                }
+                for line in root.lines: Text {
+                    width: list.visible-width - 8px;
+                    text: line;
+                    font-size: 12px;
+                    color: Theme.text;
+                    wrap: word-wrap;
+                }
+            }
+        }
+        HorizontalLayout {
+            alignment: end;
+            Button {
+                text: root.close-text;
+                primary: true;
+                enabled: root.finished;
+                clicked => { root.dismiss(); }
+            }
+        }
+    }
+}
