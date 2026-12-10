@@ -942,3 +942,57 @@ fn repeated_timeouts_fall_back_to_the_normal_delays() {
     b.send_key(&key('k'));
     assert!(b.is_remote());
 }
+
+fn shift_space() -> KeyEvent {
+    KeyEvent::with(
+        Key::Space,
+        Modifiers {
+            shift: true,
+            ..Modifiers::default()
+        },
+    )
+}
+
+/// 入力していないときの Space の結果(受け取ったか、確定した文字)。
+fn idle_space(b: &mut Backend<FakeConnector>, event: &KeyEvent) -> (bool, Option<String>) {
+    let eaten = b.test_key(event);
+    let out = b.send_key(event);
+    assert_eq!(eaten, out.consumed, "TestKey と SendKey が合っている");
+    assert!(out.preedit.is_none() && !b.is_composing());
+    (out.consumed, out.committed)
+}
+
+#[test]
+fn without_a_server_space_is_full_width_and_shift_space_is_left_to_the_app() {
+    let world = new_world();
+    world.borrow_mut().reachable = false;
+    let mut b = backend(&world);
+    let full = Some("\u{3000}".to_string());
+    assert_eq!(
+        idle_space(&mut b, &KeyEvent::new(Key::Space)),
+        (true, full.clone())
+    );
+    // 半角は、IME が確定せず、アプリに渡す
+    assert_eq!(idle_space(&mut b, &shift_space()), (false, None));
+    // 直接入力では、逆になる
+    b.send_key(&KeyEvent::new(Key::ToggleMode));
+    assert_eq!(
+        idle_space(&mut b, &KeyEvent::new(Key::Space)),
+        (false, None)
+    );
+    assert_eq!(idle_space(&mut b, &shift_space()), (true, full));
+}
+
+#[test]
+fn a_full_width_space_from_the_server_is_committed_without_a_composition() {
+    let world = new_world();
+    let mut b = backend(&world);
+    world.borrow_mut().outputs.push_back(json!({
+        "consumed": true,
+        "committed": "\u{3000}",
+        "preedit": null,
+    }));
+    let out = b.send_key(&KeyEvent::new(Key::Space));
+    assert_eq!(out.committed.as_deref(), Some("\u{3000}"));
+    assert!(out.consumed && out.preedit.is_none() && !b.is_composing());
+}
