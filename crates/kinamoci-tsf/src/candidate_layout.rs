@@ -59,6 +59,9 @@ pub fn shows_reading(text: &str, reading: &str) -> bool {
     !reading.is_empty() && text != reading && !text.chars().all(is_kana)
 }
 
+/// 変換中の窓の下に出す、学習を消すキーの説明。
+pub const FORGET_NOTE: &str = "Ctrl+Delete で学習を消す";
+
 /// 窓の 1 行。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Row {
@@ -79,6 +82,8 @@ pub struct Lines {
     pub separator: Option<usize>,
     /// 下に出す「何番目/全部」
     pub footer: Option<String>,
+    /// 下の左に薄く出す、使えるキーの説明
+    pub key_note: Option<&'static str>,
 }
 
 /// `items` のうち、窓に出す行を決める。`selected` は `items` の添字(`None` は、選んでいない)。
@@ -108,6 +113,8 @@ pub fn lines(items: &[String], selected: Option<usize>, style: Style, page_size:
                 // ページの番号と間違えないように、「候補」を付ける
                 footer: (items.len() > page.len())
                     .then(|| format!("候補 {}/{}", selected + 1, items.len())),
+                // 変換中は、選んでいる候補の学習を消せる
+                key_note: Some(FORGET_NOTE),
             }
         }
         Style::Notice => Lines {
@@ -144,6 +151,7 @@ pub fn lines(items: &[String], selected: Option<usize>, style: Style, page_size:
                 selected,
                 separator: (start > 0 && start < items.len()).then_some(start),
                 footer: None,
+                key_note: None,
             }
         }
     }
@@ -362,5 +370,16 @@ mod tests {
         // 読みがない・表記が読みと同じ
         assert!(!shows_reading("黄粉", ""));
         assert!(!shows_reading("abc", "abc"));
+    }
+
+    #[test]
+    fn only_the_conversion_window_explains_how_to_forget() {
+        let shown = lines(&items(3), Some(0), Style::Conversion, 9);
+        assert_eq!(shown.key_note, Some(FORGET_NOTE));
+        let style = Style::Input {
+            prediction_start: 1,
+        };
+        assert_eq!(lines(&items(3), Some(0), style, 9).key_note, None);
+        assert_eq!(lines(&items(1), None, Style::Notice, 9).key_note, None);
     }
 }

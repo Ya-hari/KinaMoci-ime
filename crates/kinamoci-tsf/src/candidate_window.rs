@@ -268,6 +268,20 @@ struct RowText {
     side: Vec<u16>,
 }
 
+/// 下の 1 行。
+struct Footer {
+    /// 左に出す、キーの説明や知らせ
+    note: Vec<u16>,
+    /// 右に出す「候補 n/N」
+    count: Vec<u16>,
+}
+
+impl Footer {
+    fn is_empty(&self) -> bool {
+        self.note.is_empty() && self.count.is_empty()
+    }
+}
+
 /// 窓の中の並び(画像の座標。左上は、影の余白の分だけ内側)。
 struct Geometry {
     width: i32,
@@ -296,7 +310,7 @@ fn row_texts(lines: &Lines, reading: &str, look: &WindowLook) -> Vec<RowText> {
 }
 
 /// 窓の幅(本体)。いちばん長い行に合わせる。
-fn measure(dc: HDC, fonts: &Fonts, m: &Metrics, rows: &[RowText], footer: &[u16]) -> i32 {
+fn measure(dc: HDC, fonts: &Fonts, m: &Metrics, rows: &[RowText], footer: &Footer) -> i32 {
     let numbered = rows.iter().any(|r| r.number.is_some());
     let mut inner = 0;
     for row in rows {
@@ -310,7 +324,12 @@ fn measure(dc: HDC, fonts: &Fonts, m: &Metrics, rows: &[RowText], footer: &[u16]
         }
         inner = inner.max(width);
     }
-    let footer_width = text_width(dc, fonts.small, footer);
+    let (note, count) = (
+        text_width(dc, fonts.small, &footer.note),
+        text_width(dc, fonts.small, &footer.count),
+    );
+    let gap = if note > 0 && count > 0 { m.hint_gap } else { 0 };
+    let footer_width = note + gap + count;
     if footer_width > 0 {
         inner = inner.max(footer_width + m.left + m.right);
     }
@@ -323,7 +342,7 @@ fn render(
     p: &Palette,
     lines: &Lines,
     rows: &[RowText],
-    footer: &[u16],
+    footer: &Footer,
     body_width: i32,
 ) -> (Geometry, Surface) {
     let footer_height = if footer.is_empty() {
@@ -386,7 +405,7 @@ fn draw_texts(
     p: &Palette,
     lines: &Lines,
     rows: &[RowText],
-    footer: &[u16],
+    footer: &Footer,
     geometry: &Geometry,
 ) {
     let inset = m.border + m.padding;
@@ -443,7 +462,10 @@ fn draw_texts(
     }
     if !footer.is_empty() {
         let y = top + rows.len() as i32 * m.row_height + (m.footer_height - fonts.small_height) / 2;
-        draw_text(dc, footer, right_edge, y, p.sub);
+        draw_text(dc, &footer.count, right_edge, y, p.sub);
+        // SAFETY: `dc` は有効
+        unsafe { SetTextAlign(dc, TA_LEFT | TA_TOP) };
+        draw_text(dc, &footer.note, left + m.left, y, p.sub);
     }
     // SAFETY: 選んだフォントを戻す
     unsafe { SelectObject(dc, old) };
@@ -456,6 +478,8 @@ pub struct CandidateWindow {
     fonts: Fonts,
     /// 縁と影。窓の大きさと色が同じなら、使い回す(毎回の計算を避ける)
     frame: Option<(FrameKey, candidate_paint::Frame)>,
+    /// 次に出すときに、窓の下に出す知らせ(「登録しました」など)
+    message: Option<&'static str>,
 }
 
 /// 縁と影が同じになる条件。
@@ -512,6 +536,11 @@ impl CandidateWindow {
         Ok(hwnd)
     }
 
+    /// 次に出す窓の下に、知らせを出す。`None` なら、出さない。
+    pub fn set_message(&mut self, message: Option<&'static str>) {
+        self.message = message;
+    }
+
     /// 候補を出す。`anchor` は入力中の文字の位置(画面の座標)。`None` なら、位置は変えず、
     /// 出ている窓の中身だけを直す(出ていなければ、出さない)。
     /// `reading` は、変換中の文節の読み(右に薄く出す)。`look` は、設定の見た目。
@@ -544,7 +573,11 @@ impl CandidateWindow {
         let metrics = Metrics::new(look.font_size, look.corner_radius, dpi);
         let palette = candidate_look::palette(is_dark(look.theme), &look.accent);
         let rows = row_texts(&lines, reading, look);
-        let footer = lines.footer.as_deref().map(wide).unwrap_or_default();
+        let footer = Footer {
+            // 知らせがあるときは、キーの説明の代わりに出す
+            note: wide(self.message.or(lines.key_note).unwrap_or_default()),
+            count: lines.footer.as_deref().map(wide).unwrap_or_default(),
+        };
 
         // SAFETY: 画面の DC を借りて、互換のメモリ DC を作る。どちらも、下で返す
         let screen = unsafe { GetDC(None) };
@@ -596,7 +629,7 @@ impl CandidateWindow {
         p: &Palette,
         lines: &Lines,
         rows: &[RowText],
-        footer: &[u16],
+        footer: &Footer,
         anchor: Option<Rect>,
     ) -> Result<(), &'static str> {
         let (width, height) = (geometry.width, geometry.height);

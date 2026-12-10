@@ -1031,3 +1031,15 @@ fn a_timeout_in_test_key_keeps_the_input_and_commit_uses_the_screen() {
     assert_eq!(backend.commit().committed.as_deref(), Some("亜"));
     assert!(!backend.is_composing());
 }
+
+#[test]
+fn registering_a_word_gives_a_message_once() {
+    let world = new_world();
+    let mut b = backend(&world);
+    let mut out = preedit_out("今日は", "converting");
+    out["notice"] = json!("registered");
+    world.borrow_mut().outputs.push_back(out);
+    b.send_key(&key('a'));
+    assert_eq!(b.take_message(), Some("登録しました"));
+    assert_eq!(b.take_message(), None);
+}

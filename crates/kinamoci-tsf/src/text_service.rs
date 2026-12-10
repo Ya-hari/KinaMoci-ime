@@ -802,6 +802,7 @@ impl TextService_Impl {
         let candidates = self
             .with_state(|s| s.backend.candidates().cloned())
             .flatten();
+        let message = self.with_state(|s| s.backend.take_message()).flatten();
         // 候補がなくなったら、文字を書き換える前に閉じる(書き換えに失敗しても、窓が残らないように)
         if candidates.is_none() {
             self.with_candidate_window(CandidateWindow::hide);
@@ -850,14 +851,16 @@ impl TextService_Impl {
         let sink: ITfCompositionSink = self.to_interface();
         let shown = Shown {
             clause,
-            anchor: candidates.is_some().then(|| Rc::clone(&anchor)),
+            anchor: (candidates.is_some() || message.is_some()).then(|| Rc::clone(&anchor)),
             text: preedit.text,
             cursor: preedit.cursor,
             atom,
         };
         show_preedit(context, client_id, sink, composition, shown)?;
         if let Some(candidates) = candidates {
-            self.show_candidates(&candidates, anchor.get());
+            self.show_candidates(&candidates, anchor.get(), message);
+        } else if let Some(message) = message {
+            self.show_notice(message, anchor.get());
         }
         Ok(())
     }
@@ -878,6 +881,7 @@ impl TextService_Impl {
             return;
         };
         self.with_candidate_window(|window| {
+            window.set_message(None);
             let result = window.show(
                 &[text.to_string()],
                 None,
@@ -897,9 +901,15 @@ impl TextService_Impl {
         });
     }
 
-    fn show_candidates(&self, candidates: &Candidates, anchor: Option<Anchor>) {
+    fn show_candidates(
+        &self,
+        candidates: &Candidates,
+        anchor: Option<Anchor>,
+        message: Option<&'static str>,
+    ) {
         let (selected, style) = candidate_layout::selection_and_style(candidates);
         self.with_candidate_window(|window| {
+            window.set_message(message);
             let result = window.show(
                 &candidates.items,
                 selected,
