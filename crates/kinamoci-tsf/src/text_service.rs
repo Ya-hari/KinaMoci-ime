@@ -881,7 +881,7 @@ impl TextService_Impl {
             return;
         };
         self.with_candidate_window(|window| {
-            window.set_message(None);
+            window.set_note(None);
             let result = window.show(
                 &[text.to_string()],
                 None,
@@ -909,7 +909,7 @@ impl TextService_Impl {
     ) {
         let (selected, style) = candidate_layout::selection_and_style(candidates);
         self.with_candidate_window(|window| {
-            window.set_message(message);
+            window.set_note(candidate_layout::footer_note(candidates, message));
             let result = window.show(
                 &candidates.items,
                 selected,

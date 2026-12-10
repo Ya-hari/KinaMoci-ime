@@ -478,8 +478,8 @@ pub struct CandidateWindow {
     fonts: Fonts,
     /// 縁と影。窓の大きさと色が同じなら、使い回す(毎回の計算を避ける)
     frame: Option<(FrameKey, candidate_paint::Frame)>,
-    /// 次に出すときに、窓の下に出す知らせ(「登録しました」など)
-    message: Option<&'static str>,
+    /// 次に出すときに、窓の下の左に出すもの(「登録しました」やキーの説明)
+    note: Option<&'static str>,
 }
 
 /// 縁と影が同じになる条件。
@@ -536,9 +536,9 @@ impl CandidateWindow {
         Ok(hwnd)
     }
 
-    /// 次に出す窓の下に、知らせを出す。`None` なら、出さない。
-    pub fn set_message(&mut self, message: Option<&'static str>) {
-        self.message = message;
+    /// 次に出す窓の下の左に出すものを決める。`None` なら、出さない。
+    pub fn set_note(&mut self, note: Option<&'static str>) {
+        self.note = note;
     }
 
     /// 候補を出す。`anchor` は入力中の文字の位置(画面の座標)。`None` なら、位置は変えず、
@@ -574,8 +574,7 @@ impl CandidateWindow {
         let palette = candidate_look::palette(is_dark(look.theme), &look.accent);
         let rows = row_texts(&lines, reading, look);
         let footer = Footer {
-            // 知らせがあるときは、キーの説明の代わりに出す
-            note: wide(self.message.or(lines.key_note).unwrap_or_default()),
+            note: wide(self.note.unwrap_or_default()),
             count: lines.footer.as_deref().map(wide).unwrap_or_default(),
         };
 
