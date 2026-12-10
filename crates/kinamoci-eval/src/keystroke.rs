@@ -185,6 +185,16 @@ struct Samples {
     all: Vec<f64>,
     bins: Vec<Vec<f64>>,
     space: Vec<f64>,
+    /// 打鍵ごとの、周の中でいちばん速い値。ほかの処理の割り込みを除いた、計算そのものの時間の目安
+    best: Vec<f64>,
+}
+
+/// `best` の `key` 番目を、`ms` と比べて速いほうにする。`key` は、周ごとに 0 から順に来る。
+fn keep_best(best: &mut Vec<f64>, key: usize, ms: f64) {
+    match best.get_mut(key) {
+        Some(b) => *b = b.min(ms),
+        None => best.push(ms),
+    }
 }
 
 fn run(
@@ -199,8 +209,10 @@ fn run(
         all: Vec::new(),
         bins: vec![Vec::new(); BINS.len()],
         space: Vec::new(),
+        best: Vec::new(),
     };
     for round in 0..rounds {
+        let mut key = 0;
         for (romaji, _) in inputs {
             let mut session = Session::new(Arc::clone(&table));
             session.set_live(LiveOptions {
@@ -220,6 +232,8 @@ fn run(
                         .position(|(max, _)| n < *max)
                         .unwrap_or(BINS.len() - 1);
                     samples.bins[bin].push(ms);
+                    keep_best(&mut samples.best, key, ms);
+                    key += 1;
                 }
             }
             let started = Instant::now();
@@ -273,9 +287,11 @@ pub fn report(converter: &Converter, cases: &[Case], rounds: usize) -> String {
         "{:<22} {:>7} {:>8} {:>8} {:>8} {:>8} {:>9}\n",
         "", "打鍵数", "p50", "p90", "p99", "最大", "目安超え"
     ));
+    let mut best = String::new();
     for (label, live, prediction) in CONFIGS {
         let s = run(converter, &inputs, live, prediction, rounds + 1);
         out.push_str(&line(label, &s.all));
+        best.push_str(&line(label, &s.best));
         if live && prediction {
             out.push_str("\n両方オン(既定)の、打っている読みの長さごと\n");
             for ((_, name), v) in BINS.iter().zip(&s.bins) {
@@ -284,12 +300,25 @@ pub fn report(converter: &Converter, cases: &[Case], rounds: usize) -> String {
             out.push_str(&line("Space(変換)", &s.space));
         }
     }
+    out.push_str(&format!(
+        "\n打鍵ごとに、{rounds} 周の中でいちばん速い値(割り込みを除いた、計算そのものの時間)\n{best}"
+    ));
     out
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_best_of_each_key_is_kept() {
+        let mut best = Vec::new();
+        keep_best(&mut best, 0, 3.0);
+        keep_best(&mut best, 1, 5.0);
+        keep_best(&mut best, 0, 1.0);
+        keep_best(&mut best, 1, 9.0);
+        assert_eq!(best, [1.0, 5.0]);
+    }
 
     #[test]
     fn readings_become_romaji() {
