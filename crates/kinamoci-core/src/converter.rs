@@ -482,4 +482,22 @@ mod tests {
         assert_eq!(cost(&with, "殺す"), cost(&without, "殺す"));
         assert_eq!(with[0].text(), "殺す");
     }
+    /// 英字のあとの「に」は、助詞のまま(数の「二」にならない)。Google 日本語入力は「core二」にしてくる例。
+    #[test]
+    fn a_particle_after_letters_stays_a_particle() {
+        // 助詞の「に」と、名詞の「二」(実際の辞書のように、助詞のほうが安い)
+        let converter =
+            crate::testutil::mini_with(&[("に", 8, 8, 200, "に"), ("に", 1, 1, 2000, "二")]);
+        for (reading, expected) in [
+            ("ｃｏｒｅに", "coreに"),
+            ("ｒｕｓｔに", "rustに"),
+            ("ａｐｉにしたい", "apiにしたい"),
+            ("ｃｏｒｅを", "coreを"),
+        ] {
+            assert_eq!(converter.convert(reading).text(), expected, "{reading}");
+        }
+        // 候補にも、「二」が先頭に出ない
+        let first = converter.nbest("ｃｏｒｅに", 5)[0].text();
+        assert_eq!(first, "coreに");
+    }
 }
