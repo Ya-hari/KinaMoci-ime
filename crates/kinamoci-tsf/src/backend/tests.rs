@@ -903,3 +903,42 @@ fn a_late_answer_is_ignored_once_a_key_has_connected() {
     backend.adopt_initial_mode(Mode::Direct);
     assert_eq!(backend.mode(), Mode::Hiragana);
 }
+
+#[test]
+fn a_single_timeout_does_not_stop_the_server_for_long() {
+    let world = new_world();
+    let mut b = backend(&world);
+    world.borrow_mut().mode = Behavior::Hang;
+    // 入力を始めるキーで、時間切れ(最初の数回の変換が遅い、など)
+    b.send_key(&key('k'));
+    assert!(!b.is_remote());
+    // 時間がたたなくても、次のキーで、つなぎ直す
+    world.borrow_mut().mode = Behavior::Normal;
+    let before = world.borrow().connects;
+    // (逃げ道で入った文字を、確定する)
+    b.send_key(&KeyEvent::new(Key::Enter));
+    b.send_key(&key('k'));
+    assert!(b.is_remote());
+    assert_eq!(world.borrow().connects, before + 1);
+}
+
+#[test]
+fn repeated_timeouts_fall_back_to_the_normal_delays() {
+    let world = new_world();
+    let mut b = backend(&world);
+    world.borrow_mut().mode = Behavior::Hang;
+    // 続けて時間切れになる間は、`QUICK_RETRIES` 回までは、すぐ試し直す
+    for _ in 0..=QUICK_RETRIES {
+        b.send_key(&key('k'));
+        b.send_key(&KeyEvent::new(Key::Enter));
+    }
+    let connects = world.borrow().connects;
+    // それ以上は、間をあける(5 秒)
+    b.send_key(&key('k'));
+    b.send_key(&KeyEvent::new(Key::Enter));
+    assert_eq!(world.borrow().connects, connects);
+    world.borrow_mut().mode = Behavior::Normal;
+    advance(&world, 5);
+    b.send_key(&key('k'));
+    assert!(b.is_remote());
+}
