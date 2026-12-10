@@ -122,7 +122,7 @@ fn to_core_event(params: &KeyParams) -> session::KeyEvent {
 }
 
 /// `session` でキーを処理した結果を、IPC の形にする。変換中なら、候補の一覧も付ける(候補ウィンドウは、DLL が描く)。
-fn reply_of(session: &Session, output: session::Output) -> ime::Output {
+fn reply_of(session: &Session, output: session::Output, look: &ime::WindowLook) -> ime::Output {
     let mut wire = to_wire(output);
     wire.candidates =
         session
@@ -135,6 +135,8 @@ fn reply_of(session: &Session, output: session::Output) -> ime::Output {
                     selected,
                     clause_start,
                     clause_len,
+                    reading: session.clause_reading().unwrap_or_default().to_string(),
+                    look: Some(look.clone()),
                     ..ime::Candidates::default()
                 }
             });
@@ -148,6 +150,8 @@ fn reply_of(session: &Session, output: session::Output) -> ime::Output {
             kind: ime::CandidatesKind::Input,
             prediction_start: s.prediction_start,
             unselected: s.selected.is_none(),
+            reading: String::new(),
+            look: Some(look.clone()),
         });
     }
     wire
@@ -283,6 +287,7 @@ impl ImeConnection {
                 Some(s) => {
                     // 入力していないときの Space の幅は、設定で変わるので、聞かれるたびに合わせる
                     s.set_space_width(to_space_width(state.conversion_settings().space_width));
+                    s.set_page_size(state.window_look().page_size.into());
                     ok(
                         id,
                         &TestKeyResult {
@@ -301,12 +306,14 @@ impl ImeConnection {
                     s.set_live(to_live_options(conversion));
                     s.set_space_width(to_space_width(conversion.space_width));
                     s.set_prediction(conversion.prediction);
+                    let look = state.window_look();
+                    s.set_page_size(look.page_size.into());
                     if conversion.prediction {
                         state.ensure_prediction_ready();
                     }
                     ok(id, &{
                         let out = s.send_key(&to_core_event(&params), engine.as_deref());
-                        reply_of(s, out)
+                        reply_of(s, out, &look)
                     })
                 }
                 None => unknown_session(id, params.session),
@@ -321,7 +328,7 @@ impl ImeConnection {
             Request::Commit(SessionParams { session }) => match self.sessions.get_mut(&session) {
                 Some(s) => {
                     let out = s.commit();
-                    ok(id, &reply_of(s, out))
+                    ok(id, &reply_of(s, out, &state.window_look()))
                 }
                 None => unknown_session(id, session),
             },

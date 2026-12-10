@@ -1,4 +1,8 @@
-//! 素朴な候補ウィンドウ。打っているアプリの中(DLL)で、GDI で描く。ページと位置の計算は `candidate_layout.rs`。
+//! 候補ウィンドウ。打っているアプリの中(DLL)で、描く。ページと位置の計算は `candidate_layout.rs`、
+//! 色と大きさは `candidate_look.rs`、角丸・縁・影は `candidate_paint.rs`。
+//!
+//! 見た目は、設定画面のプレビューと同じ。窓は、画素ごとの透明度を持つ(`UpdateLayeredWindow`)。
+//! 文字は GDI で、メモリ上の画像に描く。画像は、そのつど作って、窓に渡す(窓は、描き直しの要求を受けない)。
 //!
 //! **窓の失敗で、アプリを落とさず、入力も止めない。**
 //! - 作れないとき・動かせないときは、窓を出さないだけ(呼ぶ側には、ログ用の理由を返す)
@@ -8,75 +12,41 @@
 //! 窓は、フォーカスを取らない(`WS_EX_NOACTIVATE`)。アプリの窓を持ち主にして、その手前に出す。
 //! マウスでの選択は、まだない(キーで選ぶ)。
 
-use std::cell::RefCell;
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use kinamoci_ipc::ime::WindowLook;
+use kinamoci_ipc::settings::Theme;
 use windows::Win32::Foundation::{
-    COLORREF, ERROR_CLASS_ALREADY_EXISTS, GetLastError, HINSTANCE, HWND, LPARAM, LRESULT, RECT,
-    SIZE, WPARAM,
+    COLORREF, ERROR_CLASS_ALREADY_EXISTS, GetLastError, HINSTANCE, HWND, LPARAM, LRESULT, POINT,
+    RECT, SIZE, WPARAM,
 };
 use windows::Win32::Graphics::Gdi::{
-    BeginPaint, COLOR_GRAYTEXT, COLOR_HIGHLIGHT, COLOR_HIGHLIGHTTEXT, COLOR_WINDOW,
-    COLOR_WINDOWTEXT, CreateFontIndirectW, DEFAULT_CHARSET, DT_LEFT, DT_NOPREFIX, DT_RIGHT,
-    DT_SINGLELINE, DT_VCENTER, DeleteObject, DrawTextW, EndPaint, FillRect, GetDC, GetMonitorInfoW,
-    GetSysColor, GetSysColorBrush, GetTextExtentPoint32W, HDC, HFONT, InvalidateRect, LOGFONTW,
-    MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromRect, PAINTSTRUCT, ReleaseDC,
-    SYS_COLOR_INDEX, SelectObject, SetBkMode, SetTextColor, TRANSPARENT, ValidateRect,
+    AC_SRC_ALPHA, AC_SRC_OVER, ANTIALIASED_QUALITY, BI_RGB, BITMAPINFO, BITMAPINFOHEADER,
+    BLENDFUNCTION, CreateCompatibleDC, CreateDIBSection, CreateFontIndirectW, DEFAULT_CHARSET,
+    DIB_RGB_COLORS, DeleteDC, DeleteObject, ETO_OPTIONS, ExtTextOutW, GetDC, GetMonitorInfoW,
+    GetTextExtentPoint32W, GetTextMetricsW, HDC, HFONT, LOGFONTW, MONITOR_DEFAULTTONEAREST,
+    MONITORINFO, MonitorFromRect, ReleaseDC, SelectObject, SetBkMode, SetTextAlign, SetTextColor,
+    TA_LEFT, TA_RIGHT, TA_TOP, TEXTMETRICW, TRANSPARENT,
 };
+use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CS_DROPSHADOW, CreateWindowExW, DefWindowProcW, DestroyWindow, GWLP_USERDATA, GetClientRect,
-    GetWindowLongPtrW, HWND_TOPMOST, IsWindow, IsWindowVisible, MA_NOACTIVATE, RegisterClassExW,
-    SW_HIDE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_SHOWWINDOW, SetWindowLongPtrW, SetWindowPos,
-    ShowWindow, UnregisterClassW, WM_ERASEBKGND, WM_MOUSEACTIVATE, WM_NCDESTROY, WM_PAINT,
-    WNDCLASSEXW, WS_BORDER, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, HWND_TOPMOST, IsWindow, IsWindowVisible,
+    MA_NOACTIVATE, RegisterClassExW, SW_HIDE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+    SWP_SHOWWINDOW, SetWindowPos, ShowWindow, ULW_ALPHA, UnregisterClassW, UpdateLayeredWindow,
+    WM_ERASEBKGND, WM_MOUSEACTIVATE, WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
+    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
-use windows::core::PCWSTR;
+use windows::core::{PCWSTR, w};
 
-use crate::candidate_layout::{self, Rect, Style};
+use crate::candidate_layout::{self, Lines, Rect, Style};
+use crate::candidate_look::{self, Metrics, Palette, Rgb};
+use crate::candidate_paint::{self, IRect, Shadow, Surface};
 use crate::com::module;
 
 /// ウィンドウプロシージャの中で、パニックした。以後、窓は出さない。
 static BROKEN: AtomicBool = AtomicBool::new(false);
-
-/// 96 DPI のときの大きさ(px)。
-const FONT_PX: i32 = 17;
-const PADDING_PX: i32 = 8;
-const ROW_PX: i32 = 28;
-const MIN_WIDTH_PX: i32 = 140;
-const MAX_WIDTH_PX: i32 = 600;
-
-/// 描くための内容。窓が持つ(`GWLP_USERDATA`)。
-#[derive(Default)]
-struct Content {
-    /// 出している行(UTF-16)
-    rows: Vec<Vec<u16>>,
-    /// 行ごとの、右に薄く出すキーの名前
-    hints: Vec<Option<Vec<u16>>>,
-    /// 強調する行
-    selected: Option<usize>,
-    /// この行の上に、区切りの線を引く
-    separator: Option<usize>,
-    /// 「何番目/全部」。1 ページに収まるときと、入力中の窓では `None`
-    footer: Option<Vec<u16>>,
-    font: HFONT,
-    padding: i32,
-    row_height: i32,
-}
-
-impl Drop for Content {
-    fn drop(&mut self) {
-        delete_font(self.font);
-    }
-}
-
-fn delete_font(font: HFONT) {
-    if !font.is_invalid() {
-        // SAFETY: このモジュールが作って、どの DC にも選んでいないフォント
-        let _ = unsafe { DeleteObject(font.into()) };
-    }
-}
 
 /// UTF-16 の文字列(末尾の 0 なし)。
 fn wide(text: &str) -> Vec<u16> {
@@ -100,7 +70,6 @@ fn register_class() -> Result<(), &'static str> {
     let name = class_name();
     let class = WNDCLASSEXW {
         cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
-        style: CS_DROPSHADOW,
         lpfnWndProc: Some(window_proc),
         hInstance: instance(),
         lpszClassName: PCWSTR(name.as_ptr()),
@@ -117,10 +86,17 @@ fn register_class() -> Result<(), &'static str> {
     Err("could not register the window class")
 }
 
-fn font(dpi: u32) -> HFONT {
+/// 色(`0x00RRGGBB` の並びの赤・緑・青)を、GDI の色にする。
+fn colorref(color: Rgb) -> COLORREF {
+    COLORREF(u32::from(color[2]) << 16 | u32::from(color[1]) << 8 | u32::from(color[0]))
+}
+
+fn make_font(pixels: i32) -> HFONT {
     let mut logfont = LOGFONTW {
-        lfHeight: -scale(FONT_PX, dpi),
+        lfHeight: -pixels,
         lfCharSet: DEFAULT_CHARSET,
+        // 文字は、色のついた下地の上に描く。色のにじみ(ClearType)は使わない
+        lfQuality: ANTIALIASED_QUALITY,
         ..LOGFONTW::default()
     };
     for (to, from) in logfont
@@ -134,35 +110,122 @@ fn font(dpi: u32) -> HFONT {
     unsafe { CreateFontIndirectW(&logfont) }
 }
 
-fn scale(px: i32, dpi: u32) -> i32 {
-    px * dpi.max(96) as i32 / 96
+/// フォントの、1 行の高さ。
+fn font_height(dc: HDC, font: HFONT) -> i32 {
+    let mut metrics = TEXTMETRICW::default();
+    // SAFETY: `dc` は有効。選んだフォントは、下で戻す
+    unsafe {
+        let old = SelectObject(dc, font.into());
+        let _ = GetTextMetricsW(dc, &mut metrics);
+        SelectObject(dc, old);
+    }
+    metrics.tmHeight
 }
 
-/// いちばん長い行に合わせた、中身の幅。
-fn text_width(hwnd: HWND, font: HFONT, rows: &[Vec<u16>]) -> i32 {
-    // SAFETY: 自分の窓の DC を借りて、下で返す
-    let dc = unsafe { GetDC(Some(hwnd)) };
-    if dc.is_invalid() {
+fn delete_font(font: HFONT) {
+    if !font.is_invalid() {
+        // SAFETY: このモジュールが作って、どの DC にも選んでいないフォント
+        let _ = unsafe { DeleteObject(font.into()) };
+    }
+}
+
+/// 候補の文字と、小さい文字(番号・読み・キー)のフォント。大きさが変わるまで、使い回す。
+#[derive(Default)]
+struct Fonts {
+    key: (i32, i32),
+    main: HFONT,
+    small: HFONT,
+    /// 文字の高さ(上下の真ん中に置くため)
+    main_height: i32,
+    small_height: i32,
+}
+
+impl Fonts {
+    fn ensure(&mut self, dc: HDC, metrics: &Metrics) {
+        let key = (metrics.font, metrics.small_font);
+        if self.key != key || self.main.is_invalid() {
+            self.release();
+            self.main = make_font(metrics.font);
+            self.small = make_font(metrics.small_font);
+            self.main_height = font_height(dc, self.main);
+            self.small_height = font_height(dc, self.small);
+            self.key = key;
+        }
+    }
+
+    fn release(&mut self) {
+        delete_font(self.main);
+        delete_font(self.small);
+        self.main = HFONT::default();
+        self.small = HFONT::default();
+    }
+}
+
+impl Drop for Fonts {
+    fn drop(&mut self) {
+        self.release();
+    }
+}
+
+/// 暗い配色にするか。`System` は、Windows の「アプリのモード」に合わせる(読めなければ、明るい)。
+fn is_dark(theme: Theme) -> bool {
+    match theme {
+        Theme::Light => false,
+        Theme::Dark => true,
+        Theme::System => {
+            let mut value: u32 = 1;
+            let mut size = std::mem::size_of::<u32>() as u32;
+            // SAFETY: `value` は、`size` バイトの有効な書き込み先
+            let result = unsafe {
+                RegGetValueW(
+                    HKEY_CURRENT_USER,
+                    w!("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize"),
+                    w!("AppsUseLightTheme"),
+                    RRF_RT_REG_DWORD,
+                    None,
+                    Some((&raw mut value).cast::<c_void>()),
+                    Some(&mut size),
+                )
+            };
+            result.is_ok() && value == 0
+        }
+    }
+}
+
+/// 文字列の幅(`font` で)。
+fn text_width(dc: HDC, font: HFONT, text: &[u16]) -> i32 {
+    if text.is_empty() {
         return 0;
     }
     // SAFETY: `dc` は有効。選んだフォントは、下で戻す
     let old = unsafe { SelectObject(dc, font.into()) };
-    let width = rows
-        .iter()
-        .map(|row| {
-            let mut size = SIZE::default();
-            // SAFETY: `row` と `size` は有効
-            let _ = unsafe { GetTextExtentPoint32W(dc, row, &mut size) };
-            size.cx
-        })
-        .max()
-        .unwrap_or(0);
-    // SAFETY: 借りた DC を、元に戻して返す
-    unsafe {
-        SelectObject(dc, old);
-        ReleaseDC(Some(hwnd), dc);
+    let mut size = SIZE::default();
+    // SAFETY: `text` と `size` は有効
+    let _ = unsafe { GetTextExtentPoint32W(dc, text, &mut size) };
+    // SAFETY: 選んだフォントを戻す
+    unsafe { SelectObject(dc, old) };
+    size.cx
+}
+
+/// 文字を描く(フォントと、揃え方は、呼ぶ前に決めてある)。`x` は、左寄せなら左端、右寄せなら右端。`y` は上端。
+fn draw_text(dc: HDC, text: &[u16], x: i32, y: i32, color: Rgb) {
+    if text.is_empty() {
+        return;
     }
-    width
+    // SAFETY: `dc`・`text` は有効
+    unsafe {
+        SetTextColor(dc, colorref(color));
+        let _ = ExtTextOutW(
+            dc,
+            x,
+            y,
+            ETO_OPTIONS(0),
+            None,
+            PCWSTR(text.as_ptr()),
+            text.len() as u32,
+            None,
+        );
+    }
 }
 
 /// `anchor` がある画面の、作業領域。分からなければ、`anchor` の周りを広めに取る。
@@ -197,10 +260,208 @@ fn work_area(anchor: Rect) -> Rect {
     }
 }
 
+/// 1 行ぶんの文字(UTF-16)。
+struct RowText {
+    number: Option<Vec<u16>>,
+    text: Vec<u16>,
+    /// 右に薄く出すもの(キーの名前。なければ、読み)
+    side: Vec<u16>,
+}
+
+/// 窓の中の並び(画像の座標。左上は、影の余白の分だけ内側)。
+struct Geometry {
+    width: i32,
+    height: i32,
+    /// 窓の本体(影を除く)
+    body: IRect,
+}
+
+fn row_texts(lines: &Lines, reading: &str, look: &WindowLook) -> Vec<RowText> {
+    let reading = if look.show_reading { reading } else { "" };
+    lines
+        .rows
+        .iter()
+        .map(|row| RowText {
+            number: row.number.map(|n| wide(&n.to_string())),
+            text: wide(&row.text),
+            side: wide(row.hint.unwrap_or(reading)),
+        })
+        .collect()
+}
+
+/// 窓の幅(本体)。いちばん長い行に合わせる。
+fn measure(dc: HDC, fonts: &Fonts, m: &Metrics, rows: &[RowText], footer: &[u16]) -> i32 {
+    let numbered = rows.iter().any(|r| r.number.is_some());
+    let mut inner = 0;
+    for row in rows {
+        let mut width = m.left + m.right + text_width(dc, fonts.main, &row.text);
+        if numbered {
+            width += m.number_width + m.gap;
+        }
+        let side = text_width(dc, fonts.small, &row.side);
+        if side > 0 {
+            width += m.reading_gap + side;
+        }
+        inner = inner.max(width);
+    }
+    let footer_width = text_width(dc, fonts.small, footer);
+    if footer_width > 0 {
+        inner = inner.max(footer_width + m.left + m.right);
+    }
+    (inner + 2 * (m.border + m.padding)).clamp(m.min_width, m.max_width)
+}
+
+/// 下地(窓の中の塗り・選んでいる行・区切り)を作る。文字は、あとで GDI が描く(`draw_texts`)。
+fn render(
+    m: &Metrics,
+    p: &Palette,
+    lines: &Lines,
+    rows: &[RowText],
+    footer: &[u16],
+    body_width: i32,
+) -> (Geometry, Surface) {
+    let footer_height = if footer.is_empty() {
+        0
+    } else {
+        m.footer_height
+    };
+    let body_height = 2 * (m.border + m.padding) + rows.len() as i32 * m.row_height + footer_height;
+    let width = body_width + 2 * m.margin;
+    let height = body_height + 2 * m.margin;
+    let body = IRect {
+        x: m.margin,
+        y: m.margin,
+        w: body_width,
+        h: body_height,
+    };
+    let mut surface = Surface::new(width as usize, height as usize, p.background);
+    let inset = m.border + m.padding;
+    let left = body.x + inset;
+    let inner_width = body_width - 2 * inset;
+    let top = body.y + inset;
+    for i in 0..rows.len() {
+        let row = IRect {
+            x: left,
+            y: top + i as i32 * m.row_height,
+            w: inner_width,
+            h: m.row_height,
+        };
+        if lines.selected == Some(i) {
+            surface.fill_rounded(row, m.row_radius, p.accent);
+        }
+        if lines.separator == Some(i) {
+            surface.fill_rect(
+                IRect {
+                    x: left + m.left,
+                    y: row.y,
+                    w: inner_width - m.left - m.right,
+                    h: m.border.max(1),
+                },
+                p.border,
+            );
+        }
+    }
+    (
+        Geometry {
+            width,
+            height,
+            body,
+        },
+        surface,
+    )
+}
+
+/// 文字を、画像(`dc` に選んである)に描く。フォントごとにまとめて描く(選び直しを減らす)。
+#[allow(clippy::too_many_arguments)]
+fn draw_texts(
+    dc: HDC,
+    fonts: &Fonts,
+    m: &Metrics,
+    p: &Palette,
+    lines: &Lines,
+    rows: &[RowText],
+    footer: &[u16],
+    geometry: &Geometry,
+) {
+    let inset = m.border + m.padding;
+    let left = geometry.body.x + inset;
+    let inner_width = geometry.body.w - 2 * inset;
+    let top = geometry.body.y + inset;
+    let numbered = rows.iter().any(|r| r.number.is_some());
+    let right_edge = left + inner_width - m.right;
+    let colors = |i: usize| {
+        if lines.selected == Some(i) {
+            (p.on_accent, p.on_accent)
+        } else {
+            (p.text, p.sub)
+        }
+    };
+    // 行の上端から、文字の上端まで(上下の真ん中)
+    let y_of = |i: usize, height: i32| top + i as i32 * m.row_height + (m.row_height - height) / 2;
+    // SAFETY: `dc` は有効。選んだフォントは、下で戻す
+    let old = unsafe {
+        SetBkMode(dc, TRANSPARENT);
+        SelectObject(dc, fonts.main.into())
+    };
+    // 候補の文字(左寄せ)
+    // SAFETY: `dc` は有効
+    unsafe { SetTextAlign(dc, TA_LEFT | TA_TOP) };
+    let x = left + m.left + if numbered { m.number_width + m.gap } else { 0 };
+    for (i, row) in rows.iter().enumerate() {
+        draw_text(dc, &row.text, x, y_of(i, fonts.main_height), colors(i).0);
+    }
+    // 番号(左寄せ)・右に薄く出すもの(右寄せ)・「候補 n/N」
+    // SAFETY: `dc` は有効
+    unsafe { SelectObject(dc, fonts.small.into()) };
+    for (i, row) in rows.iter().enumerate() {
+        if let Some(number) = &row.number {
+            draw_text(
+                dc,
+                number,
+                left + m.left,
+                y_of(i, fonts.small_height),
+                colors(i).1,
+            );
+        }
+    }
+    // SAFETY: `dc` は有効
+    unsafe { SetTextAlign(dc, TA_RIGHT | TA_TOP) };
+    for (i, row) in rows.iter().enumerate() {
+        draw_text(
+            dc,
+            &row.side,
+            right_edge,
+            y_of(i, fonts.small_height),
+            colors(i).1,
+        );
+    }
+    if !footer.is_empty() {
+        let y = top + rows.len() as i32 * m.row_height + (m.footer_height - fonts.small_height) / 2;
+        draw_text(dc, footer, right_edge, y, p.sub);
+    }
+    // SAFETY: 選んだフォントを戻す
+    unsafe { SelectObject(dc, old) };
+}
+
 /// 候補ウィンドウ。アプリのスレッドごとに 1 つ。窓は、最初に出すときに作る。
 #[derive(Default)]
 pub struct CandidateWindow {
     hwnd: Option<HWND>,
+    fonts: Fonts,
+    /// 縁と影。窓の大きさと色が同じなら、使い回す(毎回の計算を避ける)
+    frame: Option<(FrameKey, candidate_paint::Frame)>,
+}
+
+/// 縁と影が同じになる条件。
+#[derive(PartialEq)]
+struct FrameKey {
+    size: (usize, usize),
+    body: IRect,
+    radius: i32,
+    border_width: i32,
+    border: Rgb,
+    background: Rgb,
+    shadow: Shadow,
 }
 
 impl CandidateWindow {
@@ -222,10 +483,10 @@ impl CandidateWindow {
             // SAFETY: クラスは登録済み。名前は 0 で終わる。持ち主は、`None` か、いまある窓
             unsafe {
                 CreateWindowExW(
-                    WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST,
+                    WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST | WS_EX_LAYERED,
                     PCWSTR(name.as_ptr()),
                     PCWSTR::null(),
-                    WS_POPUP | WS_BORDER,
+                    WS_POPUP,
                     0,
                     0,
                     0,
@@ -241,20 +502,21 @@ impl CandidateWindow {
         let hwnd = create(owner)
             .or_else(|_| create(None))
             .map_err(|_| "could not create the window")?;
-        let content = Box::into_raw(Box::new(RefCell::new(Content::default())));
-        // SAFETY: 自分の窓に、ポインタを預ける。`WM_NCDESTROY` で取り戻して、解放する
-        unsafe { SetWindowLongPtrW(hwnd, GWLP_USERDATA, content as isize) };
         self.hwnd = Some(hwnd);
         Ok(hwnd)
     }
 
     /// 候補を出す。`anchor` は入力中の文字の位置(画面の座標)。`None` なら、位置は変えず、
     /// 出ている窓の中身だけを直す(出ていなければ、出さない)。
+    /// `reading` は、変換中の文節の読み(右に薄く出す)。`look` は、設定の見た目。
+    #[allow(clippy::too_many_arguments)]
     pub fn show(
         &mut self,
         items: &[String],
         selected: Option<usize>,
         style: Style,
+        reading: &str,
+        look: &WindowLook,
         anchor: Option<Rect>,
         owner: Option<HWND>,
     ) -> Result<(), &'static str> {
@@ -270,47 +532,193 @@ impl CandidateWindow {
                 _ => return Ok(()),
             },
         };
-        let content = content_of(hwnd).ok_or("the window has no content")?;
-        let shown = candidate_layout::lines(items, selected, style);
+        let lines = candidate_layout::lines(items, selected, style, usize::from(look.page_size));
         // SAFETY: 自分の窓の DPI を聞くだけ
         let dpi = unsafe { GetDpiForWindow(hwnd) };
-        let (width, height) = {
-            let mut c = content.try_borrow_mut().map_err(|_| "the window is busy")?;
-            c.rows = shown.rows.iter().map(|row| wide(&row.text)).collect();
-            c.hints = shown.rows.iter().map(|row| row.hint.map(wide)).collect();
-            c.selected = shown.selected;
-            c.separator = shown.separator;
-            c.footer = shown.footer.as_deref().map(wide);
-            delete_font(c.font);
-            c.font = font(dpi);
-            c.padding = scale(PADDING_PX, dpi);
-            c.row_height = scale(ROW_PX, dpi);
-            let lines = c.rows.len() + usize::from(c.footer.is_some());
-            // キーの名前があるときは、その分と、間の余白を足す
-            let hints: Vec<Vec<u16>> = c.hints.iter().flatten().cloned().collect();
-            let hint_width = match text_width(hwnd, c.font, &hints) {
-                0 => 0,
-                width => width + c.padding * 2,
-            };
-            let width = (text_width(hwnd, c.font, &c.rows) + hint_width + c.padding * 2)
-                .clamp(scale(MIN_WIDTH_PX, dpi), scale(MAX_WIDTH_PX, dpi));
-            // 枠の分を足す
-            (width + 2, c.row_height * lines as i32 + 2)
-        };
-        let mut flags = SWP_NOACTIVATE | SWP_SHOWWINDOW;
-        let (x, y) = match anchor {
-            Some(anchor) => candidate_layout::place(anchor, width, height, work_area(anchor)),
-            None => {
-                flags |= SWP_NOMOVE;
-                (0, 0)
+        let metrics = Metrics::new(look.font_size, look.corner_radius, dpi);
+        let palette = candidate_look::palette(is_dark(look.theme), &look.accent);
+        let rows = row_texts(&lines, reading, look);
+        let footer = lines.footer.as_deref().map(wide).unwrap_or_default();
+
+        // SAFETY: 画面の DC を借りて、互換のメモリ DC を作る。どちらも、下で返す
+        let screen = unsafe { GetDC(None) };
+        // SAFETY: `screen` は、いま借りている有効な DC
+        let memory = unsafe { CreateCompatibleDC(Some(screen)) };
+        let result = (|| {
+            if memory.is_invalid() {
+                return Err("could not create a device context");
             }
+            self.fonts.ensure(memory, &metrics);
+            let body_width = measure(memory, &self.fonts, &metrics, &rows, &footer);
+            let (geometry, mut surface) =
+                render(&metrics, &palette, &lines, &rows, &footer, body_width);
+            self.paint_and_present(
+                hwnd,
+                screen,
+                memory,
+                &mut surface,
+                &geometry,
+                &metrics,
+                &palette,
+                &lines,
+                &rows,
+                &footer,
+                anchor,
+            )
+        })();
+        // SAFETY: 上で作った・借りたものを返す
+        unsafe {
+            if !memory.is_invalid() {
+                let _ = DeleteDC(memory);
+            }
+            if !screen.is_invalid() {
+                ReleaseDC(None, screen);
+            }
+        }
+        result
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn paint_and_present(
+        &mut self,
+        hwnd: HWND,
+        screen: HDC,
+        memory: HDC,
+        surface: &mut Surface,
+        geometry: &Geometry,
+        m: &Metrics,
+        p: &Palette,
+        lines: &Lines,
+        rows: &[RowText],
+        footer: &[u16],
+        anchor: Option<Rect>,
+    ) -> Result<(), &'static str> {
+        let (width, height) = (geometry.width, geometry.height);
+        let info = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: width,
+                // 負なら、上の行から並ぶ
+                biHeight: -height,
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: BI_RGB.0,
+                ..BITMAPINFOHEADER::default()
+            },
+            ..BITMAPINFO::default()
         };
-        // SAFETY: 自分の窓を、フォーカスを取らずに、動かして出す
-        unsafe { SetWindowPos(hwnd, Some(HWND_TOPMOST), x, y, width, height, flags) }
-            .map_err(|_| "could not show the window")?;
-        // SAFETY: 自分の窓を、描き直させる
-        let _ = unsafe { InvalidateRect(Some(hwnd), None, true) };
-        Ok(())
+        let mut bits: *mut c_void = std::ptr::null_mut();
+        // SAFETY: `info` は有効。`bits` に、画像の画素の場所が入る
+        let bitmap =
+            unsafe { CreateDIBSection(Some(memory), &info, DIB_RGB_COLORS, &mut bits, None, 0) }
+                .map_err(|_| "could not create the bitmap")?;
+        let count = (width * height) as usize;
+        let outcome = (|| {
+            if bits.is_null() {
+                return Err("the bitmap has no pixels");
+            }
+            // SAFETY: `bits` は、`width * height` 個の 32 ビットの画素の場所(上で作った DIB)。
+            // このスレッドだけが、`bitmap` を DC から外すまで触る
+            let pixels = unsafe { std::slice::from_raw_parts_mut(bits.cast::<u32>(), count) };
+            pixels.copy_from_slice(&surface.pixels);
+            // SAFETY: 下地を描いたビットマップを DC に選ぶ。下で戻す
+            let old = unsafe { SelectObject(memory, bitmap.into()) };
+            draw_texts(memory, &self.fonts, m, p, lines, rows, footer, geometry);
+            // 文字を描いた画素を読み戻す(GDI は、透明度の欄を壊すので、色だけを使う)
+            for (to, from) in surface.pixels.iter_mut().zip(pixels.iter()) {
+                *to = from & 0x00FF_FFFF;
+            }
+            let shadow = Shadow {
+                color: p.shadow,
+                opacity: p.shadow_opacity,
+                blur: m.shadow_blur as f32,
+                dy: m.shadow_dy as f32,
+            };
+            let key = FrameKey {
+                size: (surface.width, surface.height),
+                body: geometry.body,
+                radius: m.radius,
+                border_width: m.border,
+                border: p.border,
+                background: p.background,
+                shadow,
+            };
+            if self.frame.as_ref().is_none_or(|(k, _)| *k != key) {
+                let frame = candidate_paint::frame(
+                    surface.width,
+                    surface.height,
+                    key.body,
+                    key.radius,
+                    key.border,
+                    key.border_width,
+                    key.background,
+                    shadow,
+                );
+                self.frame = Some((key, frame));
+            }
+            let finished = match &self.frame {
+                Some((_, frame)) => candidate_paint::compose(frame, surface),
+                None => return Err("no frame"),
+            };
+            pixels.copy_from_slice(&finished);
+            let size = SIZE {
+                cx: width,
+                cy: height,
+            };
+            let source = POINT { x: 0, y: 0 };
+            let blend = BLENDFUNCTION {
+                BlendOp: AC_SRC_OVER as u8,
+                BlendFlags: 0,
+                SourceConstantAlpha: 255,
+                AlphaFormat: AC_SRC_ALPHA as u8,
+            };
+            let destination = anchor.map(|anchor| {
+                let (x, y) = candidate_layout::place(
+                    anchor,
+                    geometry.body.w,
+                    geometry.body.h,
+                    work_area(anchor),
+                );
+                // 影の余白の分だけ、外へ
+                POINT {
+                    x: x - m.margin,
+                    y: y - m.margin,
+                }
+            });
+            // SAFETY: 自分の窓に、画像を渡す。引数は、どれもこの呼び出しの間、有効
+            let updated = unsafe {
+                UpdateLayeredWindow(
+                    hwnd,
+                    Some(screen),
+                    destination.as_ref().map(std::ptr::from_ref),
+                    Some(&size),
+                    Some(memory),
+                    Some(&source),
+                    COLORREF(0),
+                    Some(&blend),
+                    ULW_ALPHA,
+                )
+            };
+            // SAFETY: ビットマップを DC から外す
+            unsafe { SelectObject(memory, old) };
+            updated.map_err(|_| "could not update the window")?;
+            // SAFETY: 自分の窓を、フォーカスを取らずに出す(位置と大きさは、そのまま)
+            unsafe {
+                SetWindowPos(
+                    hwnd,
+                    Some(HWND_TOPMOST),
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW,
+                )
+            }
+            .map_err(|_| "could not show the window")
+        })();
+        // SAFETY: 上で作ったビットマップ(どの DC にも選んでいない)
+        let _ = unsafe { DeleteObject(bitmap.into()) };
+        outcome
     }
 
     pub fn hide(&mut self) {
@@ -326,6 +734,7 @@ impl CandidateWindow {
             // SAFETY: このスレッドが作った窓
             let _ = unsafe { DestroyWindow(hwnd) };
         }
+        self.fonts.release();
         if self.hwnd.take().is_some() {
             let name = class_name();
             // ほかのスレッドの窓が残っていれば、失敗する(そのスレッドが壊すときに、消える)
@@ -341,128 +750,12 @@ impl Drop for CandidateWindow {
     }
 }
 
-/// 窓が持っている内容。
-fn content_of<'a>(hwnd: HWND) -> Option<&'a RefCell<Content>> {
-    // SAFETY: このモジュールの窓の `GWLP_USERDATA` は、0 か、`create` が入れた `Box` のポインタ。
-    // 解放は `WM_NCDESTROY` だけで、そのあと 0 にする。窓は、作ったスレッドだけが触る
-    unsafe {
-        let pointer = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const RefCell<Content>;
-        pointer.as_ref()
-    }
-}
-
-fn fill(dc: HDC, rect: &RECT, color: SYS_COLOR_INDEX) {
-    // SAFETY: `dc` と `rect` は有効。システムのブラシは、解放しない
-    unsafe { FillRect(dc, rect, GetSysColorBrush(color)) };
-}
-
-fn draw(dc: HDC, text: &[u16], rect: &mut RECT, color: SYS_COLOR_INDEX, right: bool) {
-    let mut text = text.to_vec();
-    let align = if right { DT_RIGHT } else { DT_LEFT };
-    // SAFETY: `dc`・`text`・`rect` は有効
-    unsafe {
-        SetTextColor(dc, COLORREF(GetSysColor(color)));
-        DrawTextW(
-            dc,
-            &mut text,
-            rect,
-            align | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX,
-        );
-    }
-}
-
-fn paint(hwnd: HWND) {
-    let mut paint = PAINTSTRUCT::default();
-    // SAFETY: `WM_PAINT` の中で、自分の窓を描き始める
-    let dc = unsafe { BeginPaint(hwnd, &mut paint) };
-    if let Some(content) = content_of(hwnd)
-        && let Ok(c) = content.try_borrow()
-        && !dc.is_invalid()
-    {
-        let mut client = RECT::default();
-        // SAFETY: `client` は有効な書き込み先
-        let _ = unsafe { GetClientRect(hwnd, &mut client) };
-        fill(dc, &client, COLOR_WINDOW);
-        // SAFETY: `dc` は有効。フォントは、下で戻す
-        let old = unsafe {
-            SetBkMode(dc, TRANSPARENT);
-            SelectObject(dc, c.font.into())
-        };
-        let lines = c.rows.iter().map(Some).chain([None]);
-        for (i, row) in lines.enumerate() {
-            let mut line = RECT {
-                left: client.left,
-                top: client.top + c.row_height * i as i32,
-                right: client.right,
-                bottom: client.top + c.row_height * (i as i32 + 1),
-            };
-            match row {
-                Some(row) => {
-                    let selected = c.selected == Some(i);
-                    if selected {
-                        fill(dc, &line, COLOR_HIGHLIGHT);
-                    }
-                    line.left += c.padding;
-                    let color = if selected {
-                        COLOR_HIGHLIGHTTEXT
-                    } else {
-                        COLOR_WINDOWTEXT
-                    };
-                    draw(dc, row, &mut line, color, false);
-                    if let Some(Some(hint)) = c.hints.get(i) {
-                        line.right -= c.padding;
-                        let color = if selected {
-                            COLOR_HIGHLIGHTTEXT
-                        } else {
-                            COLOR_GRAYTEXT
-                        };
-                        draw(dc, hint, &mut line, color, true);
-                    }
-                    if c.separator == Some(i) {
-                        let rule = RECT {
-                            left: client.left,
-                            top: line.top,
-                            right: client.right,
-                            bottom: line.top + 1,
-                        };
-                        fill(dc, &rule, COLOR_GRAYTEXT);
-                    }
-                }
-                None => {
-                    if let Some(footer) = &c.footer {
-                        line.right -= c.padding;
-                        draw(dc, footer, &mut line, COLOR_GRAYTEXT, true);
-                    }
-                }
-            }
-        }
-        // SAFETY: 選んだフォントを戻す
-        unsafe { SelectObject(dc, old) };
-    }
-    // SAFETY: `BeginPaint` と対
-    let _ = unsafe { EndPaint(hwnd, &paint) };
-}
-
 fn handle(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     match message {
-        WM_PAINT => {
-            paint(hwnd);
-            LRESULT(0)
-        }
-        // 背景は、`paint` で塗る
+        // 画像は、`show` が渡す。背景は塗らない
         WM_ERASEBKGND => LRESULT(1),
         // クリックしても、アプリからフォーカスを奪わない
         WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
-        WM_NCDESTROY => {
-            // SAFETY: `create` が入れたポインタを、1 度だけ取り戻して解放する(先に 0 にする)
-            unsafe {
-                let pointer = SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0) as *mut RefCell<Content>;
-                if !pointer.is_null() {
-                    drop(Box::from_raw(pointer));
-                }
-                DefWindowProcW(hwnd, message, wparam, lparam)
-            }
-        }
         // SAFETY: ほかのメッセージは、既定の処理に渡す
         _ => unsafe { DefWindowProcW(hwnd, message, wparam, lparam) },
     }
@@ -478,17 +771,13 @@ unsafe extern "system" fn window_proc(
     result.unwrap_or_else(|_| {
         BROKEN.store(true, Ordering::Relaxed);
         crate::log::write("panic in the candidate window; it will not be shown again");
-        // SAFETY: 自分の窓を隠して、描き直しの要求を消す(消さないと、`WM_PAINT` が来続ける)
+        // SAFETY: 自分の窓を隠す
         unsafe {
             let _ = ShowWindow(hwnd, SW_HIDE);
-            let _ = ValidateRect(Some(hwnd), None);
         }
         LRESULT(0)
     })
 }
-
-// 窓の内容の受け渡しに使う型(`GWLP_USERDATA` はポインタの大きさ)
-const _: () = assert!(std::mem::size_of::<isize>() == std::mem::size_of::<*mut c_void>());
 
 #[cfg(test)]
 mod tests {
@@ -498,6 +787,7 @@ mod tests {
     #[test]
     fn the_window_can_be_shown_updated_hidden_and_destroyed() {
         let mut window = CandidateWindow::default();
+        let look = WindowLook::default();
         let items: Vec<String> = (1..=12).map(|i| format!("候補{i}")).collect();
         let anchor = Rect {
             left: 100,
@@ -507,52 +797,189 @@ mod tests {
         };
         // 出ていないときに、位置なしで呼んでも、作らない
         window
-            .show(&items, Some(0), Style::Conversion, None, None)
+            .show(
+                &items,
+                Some(0),
+                Style::Conversion,
+                "よみ",
+                &look,
+                None,
+                None,
+            )
             .unwrap();
         assert!(window.live().is_none());
         if window
-            .show(&items, Some(0), Style::Conversion, Some(anchor), None)
+            .show(
+                &items,
+                Some(0),
+                Style::Conversion,
+                "よみ",
+                &look,
+                Some(anchor),
+                None,
+            )
             .is_err()
         {
             return;
         }
-        let hwnd = window.live().expect("作った");
-        paint(hwnd);
+        assert!(window.live().is_some());
         window
-            .show(&items, Some(10), Style::Conversion, None, None)
+            .show(
+                &items,
+                Some(10),
+                Style::Conversion,
+                "よみ",
+                &look,
+                None,
+                None,
+            )
             .unwrap();
-        {
-            let content = content_of(hwnd).unwrap().borrow();
-            assert_eq!(content.rows.len(), 3);
-            assert_eq!(content.selected, Some(1));
-            let footer = content.footer.as_deref().map(String::from_utf16_lossy);
-            assert_eq!(footer.as_deref(), Some("候補 11/12"));
-        }
-        paint(hwnd);
-        // 入力中の窓(区切りとキーの名前)も描ける
+        // 入力中の窓(区切りとキーの名前)も、暗い配色・大きい文字・角なしでも出せる
         let style = Style::Input {
             prediction_start: 2,
         };
-        window.show(&items[..5], None, style, None, None).unwrap();
-        paint(hwnd);
-        {
-            let content = content_of(hwnd).unwrap().borrow();
-            assert_eq!(content.rows.len(), 5);
-            assert_eq!(content.selected, None);
-            assert_eq!(content.separator, Some(2));
-            assert_eq!(content.footer, None);
-        }
+        let dark = WindowLook {
+            theme: Theme::Dark,
+            font_size: 22,
+            corner_radius: 0,
+            page_size: 3,
+            show_reading: false,
+            ..WindowLook::default()
+        };
+        window
+            .show(&items[..5], None, style, "", &dark, None, None)
+            .unwrap();
+        window
+            .show(
+                &items,
+                Some(4),
+                Style::Conversion,
+                "よみ",
+                &dark,
+                None,
+                None,
+            )
+            .unwrap();
         window.hide();
         // 候補が空なら、隠す
         window
-            .show(&[], None, Style::Conversion, Some(anchor), None)
+            .show(&[], None, Style::Conversion, "", &look, Some(anchor), None)
             .unwrap();
         window.destroy();
         assert!(window.live().is_none());
         // 壊したあとも、また出せる
         window
-            .show(&items, Some(0), Style::Conversion, Some(anchor), None)
+            .show(
+                &items,
+                Some(0),
+                Style::Conversion,
+                "よみ",
+                &look,
+                Some(anchor),
+                None,
+            )
             .unwrap();
         assert!(window.live().is_some());
+    }
+
+    /// 目で見て確かめるための試験(`--ignored`)。窓を 2 つ(明るい・暗い)60 秒出す。その間に、画面を撮る。
+    #[test]
+    #[ignore = "画面に窓を出す。目で見る用"]
+    fn show_for_a_screenshot() {
+        let items: Vec<String> = [
+            "日本語",
+            "二本後",
+            "ニホンゴ",
+            "にほんご",
+            "日本誤",
+            "二本語",
+        ]
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+        let mut windows = Vec::new();
+        for (i, theme) in [Theme::Light, Theme::Dark].into_iter().enumerate() {
+            let mut window = CandidateWindow::default();
+            let look = WindowLook {
+                theme,
+                show_reading: true,
+                ..WindowLook::default()
+            };
+            let at = 100 + i as i32 * 320;
+            let anchor = Rect {
+                left: at,
+                top: 100,
+                right: at + 4,
+                bottom: 124,
+            };
+            window
+                .show(
+                    &items,
+                    Some(1),
+                    Style::Conversion,
+                    "にほんご",
+                    &look,
+                    Some(anchor),
+                    None,
+                )
+                .unwrap();
+            windows.push(window);
+        }
+        std::thread::sleep(std::time::Duration::from_secs(60));
+    }
+
+    /// 窓を出す時間を測る(`--ignored --nocapture`。`--release` で測る)。
+    #[test]
+    #[ignore = "時間を測る用"]
+    fn time_showing_the_window() {
+        let items: Vec<String> = (1..=9).map(|i| format!("変換候補の例{i}")).collect();
+        let look = WindowLook {
+            show_reading: true,
+            ..WindowLook::default()
+        };
+        let anchor = Rect {
+            left: 300,
+            top: 300,
+            right: 304,
+            bottom: 324,
+        };
+        let mut window = CandidateWindow::default();
+        let t = std::time::Instant::now();
+        window
+            .show(
+                &items,
+                Some(0),
+                Style::Conversion,
+                "よみ",
+                &look,
+                Some(anchor),
+                None,
+            )
+            .unwrap();
+        println!("first show (creates the window): {:?}", t.elapsed());
+        let n = 200;
+        let mut times = Vec::new();
+        for i in 0..n {
+            let t = std::time::Instant::now();
+            window
+                .show(
+                    &items,
+                    Some(i % 9),
+                    Style::Conversion,
+                    "よみ",
+                    &look,
+                    Some(anchor),
+                    None,
+                )
+                .unwrap();
+            times.push(t.elapsed());
+        }
+        times.sort();
+        println!(
+            "show: median {:?}, p95 {:?}, max {:?}",
+            times[n / 2],
+            times[n * 95 / 100],
+            times[n - 1]
+        );
     }
 }

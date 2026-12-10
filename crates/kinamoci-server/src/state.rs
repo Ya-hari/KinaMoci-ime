@@ -263,6 +263,12 @@ impl ServerState {
             .conversion
     }
 
+    /// いま使っている、候補ウィンドウの見た目(候補といっしょに、DLL へ送る)。
+    pub fn window_look(&self) -> kinamoci_ipc::ime::WindowLook {
+        let inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        kinamoci_ipc::ime::WindowLook::from_appearance(&inner.loaded.settings.appearance)
+    }
+
     /// `format`・`version` つきの、いま使っている設定(`GetEffectiveSettings` の `settings`)。
     pub fn effective_settings(&self) -> Value {
         self.settings().to_value()
