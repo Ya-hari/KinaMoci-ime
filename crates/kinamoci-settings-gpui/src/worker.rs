@@ -1,12 +1,12 @@
 //! 管理用パイプを話す専用のスレッド。**パイプの呼び出しは、画面のスレッドでは、しない**(`docs/ipc.md`)。
 //!
-//! - 画面からは、`Command` を送る(`Save`: 設定を書く、`Restart`: エンジンの再起動、`Quit`: 終わる)
+//! - 画面からは、`Command` を送る(`Save`: 設定を書く、`SaveLearning`: 学習のオン・オフも書く、`ClearLearning`: 学習を全部消す、`Restart`: エンジンの再起動、`Quit`: 終わる)
 //! - 画面へは、`Event` を、`emit` で返す(画面のスレッドに渡すのは、呼ぶ側)
 //! - `Save` は、200 ミリ秒まとめる(続けて来たら、最後の 1 つだけ書く)。書いたあと、必ず `ReloadSettings` を送る(`docs/settings.md`)
 //! - `GetStatus` は、2 秒ごと。つながっていなければ、そのたびにつなぎ直す。サーバーが止まっていても、設定ファイルは書く
 
 use std::io::{Read, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
@@ -23,6 +23,10 @@ pub const STATUS_INTERVAL: Duration = Duration::from_secs(2);
 pub enum Command {
     /// 設定を保存して、サーバーに読み直させる(続けて来たら、最後のものだけ)
     Save(Settings),
+    /// `Save` に加えて、`learning.enabled` も書く(すぐ書く)
+    SaveLearning(Settings),
+    /// 学習(覚えた語とつながり)を、サーバーに全部忘れさせる
+    ClearLearning,
     /// エンジンを再起動する(`Shutdown`。次のキー入力で、DLL がサーバーを起動し直す)
     Restart,
     /// 溜まっている保存を済ませて、終わる
@@ -185,8 +189,8 @@ impl<T: Read + Write> Worker<T> {
         }
     }
 
-    /// 書いて、`ReloadSettings` を送る。
-    fn save(&mut self, settings: &Settings) -> SaveOutcome {
+    /// 書いて、`ReloadSettings` を送る。`learning` が真なら、`learning.enabled` も書く。
+    fn save(&mut self, settings: &Settings, learning: bool) -> SaveOutcome {
         let Some(path) = self.settings_path.clone() else {
             return SaveOutcome {
                 note: "保存できませんでした: 設定の場所(APPDATA)が分かりません".into(),
@@ -194,7 +198,16 @@ impl<T: Read + Write> Worker<T> {
                 warnings: None,
             };
         };
-        if let Err(e) = settings::save(&path, settings) {
+        let written = settings::save(&path, settings)
+            .map_err(|e| e.to_string())
+            .and_then(|()| {
+                if learning {
+                    write_learning(&path, settings.learning.enabled).map_err(|e| e.to_string())
+                } else {
+                    Ok(())
+                }
+            });
+        if let Err(e) = written {
             return SaveOutcome {
                 note: format!("保存できませんでした: {e}"),
                 failed: true,
@@ -227,6 +240,27 @@ impl<T: Read + Write> Worker<T> {
                     failed: false,
                     warnings: None,
                 }
+            }
+        }
+    }
+
+    fn clear_learning(&mut self) -> SaveOutcome {
+        let outcome = |note: String, failed| SaveOutcome {
+            note,
+            failed,
+            warnings: None,
+        };
+        let Some(client) = self.client() else {
+            return outcome(
+                "サーバーが停止中なので、学習を消せませんでした".into(),
+                true,
+            );
+        };
+        match client.clear_learning() {
+            Ok(()) => outcome("学習の内容を消しました".into(), false),
+            Err(e) => {
+                self.note_error(&e);
+                outcome(format!("学習を消せませんでした: {e}"), true)
             }
         }
     }
@@ -268,7 +302,7 @@ impl<T: Read + Write> Worker<T> {
             if pending.as_ref().is_some_and(|(_, due)| now >= *due)
                 && let Some((settings, _)) = pending.take()
             {
-                let outcome = self.save(&settings);
+                let outcome = self.save(&settings, false);
                 emit(Event::Saved(outcome));
                 next_poll = now; // 反映のあとの状態を、すぐ見せる
             }
@@ -285,6 +319,18 @@ impl<T: Read + Write> Worker<T> {
                 Ok(Command::Save(settings)) => {
                     pending = Some((settings, Instant::now() + DEBOUNCE))
                 }
+                Ok(Command::SaveLearning(settings)) => {
+                    // 待っている保存の内容は、こちらに含まれている
+                    pending = None;
+                    let outcome = self.save(&settings, true);
+                    emit(Event::Saved(outcome));
+                    next_poll = Instant::now();
+                }
+                Ok(Command::ClearLearning) => {
+                    let outcome = self.clear_learning();
+                    emit(Event::Saved(outcome));
+                    next_poll = Instant::now();
+                }
                 Ok(Command::Restart) => {
                     let outcome = self.restart();
                     emit(Event::Saved(outcome));
@@ -292,7 +338,7 @@ impl<T: Read + Write> Worker<T> {
                 }
                 Ok(Command::Quit) | Err(RecvTimeoutError::Disconnected) => {
                     if let Some((settings, _)) = pending.take() {
-                        let outcome = self.save(&settings);
+                        let outcome = self.save(&settings, false);
                         emit(Event::Saved(outcome));
                     }
                     return;
@@ -301,6 +347,26 @@ impl<T: Read + Write> Worker<T> {
             }
         }
     }
+}
+
+/// `learning.enabled` だけを書き換える。`kinamoci-ipc` の `apply_to` は、`learning` を書かないため。
+/// 先に `settings::save` を通した(JSON のオブジェクトで、版も新しすぎない)ファイルに使う。
+fn write_learning(path: &Path, enabled: bool) -> std::io::Result<()> {
+    let mut raw: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(path)?)?;
+    let Some(root) = raw.as_object_mut() else {
+        return Err(std::io::ErrorKind::InvalidData.into());
+    };
+    let learning = root
+        .entry("learning")
+        .or_insert_with(|| serde_json::json!({}));
+    if !learning.is_object() {
+        *learning = serde_json::json!({});
+    }
+    learning["enabled"] = enabled.into();
+    let mut tmp = path.as_os_str().to_owned();
+    tmp.push(".tmp");
+    std::fs::write(&tmp, format!("{}\n", serde_json::to_string_pretty(&raw)?))?;
+    std::fs::rename(&tmp, path)
 }
 
 #[cfg(test)]
@@ -382,8 +448,38 @@ mod tests {
     fn 場所が分からないときは保存の失敗を返す() {
         let mut worker: Worker<Cursor<Vec<u8>>> =
             Worker::new(None, || Err(ClientError::Disconnected));
-        let outcome = worker.save(&Settings::default());
+        let outcome = worker.save(&Settings::default(), false);
         assert!(outcome.failed);
+    }
+
+    #[test]
+    fn 学習のオンオフを書いて_ほかのキーは残す() {
+        let path = temp_path("learning");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, r#"{"version":1,"learning":{"future":1},"other":2}"#).unwrap();
+        let mut settings = Settings::default();
+        settings.learning.enabled = false;
+        let (tx, rx) = mpsc::channel();
+        tx.send(Command::SaveLearning(settings.clone())).unwrap();
+        // 後から来る普通の保存でも、消えない
+        tx.send(Command::Save(settings)).unwrap();
+        tx.send(Command::Quit).unwrap();
+        stopped_worker(path.clone()).run(rx, |_| {});
+
+        assert!(!settings::load(&path).settings.learning.enabled);
+        let raw: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(
+            (&raw["learning"]["future"], &raw["other"]),
+            (&1.into(), &2.into())
+        );
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn 停止中は学習を消せないと返す() {
+        let mut worker = stopped_worker(temp_path("clear"));
+        assert!(worker.clear_learning().failed);
     }
 
     #[test]

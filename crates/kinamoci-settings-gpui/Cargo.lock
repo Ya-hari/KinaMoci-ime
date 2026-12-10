@@ -3796,6 +3796,7 @@ dependencies = [
  "gpui-kit",
  "gpui-pre",
  "kinamoci-ipc",
+ "serde_json",
  "windows 0.62.2",
 ]
 
