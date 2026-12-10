@@ -22,6 +22,7 @@ mod predicting;
 mod testset;
 mod timing;
 mod typing;
+mod typos;
 
 use std::collections::{BTreeMap, HashMap};
 use std::error::Error;
@@ -138,6 +139,11 @@ struct Cli {
     /// `--keystroke` で、数える周の数(暖機の 1 周は、このほかに行う)
     #[arg(long, default_value_t = 3)]
     keystroke_rounds: usize,
+
+    /// 打ち間違いのテストセット(1 つのファイル)を測る。形と集め方は `docs/typo-eval.md`。
+    /// 位置引数のテストセットは、読まない。数だけを出し、打った文字や表記は出さない
+    #[arg(long, value_name = "FILE")]
+    typos: Option<PathBuf>,
 
     /// 読みを 1 文字ずつ打ったことにして、ライブ変換の固定(長い入力の前の文節を固定する)を測る。
     /// 正解率の表は出さない。読みや表記も出さない
@@ -314,14 +320,22 @@ fn main() -> Result<(), Box<dyn Error>> {
     }
 
     let mut cases = Vec::new();
-    let files = testset::collect_files(&cli.inputs)?;
-    if files.is_empty() {
-        return Err("テストセット(.tsv)が見つかりません".into());
-    }
-    for file in &files {
-        let loaded = testset::load(file)?;
-        println!("{}  {} 問", testset::display_path(file), loaded.len());
-        cases.extend(loaded);
+    let mut typo_cases = Vec::new();
+    if let Some(file) = &cli.typos {
+        let text = std::fs::read_to_string(file)
+            .map_err(|e| format!("{} を読めません: {e}", file.display()))?;
+        typo_cases = typos::parse(&text, &testset::display_path(file))?;
+        println!("{}  {} 問", testset::display_path(file), typo_cases.len());
+    } else {
+        let files = testset::collect_files(&cli.inputs)?;
+        if files.is_empty() {
+            return Err("テストセット(.tsv)が見つかりません".into());
+        }
+        for file in &files {
+            let loaded = testset::load(file)?;
+            println!("{}  {} 問", testset::display_path(file), loaded.len());
+            cases.extend(loaded);
+        }
     }
 
     let load_start = std::time::Instant::now();
@@ -362,6 +376,31 @@ fn main() -> Result<(), Box<dyn Error>> {
     };
     if cli.memory {
         memory::print("言語モデルを開いた直後");
+    }
+    if cli.typos.is_some() {
+        let weight = cli.lm_weight.last().copied().unwrap_or(1.0);
+        let rerank = model.as_ref().map(|model| Rerank {
+            model,
+            weight,
+            candidates: cli.lm_candidates,
+        });
+        let nbest = cli.nbest;
+        let candidates = |reading: &str| -> Vec<String> {
+            match &rerank {
+                Some(r) => converter
+                    .nbest_reranked(reading, nbest, r)
+                    .iter()
+                    .map(|c| c.conversion.text())
+                    .collect(),
+                None => converter
+                    .nbest(reading, nbest)
+                    .iter()
+                    .map(|c| c.text())
+                    .collect(),
+            }
+        };
+        print!("{}", typos::report(&typo_cases, &candidates, nbest));
+        return Ok(());
     }
     if cli.learn {
         if let Some(model) = model {
