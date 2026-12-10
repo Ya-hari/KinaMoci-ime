@@ -40,6 +40,7 @@ use crate::backend::{self, Backend};
 use crate::candidate_layout::{self, Rect, Style};
 use crate::candidate_window::CandidateWindow;
 use crate::com::{OBJECT_COUNT, call, guarded};
+use crate::context_state::keyboard_disabled;
 use crate::display_attribute;
 use crate::guids::{
     GUID_DISPLAY_ATTRIBUTE_CONVERTED, GUID_DISPLAY_ATTRIBUTE_INPUT, GUID_DISPLAY_ATTRIBUTE_TARGET,
@@ -578,11 +579,14 @@ impl ITfKeyEventSink_Impl for TextService_Impl {
         })
     }
 
-    fn OnTestKeyDown(&self, _pic: Ref<ITfContext>, wparam: WPARAM, lparam: LPARAM) -> Result<BOOL> {
+    fn OnTestKeyDown(&self, pic: Ref<ITfContext>, wparam: WPARAM, lparam: LPARAM) -> Result<BOOL> {
         guarded("OnTestKeyDown", || {
             let Some(event) = self.key_event(wparam, lparam) else {
                 return Ok(BOOL::from(false));
             };
+            if pic.as_ref().is_some_and(keyboard_disabled) {
+                return Ok(BOOL::from(false));
+            }
             let eaten = self
                 .with_state(|s| s.backend.test_key(&event))
                 .unwrap_or(false);
@@ -601,6 +605,13 @@ impl ITfKeyEventSink_Impl for TextService_Impl {
             let Some(event) = self.key_event(wparam, lparam) else {
                 return Ok(BOOL::from(false));
             };
+            if pic.as_ref().is_some_and(keyboard_disabled) {
+                // 入力中の文字が、前の入力欄に残っていれば、こちらの状態は捨てる(画面の文字は、残る)
+                if self.composition.try_borrow().is_ok_and(|c| c.is_some()) {
+                    self.reset();
+                }
+                return Ok(BOOL::from(false));
+            }
             self.handle_key(pic, &event)
         })
     }
@@ -637,7 +648,12 @@ impl TextService_Impl {
         let context = pic.ok()?.clone();
         if let Err(e) = self.apply(context, out) {
             // 失敗したときは、入力中の状態を捨てて、次のキーからやり直せるようにする
-            log!("handling a key failed ({:?}): {e}", event.key);
+            // 打った文字は、ログに残さない(パスワードなどが入りうる)
+            let key = match event.key {
+                Key::Char(_) => "a character",
+                _ => "a control key",
+            };
+            log!("handling a key failed ({key}): {e}");
             self.reset();
         }
         Ok(BOOL::from(true))
@@ -951,12 +967,13 @@ mod commit_tests {
     use windows::Win32::System::LibraryLoader::LoadLibraryW;
     use windows::Win32::UI::Input::KeyboardAndMouse::SetFocus;
     use windows::Win32::UI::TextServices::{
-        CLSID_TF_ThreadMgr, ITfThreadMgrEx, TF_TMAE_NOACTIVATETIP,
+        CLSID_TF_ThreadMgr, GUID_COMPARTMENT_EMPTYCONTEXT, GUID_COMPARTMENT_KEYBOARD_DISABLED,
+        ITfCompartmentMgr, ITfThreadMgrEx, TF_TMAE_NOACTIVATETIP,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
         CreateWindowExW, DestroyWindow, DispatchMessageW, GetWindowTextW, MSG, PM_REMOVE,
         PeekMessageW, SendMessageW, SetForegroundWindow, TranslateMessage, WINDOW_EX_STYLE,
-        WM_USER, WS_CHILD, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
+        WINDOW_STYLE, WM_USER, WS_CHILD, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
     };
     use windows::core::w;
 
@@ -976,10 +993,11 @@ mod commit_tests {
         }
     }
 
-    /// RichEdit を作って、コンポジションがないまま `texts` を順に確定し、入力欄の文字を返す。
-    /// TSF が使えない環境(画面がない、など)では `None`。
-    fn commit_without_composition(texts: &[&str]) -> Option<String> {
-        let texts: Vec<String> = texts.iter().map(|t| t.to_string()).collect();
+    /// RichEdit(`style` を足せる)を作って、その入力欄で `f` を呼ぶ。TSF が使えない環境(画面がない、など)では `None`。
+    fn with_rich_edit<R: Send + 'static>(
+        style: WINDOW_STYLE,
+        f: impl FnOnce(&ITfContext, u32, HWND) -> R + Send + 'static,
+    ) -> Option<R> {
         std::thread::spawn(move || {
             // SAFETY: このスレッドを、このテストだけで使う
             unsafe {
@@ -1008,7 +1026,12 @@ mod commit_tests {
                     )
                 };
                 let parent = create(w!("STATIC"), WS_OVERLAPPEDWINDOW | WS_VISIBLE, None).ok()?;
-                let edit = create(w!("RICHEDIT50W"), WS_CHILD | WS_VISIBLE, Some(parent)).ok()?;
+                let edit = create(
+                    w!("RICHEDIT50W"),
+                    WS_CHILD | WS_VISIBLE | style,
+                    Some(parent),
+                )
+                .ok()?;
                 SendMessageW(
                     edit,
                     EM_SETEDITSTYLE,
@@ -1018,24 +1041,11 @@ mod commit_tests {
                 let _ = SetForegroundWindow(parent);
                 let _ = SetFocus(Some(edit));
                 pump();
-                let result = (|| {
-                    let context = thread_mgr.GetFocus().ok()?.GetTop().ok()?;
-                    for text in texts {
-                        finish_composition(
-                            context.clone(),
-                            client_id,
-                            Rc::new(RefCell::new(None)),
-                            Some(text),
-                            TF_ES_SYNC,
-                            None,
-                        )
-                        .expect("確定できる");
-                        pump();
-                    }
-                    let mut buffer = [0u16; 64];
-                    let length = GetWindowTextW(edit, &mut buffer);
-                    Some(String::from_utf16_lossy(&buffer[..length as usize]))
-                })();
+                let result = thread_mgr
+                    .GetFocus()
+                    .and_then(|d| d.GetTop())
+                    .ok()
+                    .map(|context| f(&context, client_id, edit));
                 let _ = DestroyWindow(edit);
                 let _ = DestroyWindow(parent);
                 let _ = thread_mgr.Deactivate();
@@ -1044,6 +1054,58 @@ mod commit_tests {
         })
         .join()
         .expect("スレッドが落ちない")
+    }
+
+    /// コンポジションがないまま `texts` を順に確定して、入力欄の文字を返す。
+    fn commit_without_composition(texts: &[&str]) -> Option<String> {
+        let texts: Vec<String> = texts.iter().map(|t| t.to_string()).collect();
+        with_rich_edit(WINDOW_STYLE(0), move |context, client_id, edit| {
+            for text in texts {
+                finish_composition(
+                    context.clone(),
+                    client_id,
+                    Rc::new(RefCell::new(None)),
+                    Some(text),
+                    TF_ES_SYNC,
+                    None,
+                )
+                .expect("確定できる");
+                pump();
+            }
+            let mut buffer = [0u16; 64];
+            // SAFETY: `buffer` は、有効な書き込み先
+            let length = unsafe { GetWindowTextW(edit, &mut buffer) };
+            String::from_utf16_lossy(&buffer[..length as usize])
+        })
+    }
+
+    #[test]
+    fn a_context_marked_as_disabled_does_not_take_keys() {
+        let Some(()) = with_rich_edit(WINDOW_STYLE(0), |context, client_id, _| {
+            assert!(!keyboard_disabled(context), "ふつうの入力欄は、受け取る");
+            // Chromium が、入力欄でない所とパスワード欄に付ける印
+            for guid in [
+                &GUID_COMPARTMENT_KEYBOARD_DISABLED,
+                &GUID_COMPARTMENT_EMPTYCONTEXT,
+            ] {
+                let manager: ITfCompartmentMgr = context.cast().unwrap();
+                // SAFETY: このスレッドの入力欄の印を、書いて戻す
+                unsafe {
+                    let compartment = manager.GetCompartment(guid).unwrap();
+                    compartment
+                        .SetValue(client_id, &VARIANT::from(1i32))
+                        .unwrap();
+                    assert!(keyboard_disabled(context));
+                    compartment
+                        .SetValue(client_id, &VARIANT::from(0i32))
+                        .unwrap();
+                    assert!(!keyboard_disabled(context));
+                }
+            }
+        }) else {
+            eprintln!("TSF が使えないので、とばす");
+            return;
+        };
     }
 
     #[test]
