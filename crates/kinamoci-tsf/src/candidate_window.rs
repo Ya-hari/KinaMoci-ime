@@ -284,7 +284,13 @@ fn row_texts(lines: &Lines, reading: &str, look: &WindowLook) -> Vec<RowText> {
         .map(|row| RowText {
             number: row.number.map(|n| wide(&n.to_string())),
             text: wide(&row.text),
-            side: wide(row.hint.unwrap_or(reading)),
+            side: wide(row.hint.unwrap_or_else(|| {
+                if candidate_layout::shows_reading(&row.text, reading) {
+                    reading
+                } else {
+                    ""
+                }
+            })),
         })
         .collect()
 }

@@ -51,6 +51,14 @@ pub fn selection_and_style(candidates: &Candidates) -> (Option<usize>, Style) {
     (selected, style)
 }
 
+/// 候補の横に、読みを出すか。設定画面のプレビューと同じで、漢字などを含む候補には出し、
+/// ひらがな・カタカナだけの候補には出さない(読まなくても分かる)。読みと同じ表記にも出さない。
+pub fn shows_reading(text: &str, reading: &str) -> bool {
+    // ひらがな・カタカナ(長音や中点、半角カタカナも含む)
+    let is_kana = |c: char| matches!(c, '\u{3041}'..='\u{30FF}' | '\u{31F0}'..='\u{31FF}' | '\u{FF65}'..='\u{FF9F}');
+    !reading.is_empty() && text != reading && !text.chars().all(is_kana)
+}
+
 /// 窓の 1 行。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Row {
@@ -332,5 +340,27 @@ mod tests {
         assert_eq!(shown.rows[0].text, "準備中です");
         assert!(shown.rows[0].number.is_none() && shown.rows[0].hint.is_none());
         assert!(shown.selected.is_none() && shown.footer.is_none());
+    }
+
+    #[test]
+    fn the_reading_is_shown_only_for_candidates_that_are_not_just_kana() {
+        // 設定画面のプレビューの見本と同じ
+        for text in [
+            "きな粉餅",
+            "黄な粉餅",
+            "黄粉",
+            "キナ粉餅",
+            "きなこ餅",
+            "KINAKO",
+        ] {
+            assert!(shows_reading(text, "きなこもち"), "{text}");
+        }
+        for text in ["きなこもち", "キナコモチ", "ｷﾅｺﾓﾁ", "コーヒー", "ゝヽ・"]
+        {
+            assert!(!shows_reading(text, "きなこもち"), "{text}");
+        }
+        // 読みがない・表記が読みと同じ
+        assert!(!shows_reading("黄粉", ""));
+        assert!(!shows_reading("abc", "abc"));
     }
 }
