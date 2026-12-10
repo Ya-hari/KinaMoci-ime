@@ -29,7 +29,7 @@ use windows::Win32::UI::TextServices::{
     ITfKeyEventSink_Impl, ITfKeystrokeMgr, ITfRange, ITfTextInputProcessor_Impl,
     ITfTextInputProcessorEx, ITfTextInputProcessorEx_Impl, ITfThreadMgr, TF_AE_NONE, TF_ANCHOR_END,
     TF_ANCHOR_START, TF_CONTEXT_EDIT_CONTEXT_FLAGS, TF_ES_ASYNCDONTCARE, TF_ES_READWRITE,
-    TF_ES_SYNC, TF_IAS_NOQUERY, TF_IAS_QUERYONLY, TF_SELECTION, TF_SELECTIONSTYLE,
+    TF_ES_SYNC, TF_IAS_QUERYONLY, TF_SELECTION, TF_SELECTIONSTYLE,
 };
 use windows::core::{BOOL, ComObject, GUID, IUnknownImpl, Interface, Ref, Result, implement};
 
@@ -303,6 +303,37 @@ fn show_preedit(
     })
 }
 
+/// コンポジションがないときに、`text` をカーソルの位置に入れる(選んでいる文字は、置き換える)。
+///
+/// `InsertTextAtSelection` で直接は書かない。`TF_IAS_NOQUERY` で書くと、RichEdit(メモ帳など)で、
+/// アプリごと落ちる(`textinputframework.dll` の中の NULL の読み取り)。ふつうの入力と同じく、
+/// コンポジションを始めて、書いて、すぐ終える。
+fn insert_text(
+    context: &ITfContext,
+    ec: u32,
+    text: &str,
+    anchor: Option<&Cell<Option<Anchor>>>,
+) -> Result<()> {
+    let insert: ITfInsertAtSelection = context.cast()?;
+    let at = call!(insert.InsertTextAtSelection(ec, TF_IAS_QUERYONLY, &[]))?;
+    let starter: ITfContextComposition = context.cast()?;
+    // コンポジションを断るアプリでは、範囲に直接書く
+    let composition = call!(starter.StartComposition(ec, &at, None::<&ITfCompositionSink>)).ok();
+    let range = match &composition {
+        Some(composition) => call!(composition.GetRange())?,
+        None => at,
+    };
+    call!(range.SetText(ec, 0, &wide(text)))?;
+    move_caret_to_end(context, ec, &range)?;
+    if let Some(anchor) = anchor {
+        anchor.set(text_position(context, ec, &range));
+    }
+    if let Some(composition) = composition {
+        call!(composition.EndComposition(ec))?;
+    }
+    Ok(())
+}
+
 /// コンポジションを終える。`Some(text)` なら、その文字で確定する。`None` なら、入力中の文字を消す(取り消し)。
 fn finish_composition(
     context: ITfContext,
@@ -318,10 +349,9 @@ fn finish_composition(
         let context = session_context;
         let existing = composition.borrow_mut().take();
         let Some(composition) = existing else {
-            // 入力中の文字が、画面にない(アプリが、すでに終わらせた)。確定する文字だけ、カーソルの位置に入れる
+            // 入力中の文字が、画面にない(入力していないときの全角スペース、アプリがすでに終わらせた、など)
             if let Some(text) = committed.filter(|t| !t.is_empty()) {
-                let insert: ITfInsertAtSelection = context.cast()?;
-                call!(insert.InsertTextAtSelection(ec, TF_IAS_NOQUERY, &wide(&text)))?;
+                insert_text(&context, ec, &text, anchor.as_deref())?;
             }
             return Ok(());
         };
@@ -910,5 +940,120 @@ mod tests {
         assert_eq!(utf16_offset("𠮷野家", 1), 2);
         assert_eq!(utf16_offset("𠮷野家", 2), 3);
         assert_eq!(utf16_offset("", 3), 0);
+    }
+}
+
+#[cfg(test)]
+mod commit_tests {
+    //! 実物の TSF と RichEdit(メモ帳の入力欄と同じ部品)で、確定の道を動かす。IME は読み込まないし、登録も要らない。
+
+    use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
+    use windows::Win32::System::LibraryLoader::LoadLibraryW;
+    use windows::Win32::UI::Input::KeyboardAndMouse::SetFocus;
+    use windows::Win32::UI::TextServices::{
+        CLSID_TF_ThreadMgr, ITfThreadMgrEx, TF_TMAE_NOACTIVATETIP,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::{
+        CreateWindowExW, DestroyWindow, DispatchMessageW, GetWindowTextW, MSG, PM_REMOVE,
+        PeekMessageW, SendMessageW, SetForegroundWindow, TranslateMessage, WINDOW_EX_STYLE,
+        WM_USER, WS_CHILD, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
+    };
+    use windows::core::w;
+
+    use super::*;
+
+    const EM_SETEDITSTYLE: u32 = WM_USER + 204;
+    const SES_USECTF: usize = 0x0001_0000;
+
+    fn pump() {
+        let mut message = MSG::default();
+        // SAFETY: 自分のスレッドのメッセージを処理する
+        unsafe {
+            while PeekMessageW(&mut message, None, 0, 0, PM_REMOVE).as_bool() {
+                let _ = TranslateMessage(&message);
+                DispatchMessageW(&message);
+            }
+        }
+    }
+
+    /// RichEdit を作って、コンポジションがないまま `texts` を順に確定し、入力欄の文字を返す。
+    /// TSF が使えない環境(画面がない、など)では `None`。
+    fn commit_without_composition(texts: &[&str]) -> Option<String> {
+        let texts: Vec<String> = texts.iter().map(|t| t.to_string()).collect();
+        std::thread::spawn(move || {
+            // SAFETY: このスレッドを、このテストだけで使う
+            unsafe {
+                CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok().ok()?;
+                LoadLibraryW(w!("msftedit.dll")).ok()?;
+                let thread_mgr: ITfThreadMgrEx =
+                    CoCreateInstance(&CLSID_TF_ThreadMgr, None, CLSCTX_INPROC_SERVER).ok()?;
+                let mut client_id = 0u32;
+                thread_mgr
+                    .ActivateEx(&mut client_id, TF_TMAE_NOACTIVATETIP)
+                    .ok()?;
+                let create = |class, style, parent| {
+                    CreateWindowExW(
+                        WINDOW_EX_STYLE(0),
+                        class,
+                        w!(""),
+                        style,
+                        0,
+                        0,
+                        300,
+                        100,
+                        parent,
+                        None,
+                        None,
+                        None,
+                    )
+                };
+                let parent = create(w!("STATIC"), WS_OVERLAPPEDWINDOW | WS_VISIBLE, None).ok()?;
+                let edit = create(w!("RICHEDIT50W"), WS_CHILD | WS_VISIBLE, Some(parent)).ok()?;
+                SendMessageW(
+                    edit,
+                    EM_SETEDITSTYLE,
+                    Some(WPARAM(SES_USECTF)),
+                    Some(LPARAM(SES_USECTF as isize)),
+                );
+                let _ = SetForegroundWindow(parent);
+                let _ = SetFocus(Some(edit));
+                pump();
+                let result = (|| {
+                    let context = thread_mgr.GetFocus().ok()?.GetTop().ok()?;
+                    for text in texts {
+                        finish_composition(
+                            context.clone(),
+                            client_id,
+                            Rc::new(RefCell::new(None)),
+                            Some(text),
+                            TF_ES_SYNC,
+                            None,
+                        )
+                        .expect("確定できる");
+                        pump();
+                    }
+                    let mut buffer = [0u16; 64];
+                    let length = GetWindowTextW(edit, &mut buffer);
+                    Some(String::from_utf16_lossy(&buffer[..length as usize]))
+                })();
+                let _ = DestroyWindow(edit);
+                let _ = DestroyWindow(parent);
+                let _ = thread_mgr.Deactivate();
+                result
+            }
+        })
+        .join()
+        .expect("スレッドが落ちない")
+    }
+
+    #[test]
+    fn spaces_can_be_committed_without_a_composition() {
+        // 全角スペース・半角スペース(Shift+Space で確定する側)・続けて打つ
+        let Some(text) = commit_without_composition(&["\u{3000}", " ", "\u{3000}", "\u{3000}"])
+        else {
+            eprintln!("TSF が使えないので、とばす");
+            return;
+        };
+        assert_eq!(text, "\u{3000} \u{3000}\u{3000}");
     }
 }
