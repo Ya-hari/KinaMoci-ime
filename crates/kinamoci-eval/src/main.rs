@@ -14,6 +14,7 @@
 //! テストセットの形式と指標は data/eval/README.md にある。
 
 mod coverage;
+mod keystroke;
 mod learn;
 mod memory;
 mod metrics;
@@ -128,6 +129,15 @@ struct Cli {
     /// `--timing` で、遅い順に出す件数
     #[arg(long, default_value_t = 10)]
     timing_slowest: usize,
+
+    /// 読みをローマ字で 1 文字ずつ打ったことにして、`Session` の 1 打鍵ごとの時間を測る(ライブ変換・予測変換のオンとオフの組ごと)。
+    /// `--lm` が要る(予測は、言語モデルがあるときだけ出る)。正解率の表は出さない。読みや表記も出さない
+    #[arg(long)]
+    keystroke: bool,
+
+    /// `--keystroke` で、数える周の数(暖機の 1 周は、このほかに行う)
+    #[arg(long, default_value_t = 3)]
+    keystroke_rounds: usize,
 
     /// 読みを 1 文字ずつ打ったことにして、ライブ変換の固定(長い入力の前の文節を固定する)を測る。
     /// 正解率の表は出さない。読みや表記も出さない
@@ -379,6 +389,20 @@ fn main() -> Result<(), Box<dyn Error>> {
             }
         );
         run_timing(&cli, &converter, model.as_ref(), &cases);
+        return Ok(());
+    }
+    if cli.keystroke {
+        if let Some(model) = model {
+            let weight = cli.lm_weight.last().copied().unwrap_or(1.0);
+            if !converter.attach_language_model(model, weight) {
+                return Err("言語モデルを使えません".into());
+            }
+        }
+        converter.prepare_prediction();
+        print!(
+            "{}",
+            keystroke::report(&converter, &cases, cli.keystroke_rounds.max(1))
+        );
         return Ok(());
     }
     if cli.typing {
