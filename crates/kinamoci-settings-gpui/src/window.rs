@@ -595,7 +595,7 @@ impl SettingsView {
             row(
                 "学習した語の数",
                 "",
-                controls::value_text(self.status.learned_words.clone()),
+                h_flex().child(self.status.learned_words.clone()),
             ),
             group("データ"),
             row(
@@ -606,7 +606,7 @@ impl SettingsView {
         ]
     }
 
-    /// 右に出す、候補ウィンドウの見本。見た目ページの値に、その場で追従する(寸法は Slint 版の `candidate-preview.slint` と同じ)。
+    /// 右に出す、候補ウィンドウの見本。見た目ページの値に、その場で追従する(寸法は DLL の `candidate_look.rs` と同じ)。
     fn preview(&self) -> impl IntoElement {
         // 読みは、表記がかなのもの(読みと同じ)には付けない
         const SAMPLES: [(&str, &str); 9] = [
@@ -620,16 +620,12 @@ impl SettingsView {
             ("キナ粉餅", "きなこもち"),
             ("きなこ餅", "きなこもち"),
         ];
-        // 右の欄の幅 320px から、右の余白 20px を引いたもの
-        const PANEL_WIDTH: f32 = 300.;
         const WINDOW_LEFT: f32 = 66.;
         let w = &self.settings.appearance.candidate_window;
         let radius = f32::from(w.corner_radius);
         let font = f32::from(w.font_size);
         let shown = usize::from(w.page_size);
         let row_height = font + 12.;
-        let window_width = (PANEL_WIDTH - WINDOW_LEFT - 12.)
-            .min(56. + font * 6. + if w.show_reading { 96. } else { 0. });
         let rows = SAMPLES
             .iter()
             .take(shown)
@@ -644,12 +640,12 @@ impl SettingsView {
                 h_flex()
                     .h(px(row_height))
                     .px(px(10.))
-                    .gap(px(10.))
                     .rounded(px((radius - 4.).max(0.)))
                     .when(first, |r| r.bg(theme::accent()))
                     .child(
                         div()
                             .w(px(12.))
+                            .mr(px(10.))
                             .flex_none()
                             .text_size(px(12.))
                             .text_color(sub)
@@ -669,15 +665,25 @@ impl SettingsView {
                     .when(w.show_reading && !reading.is_empty(), |r| {
                         r.child(
                             div()
-                                .flex_1()
-                                .flex()
-                                .justify_end()
+                                .ml_auto()
+                                .pl(px(12.))
+                                .flex_none()
                                 .text_size(px(12.))
                                 .text_color(sub)
                                 .child(*reading),
                         )
                     })
             });
+        // 1 ページに入りきらないときだけ、下に「何番目/全部」を出す
+        let footer = (SAMPLES.len() > shown).then(|| {
+            h_flex()
+                .h(px(24.))
+                .px(px(10.))
+                .justify_end()
+                .text_size(px(12.))
+                .text_color(theme::text_sub())
+                .child(format!("候補 1/{}", SAMPLES.len()))
+        });
         div()
             .relative()
             .flex_1()
@@ -717,26 +723,35 @@ impl SettingsView {
                     .child("を食べた"),
             )
             .child(
-                // 候補ウィンドウ(影が付くのは、ここだけ)
-                v_flex()
+                // 候補ウィンドウは、いちばん長い行に合わせた幅。右に入らないときは、左へ寄せる
+                h_flex()
                     .absolute()
-                    .left(px(WINDOW_LEFT))
+                    .left_0()
+                    .right(px(12.))
                     .top(px(84.))
-                    .w(px(window_width))
-                    .h(px(shown as f32 * row_height + 8.))
-                    .p(px(4.))
-                    .rounded(px(radius))
-                    .bg(theme::candidate_bg())
-                    .border_1()
-                    .border_color(theme::candidate_border())
-                    .shadow(vec![BoxShadow {
-                        color: theme::candidate_shadow(),
-                        offset: point(px(0.), px(6.)),
-                        blur_radius: px(16.),
-                        spread_radius: px(0.),
-                        inset: false,
-                    }])
-                    .children(rows),
+                    .items_start()
+                    .child(div().w(px(WINDOW_LEFT)).min_w_0())
+                    .child(
+                        // 影が付くのは、ここだけ
+                        v_flex()
+                            .flex_none()
+                            .min_w(px(56. + font * 6.))
+                            .max_w(px(600.))
+                            .p(px(4.))
+                            .rounded(px(radius))
+                            .bg(theme::candidate_bg())
+                            .border_1()
+                            .border_color(theme::candidate_border())
+                            .shadow(vec![BoxShadow {
+                                color: theme::candidate_shadow(),
+                                offset: point(px(0.), px(6.)),
+                                blur_radius: px(16.),
+                                spread_radius: px(0.),
+                                inset: false,
+                            }])
+                            .children(rows)
+                            .children(footer),
+                    ),
             )
             .child(
                 div()
@@ -838,10 +853,11 @@ impl SettingsView {
             info("Mozc", "辞書の元データ(BSD-3-Clause ほか)"),
             info("SudachiDict", "辞書の元データ(Apache-2.0 ほか)"),
             info("Wikipedia 日本語版", "言語モデルの元データ(CC BY-SA 4.0)"),
-            note(
-                "それぞれの著作権表示と許諾の全文は、辞書パックに同梱しています。",
-                theme::text_sub(),
-            ),
+            div()
+                .text_size(px(12.))
+                .text_color(theme::text_sub())
+                .child("それぞれの著作権表示と許諾の全文は、辞書パックに同梱しています。")
+                .into_any_element(),
         ]
     }
 
