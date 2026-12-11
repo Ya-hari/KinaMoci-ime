@@ -4,7 +4,8 @@
 //! - **Local**: `kinamoci_core::Session` を、変換器なし(`None`)で使う。ローマ字をひらがなにして、Space と Enter で、ひらがなのまま確定する
 //!
 //! 逃げ道(`docs/ime.md`、`docs/ime-3b-plan.md`):
-//! - 時間切れ・切断・読めない応答のとき、**画面に出ているとおりに確定**して(変換中なら、選んでいる候補のまま)、Local に切り替える
+//! - 読みを打っている途中に、文字や編集のキーが時間切れになったら、**確定せずに**、打ったキーを Local に打ち直して、そのまま打ち続ける(打ちかけのローマ字を確定しないため)
+//! - それ以外の時間切れ(変換中など)・切断・読めない応答のとき、**画面に出ているとおりに確定**して(変換中なら、選んでいる候補のまま)、Local に切り替える
 //! - つなぎ直しは、入力中でないときだけ。失敗が続くと、間を 5 秒 → 30 秒 → 60 秒と空け、そのあとは、`activate` まで Local のまま
 //! - パイプがなくてつなげないときは、`Connector::start_server` でサーバーを起動する(待たない。Local で続けて、1 秒後につなぎ直す)。
 //!   起動は、1 回の `Activate` で 3 回まで、30 秒以上の間隔で。起動してよいかの条件は、`launcher.rs`
@@ -93,6 +94,10 @@ pub struct Backend<C: Connector> {
     shown: Option<Preedit>,
     /// 逃げ道に落ちたとき、まだ確定していない文字(次のキー、または `commit` で確定する)
     pending: Option<String>,
+    /// いまの入力で打ったキー(メモリの中だけ。ログに出さない)。Local で同じ読みを作り直せないキーが混ざったら `None`
+    typed: Option<Vec<KeyEvent>>,
+    /// 時間切れのあと、Local に打ち直したが、画面はまだサーバーの表示のまま
+    restored: bool,
     failures: u32,
     /// 続けて、時間切れになった回数(サーバーが答えたら、0 に戻す)
     timeouts: u32,
@@ -124,6 +129,8 @@ impl<C: Connector> Backend<C> {
             app,
             shown: None,
             pending: None,
+            typed: None,
+            restored: false,
             failures: 0,
             timeouts: 0,
             absences: 0,
@@ -166,6 +173,8 @@ impl<C: Connector> Backend<C> {
         self.local = self.fresh_local();
         self.shown = None;
         self.pending = None;
+        self.typed = None;
+        self.restored = false;
         self.failures = 0;
         self.timeouts = 0;
         self.absences = 0;
@@ -251,7 +260,7 @@ impl<C: Connector> Backend<C> {
         match result {
             Ok(eaten) => eaten,
             Err(e) => {
-                self.fail_over(&e);
+                self.fail_over(&e, is_retypable(event));
                 // 入力中だったなら、次のキー(`send_key`)で、画面のとおりに確定する
                 self.pending.is_some() || self.local.test_key(event)
             }
@@ -283,9 +292,15 @@ impl<C: Connector> Backend<C> {
                 .client
                 .send_key(remote.session, to_ipc_key(event.key), to_ipc_mods(event));
         match result {
-            Ok(out) => self.apply_remote(out),
+            Ok(out) => {
+                let composing = self.is_composing();
+                let restarted = out.committed.is_some();
+                let out = self.apply_remote(out);
+                self.record(event, composing, restarted);
+                out
+            }
             Err(e) => {
-                self.fail_over(&e);
+                self.fail_over(&e, is_retypable(event));
                 match self.pending.take() {
                     Some(text) => self.flush_pending(text, event),
                     None => {
@@ -304,6 +319,14 @@ impl<C: Connector> Backend<C> {
             self.candidates = None;
             return committed(text);
         }
+        if self.restored
+            && let Some(shown) = self.shown.take()
+        {
+            // 打ち直したあと、キーが来ていない。確定するのは、画面に出ているとおり
+            self.restored = false;
+            self.local = self.fresh_local();
+            return committed(shown.text);
+        }
         let Some(remote) = self.remote.as_mut() else {
             let out = self.local.commit();
             return self.apply(out);
@@ -311,7 +334,7 @@ impl<C: Connector> Backend<C> {
         match remote.client.commit(remote.session) {
             Ok(out) => self.apply_remote(out),
             Err(e) => {
-                self.fail_over(&e);
+                self.fail_over(&e, false);
                 self.pending
                     .take()
                     .map(committed)
@@ -325,11 +348,13 @@ impl<C: Connector> Backend<C> {
         self.shown = None;
         self.candidates = None;
         self.pending = None;
+        self.typed = None;
+        self.restored = false;
         self.local.reset();
         if let Some(remote) = self.remote.as_mut()
             && let Err(e) = remote.client.reset(remote.session)
         {
-            self.fail_over(&e);
+            self.fail_over(&e, false);
             self.pending = None;
         }
     }
@@ -339,6 +364,10 @@ impl<C: Connector> Backend<C> {
     fn apply(&mut self, out: Output) -> Output {
         self.shown = out.preedit.clone();
         self.candidates = None;
+        self.restored = false;
+        if self.shown.is_none() {
+            self.typed = None;
+        }
         if let Some(mode) = out.mode {
             self.mode = mode;
             self.local.set_mode(mode);
@@ -352,14 +381,21 @@ impl<C: Connector> Backend<C> {
     }
 
     /// つながらなくなった。画面に出ている文字を、確定待ちにして、Local に切り替える。
-    fn fail_over(&mut self, error: &ClientError) {
+    /// `retype` は、時間切れになったキーが、打ち直したあとに続けられるキーか([`is_retypable`])。
+    fn fail_over(&mut self, error: &ClientError, retype: bool) {
         self.connector.log(&format!(
             "server connection lost; using the local mode: {error}"
         ));
         self.drop_remote();
-        self.pending = self.shown.take().map(|p| p.text);
-        self.candidates = None;
         self.local = self.fresh_local();
+        // 打ち直すかは、窓の内容(予測を選んでいるか)を見るので、先に決める
+        if retype && error.is_timeout() && self.replay() {
+            self.restored = true;
+        } else {
+            self.pending = self.shown.take().map(|p| p.text);
+        }
+        self.typed = None;
+        self.candidates = None;
         if error.is_timeout() && self.timeouts < QUICK_RETRIES {
             // 1 回の時間切れでは、長く止めない。次のキーで、つなぎ直す(待つ上限の 200 ms は、そのまま)。
             // つなぎ直した接続は、別の Session になる(遅れて来た返事が、混ざらない)
@@ -368,6 +404,42 @@ impl<C: Connector> Backend<C> {
         } else {
             self.note_failure();
         }
+    }
+
+    /// サーバーが受け取ったキーを覚える。`composing` はキーの前に入力中だったか、`restarted` は確定を伴ったか。
+    fn record(&mut self, event: &KeyEvent, composing: bool, restarted: bool) {
+        if self.shown.is_none() {
+            return;
+        }
+        if !composing || restarted {
+            // 新しい入力の始まり
+            self.typed = matches!(event.key, Key::Char(_)).then(|| vec![*event]);
+        } else if !is_retypable(event) {
+            self.typed = None;
+        } else if let Some(typed) = self.typed.as_mut() {
+            typed.push(*event);
+        }
+    }
+
+    /// 読みを打っている途中なら、打ったキーを `local` に打ち直す。できたら `true`。
+    fn replay(&mut self) -> bool {
+        // 変換中と、予測を選んでいるときは、画面の文字が読みと違うので、そのまま確定する
+        let input = self
+            .shown
+            .as_ref()
+            .is_some_and(|p| p.state == PreeditState::Input);
+        let picked = self.candidates.as_ref().is_some_and(|c| !c.unselected);
+        let Some(typed) = self.typed.as_ref().filter(|_| input && !picked) else {
+            return false;
+        };
+        let mut composing = false;
+        for event in typed {
+            composing = self.local.send_key(event, None).preedit.is_some();
+        }
+        if !composing {
+            self.local = self.fresh_local();
+        }
+        composing
     }
 
     fn note_failure(&mut self) {
@@ -549,6 +621,15 @@ pub fn ask_initial_mode<C: Connector>(
             None
         }
     }
+}
+
+/// 打ち直すと、サーバーと同じ読みになるキー(文字と、読みの中の編集)。Space・Tab・Enter などは、変換や予測に関わるので、違う。
+fn is_retypable(event: &KeyEvent) -> bool {
+    matches!(
+        event.key,
+        Key::Char(_) | Key::Backspace | Key::Delete | Key::Left | Key::Right | Key::Home | Key::End
+    ) && !event.modifiers.ctrl
+        && !event.modifiers.alt
 }
 
 fn committed(text: String) -> Output {
