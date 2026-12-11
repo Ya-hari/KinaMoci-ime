@@ -4,6 +4,7 @@
 #   scripts\windows\uninstall.ps1          # 登録を消す
 #   scripts\windows\uninstall.ps1 -Clean   # さらに、コピーしたもの・スタートメニュー・「アプリと機能」の項目も消す(使用中のものは残る)
 #   scripts\windows\uninstall.ps1 -Force   # KinaMoci 以外に使える日本語の入力メソッドがなくても、消す
+#   scripts\windows\uninstall.ps1 -RemoveUserData  # 解除できたら、学習の記録とユーザー辞書も消す(既定は残す。設定とログは残る)
 #   scripts\windows\uninstall.ps1 -Pause   # 終わったときに、Enter を待つ(「アプリと機能」から実行するとき)
 #   -Report: 窓を出さずに昇格し、段階・記録・失敗の理由・注意を「##」の行で出す。Enter を待たない。記録は %TEMP%\KinaMoci-uninstall.log に残る。
 # 「アプリと機能」の「アンインストール」は、kinamoci-settings.exe --uninstall を実行する。それが %ProgramFiles%\KinaMoci\scripts\ の
@@ -27,6 +28,8 @@ param(
     [switch]$Clean,
     # KinaMoci 以外に使える日本語の入力メソッドがなくても、消す
     [switch]$Force,
+    # 解除できたら、いまの利用者の学習の記録とユーザー辞書も消す。昇格した側には渡さない(別の管理者の %APPDATA% になりうる)
+    [switch]$RemoveUserData,
     # 終わったときに、使っている本人のウィンドウで、Enter を待つ
     [switch]$Pause,
     # 昇格し直した側のウィンドウで動いているとき(終わったときに、結果が読めるよう、Enter を待つ。事前の確認は、昇格の前に済んでいる)
@@ -81,6 +84,24 @@ function Remove-ServerSide {
     try { if (Remove-ServerRun) { Write-Host 'ログオンのときの起動を外しました(HKCU の Run)。'; Send-Report 'LOG' 'task-removed' } }
     catch { Write-Host "ログオンのときの起動を外せませんでした: $_" -ForegroundColor Yellow }
     Stop-ServerSide
+}
+
+# -RemoveUserData のとき、登録が消えたあとで、本人のプロセスで呼ぶ。
+function Remove-SelectedUserData {
+    if (-not $RemoveUserData) { return }
+    if (-not (Stop-LeftoverServer)) {
+        Write-Host 'サーバーが動いたままなので、学習の記録とユーザー辞書は消していません。' -ForegroundColor Yellow
+        Add-Warning 'datakept'
+        return
+    }
+    $left = @(Remove-UserData)
+    if ($left.Count -gt 0) {
+        foreach ($f in $left) { Write-Host "消せませんでした: $f" -ForegroundColor Yellow }
+        Add-Warning 'datakept'
+        return
+    }
+    Write-Host '学習の記録とユーザー辞書を消しました。'
+    Send-Report 'LOG' 'data-removed'
 }
 
 function Wait-Enter {
@@ -202,6 +223,7 @@ try {
         }
         if ($code -ne 0) { Exit-Script $code }
         Remove-ServerSide
+        Remove-SelectedUserData
         # 解除の後の確認は、昇格する前の、使っている本人のプロセスで行う
         if ((Invoke-PostCheck) -ne 0) { Write-RecoveryHint; Exit-Script 2 }
         Exit-Script 0
@@ -239,6 +261,7 @@ try {
     }
     if (-not $Elevated) {
         Remove-ServerSide
+        Remove-SelectedUserData
         if ((Invoke-PostCheck) -ne 0) { Write-RecoveryHint; Exit-Script 2 }
     }
     if ($Elevated -and $Report) {

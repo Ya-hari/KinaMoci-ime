@@ -65,7 +65,7 @@ gh attestation verify .\KinaMoci-<版>-windows-x64.zip --repo Ya-hari/KinaMoci-i
 
 解除すると、登録、サーバーの自動起動、`%ProgramFiles%\KinaMoci` にコピーしたもの、スタートメニューの項目が消えます。使用中で消せなかったフォルダは、サインアウトか再起動のあとで、手で消せます。
 
-解除しても、`%APPDATA%\KinaMoci`(設定・ユーザー辞書)と `%LOCALAPPDATA%\KinaMoci`(学習・ログ)は残ります。不要なら、手で消してください。
+解除しても、`%APPDATA%\KinaMoci`(設定・ユーザー辞書)と `%LOCALAPPDATA%\KinaMoci`(学習・ログ)は残ります。不要なら、手で消してください。zip の `uninstall.cmd -RemoveUserData` は、学習の記録とユーザー辞書も消します(解除する本人の分だけ。設定とログは残ります。元に戻せません)。
 
 ## 入力できなくなったら
 

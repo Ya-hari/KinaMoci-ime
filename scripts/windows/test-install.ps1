@@ -33,6 +33,8 @@ $ClsidKinaMoci = '{00000000-7E57-4000-8000-000000000000}'
 $UninstallKeyPath = "$env:KINAMOCI_TEST_KEY\Uninstall"
 $StateFile = Join-Path $env:KINAMOCI_TEST_ROOT 'registered.txt'
 $env:TEMP = $env:KINAMOCI_TEST_ROOT
+$env:APPDATA = Join-Path $env:KINAMOCI_TEST_ROOT 'Roaming'
+$env:LOCALAPPDATA = Join-Path $env:KINAMOCI_TEST_ROOT 'Local'
 function Test-Admin { return -not $env:KINAMOCI_TEST_UNELEVATED }
 # 昇格の代わりに、同じ権限の別のプロセスで動かす(子は、昇格した側として扱う)
 function Start-Elevated([string[]]$argList, [switch]$Hidden) {
@@ -70,6 +72,7 @@ function Get-ServerRun { return $null }
 function Invoke-Ctl([string]$ctl, [string[]]$ctlArgs) { return [pscustomobject]@{ Code = 3; Output = 'not running' } }
 function Test-ServerRunning([string]$ctl) { return $false }
 function Stop-KinaMociServer([string]$ctl) { return $true }
+function Stop-LeftoverServer { return -not $env:KINAMOCI_TEST_SERVER_STUCK }
 function Start-KinaMociServer([string]$serverExe, [string]$ctl) { return $true }
 '@
 
@@ -121,9 +124,9 @@ try {
 
     # 安全の確認: 偽物に置き換わっていなければ、ここで止める(本物の install.ps1 は、昇格を求める)
     $probe = ". '$pkg\scripts\windows\common.ps1'; . '$pkg\scripts\windows\server.ps1'; . '$pkg\scripts\windows\appentry.ps1'; " +
-        '@((Test-Admin), $ClsidKinaMoci, $UninstallKeyPath, $env:ProgramFiles) -join [char]32'    # 5.1 は、引数の中の二重引用符を落とす
+        '@((Test-Admin), $ClsidKinaMoci, $UninstallKeyPath, $env:ProgramFiles, $env:APPDATA, $env:LOCALAPPDATA) -join [char]32'    # 5.1 は、引数の中の二重引用符を落とす
     [void](Invoke-Child @('-Command', $probe))
-    $expected = "True {00000000-7E57-4000-8000-000000000000} $testKey\Uninstall $programFiles"
+    $expected = "True {00000000-7E57-4000-8000-000000000000} $testKey\Uninstall $programFiles $(Join-Path $tmp 'Roaming') $(Join-Path $tmp 'Local')"
     if ($script:output.Trim() -ne $expected) { throw "偽物に置き換わっていないので、止めます: $($script:output)" }
 
     Write-Host '== 登録に失敗したとき'
@@ -276,6 +279,42 @@ try {
     }
     if ($script:failed) { Write-Host $details }
 
+    Write-Host '== 学習の記録とユーザー辞書も消す(-RemoveUserData)'
+    $data = @('Local\KinaMoci\learning\learning.tsv', 'Local\KinaMoci\learning\learning.tsv.broken', 'Roaming\KinaMoci\user-dictionary.tsv', 'Roaming\KinaMoci\user-dictionary.tsv.tmp') | ForEach-Object { Join-Path $tmp $_ }
+    $others = @('Roaming\KinaMoci\settings.json', 'Local\KinaMoci\log\server.log') | ForEach-Object { Join-Path $tmp $_ }
+    function New-FakeData { foreach ($f in $data + $others) { New-Item -ItemType Directory -Force (Split-Path -Parent $f) | Out-Null; Set-Content -LiteralPath $f -Value 'x' } }
+    function Get-Existing([string[]]$files) { return @($files | Where-Object { Test-Path -LiteralPath $_ }).Count }
+    New-FakeData
+    $env:KINAMOCI_TEST_UNELEVATED = $null
+    Check ((Install-Package) -eq 0) '登録'
+    $env:KINAMOCI_TEST_UNELEVATED = '1'
+    Check ((Uninstall-FromEntry @('-Report')) -eq 0) '指定しない解除'
+    Check ((Get-Existing $data) -eq $data.Count) '指定しなければ、残す'
+    $env:KINAMOCI_TEST_UNELEVATED = $null
+    Check ((Install-Package) -eq 0) '登録'
+    $env:KINAMOCI_TEST_UNELEVATED = '1'
+    $env:KINAMOCI_TEST_UAC_CANCELLED = '1'
+    Check ((Uninstall-FromEntry @('-Report', '-RemoveUserData')) -eq 1) '管理者の確認を断った'
+    Check ((Get-Existing $data) -eq $data.Count) '解除できなければ、残す'
+    Remove-Item Env:KINAMOCI_TEST_UAC_CANCELLED
+    $env:KINAMOCI_TEST_SERVER_STUCK = '1'
+    $code = Uninstall-FromEntry @('-Report', '-RemoveUserData')
+    Check (($code -eq 0) -and ((Get-Outcome) -eq '##WARN datakept')) "サーバーが残った($code): $(Get-Outcome)"
+    Check ((Get-Existing $data) -eq $data.Count) 'サーバーが動いたままなら、残す'
+    Remove-Item Env:KINAMOCI_TEST_SERVER_STUCK
+    $env:KINAMOCI_TEST_UNELEVATED = $null
+    Check ((Install-Package) -eq 0) '登録'
+    $env:KINAMOCI_TEST_UNELEVATED = '1'
+    $code = Uninstall-FromEntry @('-Report', '-RemoveUserData')
+    Check (($code -eq 0) -and ((Get-Outcome) -eq '') -and ((Get-Details) -match 'LOG data-removed')) "消した($code): $(Get-Outcome)"
+    Check ((Get-Existing $data) -eq 0) '学習の記録とユーザー辞書が消えた'
+    Check ((Get-Existing $others) -eq $others.Count) '設定とログは残る'
+    New-FakeData
+    $env:KINAMOCI_TEST_UNELEVATED = $null
+    Check ((Install-Package) -eq 0) '登録'
+    Check ((Uninstall-FromEntry @('-RemoveUserData')) -eq 0) '管理者のまま解除'
+    Check ((Get-Existing $data) -eq 0) '管理者のまま解除しても消える'
+
     Write-Host '== 窓を出さない解除で、使用中のファイルがある'
     $env:KINAMOCI_TEST_UNELEVATED = $null
     Check ((Install-Package) -eq 0) '登録'
@@ -297,7 +336,7 @@ try {
     Check ((Invoke-Child @('-File', $Matches[1], '-Clean', '-Pause') '') -eq 0) '解除できる'
 }
 finally {
-    Remove-Item Env:KINAMOCI_TEST_ROOT, Env:KINAMOCI_TEST_KEY, Env:KINAMOCI_TEST_REGSVR_FAILS, Env:KINAMOCI_TEST_NO_OTHER_IME, Env:KINAMOCI_TEST_UNELEVATED, Env:KINAMOCI_TEST_UAC_CANCELLED, Env:KINAMOCI_TEST_UNREGISTER_FAILS -ErrorAction SilentlyContinue
+    Remove-Item Env:KINAMOCI_TEST_ROOT, Env:KINAMOCI_TEST_KEY, Env:KINAMOCI_TEST_REGSVR_FAILS, Env:KINAMOCI_TEST_NO_OTHER_IME, Env:KINAMOCI_TEST_UNELEVATED, Env:KINAMOCI_TEST_UAC_CANCELLED, Env:KINAMOCI_TEST_UNREGISTER_FAILS, Env:KINAMOCI_TEST_SERVER_STUCK -ErrorAction SilentlyContinue
     Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue
     Remove-Item -Path $testKey -Recurse -Force -ErrorAction SilentlyContinue
 }

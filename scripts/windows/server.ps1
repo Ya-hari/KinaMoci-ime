@@ -156,6 +156,34 @@ function Stop-KinaMociServer([string]$ctl, [int]$waitMs = 5000) {
 }
 
 # 登録されている DLL の隣にある、サーバー・ctl の場所(なければ $null)。
+# 学習の記録とユーザー辞書を消す(解除で、利用者が選んだときだけ呼ぶ)。いまの利用者の分の、決まった名前のファイルだけ。
+# 設定とログは残す。消せなかったファイルを返す
+function Remove-UserData {
+    $files = @()
+    foreach ($suffix in '', '.tmp', '.broken') {
+        if ($env:LOCALAPPDATA) { $files += Join-Path $env:LOCALAPPDATA "KinaMoci\learning\learning.tsv$suffix" }
+        if ($env:APPDATA) { $files += Join-Path $env:APPDATA "KinaMoci\user-dictionary.tsv$suffix" }
+    }
+    $left = @()
+    foreach ($f in $files) {
+        if (-not (Test-Path -LiteralPath $f)) { continue }
+        try { Remove-Item -LiteralPath $f -Force -ErrorAction Stop } catch { $left += $f }
+    }
+    return $left
+}
+
+# 解除の途中で起動し直されたサーバーが残っていれば、終わらせる(動いたままだと、終わるときに、学習の記録を書き戻す)。
+# 本人のセッションの、インストール先のサーバーだけ。残っていなければ $true
+function Stop-LeftoverServer {
+    $session = (Get-Process -Id $PID).SessionId
+    $root = Get-InstallRoot
+    $find = { @(Get-Process -Name 'kinamoci-server' -ErrorAction SilentlyContinue | Where-Object { $_.SessionId -eq $session -and $_.Path -like "$root\*" }) }
+    foreach ($p in (& $find)) {
+        try { Stop-Process -Id $p.Id -Force -ErrorAction Stop; [void]$p.WaitForExit(5000) } catch { }
+    }
+    return (& $find).Count -eq 0
+}
+
 function Get-InstalledServerPaths {
     $reg = Get-KinaMociRegistration
     if (-not $reg.DllPath) { return [pscustomobject]@{ Server = $null; Ctl = $null } }
