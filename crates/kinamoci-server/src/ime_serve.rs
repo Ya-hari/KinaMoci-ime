@@ -151,6 +151,8 @@ fn reply_of(session: &Session, output: session::Output, look: &ime::WindowLook) 
             kind: ime::CandidatesKind::Input,
             prediction_start: s.prediction_start,
             unselected: s.selected.is_none(),
+            // 入力中の窓では、学習を消せない
+            learned: false,
             reading: String::new(),
             look: Some(look.clone()),
         });

@@ -116,6 +116,8 @@ pub struct Backend<C: Connector> {
     mode_synced: bool,
     /// 候補ウィンドウに出す内容(サーバーで変換中のときだけ)
     candidates: Option<ime::Candidates>,
+    /// 利用者に出す知らせ(`take_message` で 1 度だけ受け取る)
+    message: Option<&'static str>,
 }
 
 impl<C: Connector> Backend<C> {
@@ -142,6 +144,7 @@ impl<C: Connector> Backend<C> {
             user_toggled: false,
             mode_synced: false,
             candidates: None,
+            message: None,
         };
         backend.mode = backend.builtin_initial_mode();
         backend.local = backend.fresh_local();
@@ -184,6 +187,11 @@ impl<C: Connector> Backend<C> {
         self.last_launch = None;
     }
 
+    /// 利用者に出す知らせ(「登録しました」など)。受け取ると、なくなる。
+    pub fn take_message(&mut self) -> Option<&'static str> {
+        self.message.take()
+    }
+
     /// 候補ウィンドウに出す内容。`None` なら、窓を閉じる。
     pub fn candidates(&self) -> Option<&ime::Candidates> {
         self.candidates.as_ref()
@@ -194,6 +202,11 @@ impl<C: Connector> Backend<C> {
         // サーバーが答えた
         self.timeouts = 0;
         let candidates = out.candidates.take();
+        self.message = match out.notice {
+            Some(ime::Notice::Registered) => Some("登録しました"),
+            Some(ime::Notice::CannotRegister) => Some("登録できませんでした"),
+            Some(ime::Notice::EngineNotReady | ime::Notice::Unknown) | None => None,
+        };
         let out = self.apply(from_ipc_output(out));
         self.candidates = candidates;
         out
@@ -696,7 +709,7 @@ fn from_ipc_output(out: ime::Output) -> Output {
         }),
         notice: match out.notice {
             Some(ime::Notice::EngineNotReady) => Some(Notice::EngineNotReady),
-            // 「登録しました」などの表示は、DLL のあとの仕事(いまは、何も出さない)
+            // 「登録しました」などは、`take_message` で出す
             Some(ime::Notice::Registered | ime::Notice::CannotRegister | ime::Notice::Unknown)
             | None => None,
         },

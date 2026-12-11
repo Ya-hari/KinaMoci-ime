@@ -59,6 +59,16 @@ pub fn shows_reading(text: &str, reading: &str) -> bool {
     !reading.is_empty() && text != reading && !text.chars().all(is_kana)
 }
 
+/// 学習を消すキーの説明。
+pub const FORGET_NOTE: &str = "Ctrl+Delete で学習を消す";
+
+/// 窓の下の左に出すもの。知らせ(「登録しました」など)が先。なければ、選んでいる候補が学習で上に来ているときだけ、
+/// 学習を消すキーの説明(消せるのは、変換中だけ)。
+pub fn footer_note(candidates: &Candidates, message: Option<&'static str>) -> Option<&'static str> {
+    let forgettable = candidates.kind == CandidatesKind::Conversion && candidates.learned;
+    message.or(forgettable.then_some(FORGET_NOTE))
+}
+
 /// 窓の 1 行。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Row {
@@ -362,5 +372,24 @@ mod tests {
         // 読みがない・表記が読みと同じ
         assert!(!shows_reading("黄粉", ""));
         assert!(!shows_reading("abc", "abc"));
+    }
+
+    #[test]
+    fn forgetting_is_explained_only_for_a_learned_candidate() {
+        let mut candidates = Candidates {
+            kind: CandidatesKind::Conversion,
+            ..Candidates::default()
+        };
+        assert_eq!(footer_note(&candidates, None), None);
+        candidates.learned = true;
+        assert_eq!(footer_note(&candidates, None), Some(FORGET_NOTE));
+        // 知らせが先
+        assert_eq!(
+            footer_note(&candidates, Some("登録しました")),
+            Some("登録しました")
+        );
+        // 入力中は、消せないので出さない
+        candidates.kind = CandidatesKind::Input;
+        assert_eq!(footer_note(&candidates, None), None);
     }
 }

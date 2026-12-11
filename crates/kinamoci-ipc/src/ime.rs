@@ -174,6 +174,9 @@ pub struct Candidates {
     /// どの行も選んでいない(`selected` は意味を持たない)
     #[serde(default)]
     pub unselected: bool,
+    /// 選んでいる候補が、学習で順位が上がったものか(DLL は、このときだけ「Ctrl+Delete で学習を消す」を出す)
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub learned: bool,
     /// 選んでいる文節の読み(変換中のとき)。候補の横に出す。省かれたら、読みなし
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub reading: String,

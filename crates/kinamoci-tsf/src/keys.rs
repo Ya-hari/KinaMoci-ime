@@ -23,6 +23,8 @@ pub fn to_key(vk: u32, scancode: u32) -> Option<Key> {
         0x27 => Key::Right,
         0x28 => Key::Down,
         0x2E => Key::Delete,
+        // F7。Ctrl+F7 は、ユーザー辞書への登録(Ctrl なしは、ほかの文字の出ないキーと同じ)
+        0x76 => Key::F7,
         // 半角/全角キー(VK_KANJI)。入力モードの切り替え
         0x19 => Key::ToggleMode,
         // Shift・Ctrl・Alt(と、左右)・CapsLock・NumLock・ScrollLock・Windows キー、
@@ -130,6 +132,7 @@ mod tests {
             (0x27, Key::Right),
             (0x28, Key::Down),
             (0x2E, Key::Delete),
+            (0x76, Key::F7),
         ];
         for (vk, key) in cases {
             assert_eq!(to_key(vk, 0), Some(key), "vk = {vk:#x}");
