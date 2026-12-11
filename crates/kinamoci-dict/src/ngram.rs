@@ -250,6 +250,11 @@ pub struct VocabWord<'a> {
 }
 
 impl NgramModel {
+    /// [`NgramModel::open`] で mmap した、ファイルの中身。メモリに固定するために使う。バイト列から作ったときは `None`。
+    pub fn mapped_bytes(&self) -> Option<&[u8]> {
+        self.storage.mapped()
+    }
+
     /// 言語モデルのファイルを mmap で開く。語彙の表は、開くときにメモリに作る。
     pub fn open(path: &Path) -> Result<NgramModel, DictError> {
         NgramModel::from_storage(Storage::map(path)?)

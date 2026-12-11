@@ -120,6 +120,9 @@ impl ServerState {
                                 crate::log!("language model failed to load: {message}")
                             }
                         }
+                        // しばらく使わないと、Windows が辞書と言語モデルをメモリから追い出して、次の打鍵が
+                        // 数百 ms かかる。言語モデルまで読んだあとで、固定する(変換は、固定の間も使える)
+                        crate::resident::keep(&converter);
                     }
                 }
                 Err(message) => {

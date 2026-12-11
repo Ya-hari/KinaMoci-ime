@@ -160,6 +160,20 @@ impl Converter {
         &self.connection
     }
 
+    /// mmap しているファイル(連接表、辞書、付いていれば言語モデル)の中身。サーバーが、メモリに固定するために使う。
+    /// バイト列から作ったものは、含まない。
+    pub fn mapped_regions(&self) -> Vec<&[u8]> {
+        let model = self
+            .language_model
+            .get()
+            .and_then(|(m, _)| m.mapped_bytes());
+        std::iter::once(self.connection.mapped_bytes())
+            .chain(self.dictionaries.iter().map(Dictionary::mapped_bytes))
+            .chain(std::iter::once(model))
+            .flatten()
+            .collect()
+    }
+
     /// 辞書の一覧(渡した順)。
     pub fn dictionaries(&self) -> &[Dictionary] {
         &self.dictionaries
