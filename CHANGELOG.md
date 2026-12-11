@@ -1,5 +1,27 @@
 # Changelog
 
+## [0.3.0](https://github.com/Ya-hari/KinaMoci-ime/compare/v0.2.0...v0.3.0) (2026-12-11)
+
+
+### 追加
+
+* Ctrl+F7 の登録を DLL で受けて「登録しました」を出し、学習を消すキーを窓に出す ([#115](https://github.com/Ya-hari/KinaMoci-ime/issues/115)) ([dd13d79](https://github.com/Ya-hari/KinaMoci-ime/commit/dd13d79c6659661b2ad15573ee9ad92678de7a24))
+* GPUI 版の学習ページで、学習のオン・オフ、覚えた語の数、全部消す操作を使えるようにする ([#116](https://github.com/Ya-hari/KinaMoci-ime/issues/116)) ([8af7f10](https://github.com/Ya-hari/KinaMoci-ime/commit/8af7f10dd09b10ac403528b208ac4892ee9cf675))
+* パスワード欄などでは、学習しないことをサーバーに伝える ([#105](https://github.com/Ya-hari/KinaMoci-ime/issues/105)) ([c3ca7c3](https://github.com/Ya-hari/KinaMoci-ime/commit/c3ca7c32025b85a994d1e9359355896a5dbabe20))
+* ユーザー辞書を足す(登録・取り込み・Ctrl+F7・管理用の要求) ([#104](https://github.com/Ya-hari/KinaMoci-ime/issues/104)) ([2372996](https://github.com/Ya-hari/KinaMoci-ime/commit/237299603ead1704148fc1ed7d7c8dfe313a1a8a))
+* 入力モードを切り替えたとき、カーソルのそばに「あ」「A」を短く出す ([#122](https://github.com/Ya-hari/KinaMoci-ime/issues/122)) ([99b7244](https://github.com/Ya-hari/KinaMoci-ime/commit/99b72447e47d56230ccbadae361da71f00da3dd4))
+* 学習で順位が上がった候補を選んでいるときに、candidates.learned を立てる ([#124](https://github.com/Ya-hari/KinaMoci-ime/issues/124)) ([3109bc5](https://github.com/Ya-hari/KinaMoci-ime/commit/3109bc52fa3000164f31f1cdf808d3b4de5d84d0))
+* 設定画面に、ユーザー辞書の一覧・削除・表記の直し・取り込みを足す ([#127](https://github.com/Ya-hari/KinaMoci-ime/issues/127)) ([3dc73e4](https://github.com/Ya-hari/KinaMoci-ime/commit/3dc73e4c42dde5b02ceb770ef9f1595bcbbae47c))
+* 設定画面の GPUI 版を試作する ([#85](https://github.com/Ya-hari/KinaMoci-ime/issues/85)) ([f2e5b14](https://github.com/Ya-hari/KinaMoci-ime/commit/f2e5b14e926954ee2db8337e4d96db250ab8b279))
+* 設定画面を GPUI 版に切り替えて、Slint 版と GPL の表示を外す ([#126](https://github.com/Ya-hari/KinaMoci-ime/issues/126)) ([2d4881c](https://github.com/Ya-hari/KinaMoci-ime/commit/2d4881ccabbb3ec16a6b43d4b8917698eae37ab0))
+* 選んだ候補を覚えて、次から上に出す学習を、入力につなぐ ([#100](https://github.com/Ya-hari/KinaMoci-ime/issues/100)) ([741a0c0](https://github.com/Ya-hari/KinaMoci-ime/commit/741a0c0464f2d99518d37f9a4ce5f308eda48233))
+
+
+### 修正
+
+* 打っている途中の時間切れで、打ちかけのローマ字が確定しないようにする ([#125](https://github.com/Ya-hari/KinaMoci-ime/issues/125)) ([71106c3](https://github.com/Ya-hari/KinaMoci-ime/commit/71106c356b4d679b7639470d0bd14c52e06da630))
+* 起動してから変換できるまでを速くする ([#123](https://github.com/Ya-hari/KinaMoci-ime/issues/123)) ([0accdc0](https://github.com/Ya-hari/KinaMoci-ime/commit/0accdc0accd2ab44d62963df8d28c735d1766fe3))
+
 ## [0.2.0](https://github.com/Ya-hari/KinaMoci-ime/compare/v0.1.2...v0.2.0) (2026-12-11)
 
 
