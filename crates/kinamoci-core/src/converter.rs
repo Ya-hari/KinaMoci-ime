@@ -141,6 +141,8 @@ pub struct Converter {
     user_dictionary: OnceLock<SharedUserDictionary>,
     /// 並べ替えに使う言語モデルと重み。あとから 1 度だけ付ける(`crate::rerank`)
     pub(crate) language_model: OnceLock<(NgramModel, f64)>,
+    /// 1 文字の予測に使う語(`crate::predict`)。予測の索引と一緒に作る
+    pub(crate) first_words: OnceLock<crate::predict::FirstWords>,
 }
 
 impl Converter {
@@ -190,6 +192,7 @@ impl Converter {
             unknown,
             penalties: Penalties::default(),
             language_model: OnceLock::new(),
+            first_words: OnceLock::new(),
         })
     }
 

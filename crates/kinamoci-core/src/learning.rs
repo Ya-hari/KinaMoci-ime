@@ -266,6 +266,23 @@ impl Learning {
         }
     }
 
+    /// 読みが `prefix` で始まり、それより長い、覚えた語の(読み, 表記)。使った回数の多い順(同じなら、新しい順)に
+    /// `limit` 件まで。1 文字の予測に使う。
+    pub fn words_starting_with(&self, prefix: &str, limit: usize) -> Vec<(&str, &str)> {
+        let mut found: Vec<(&str, &Learned)> = self
+            .words
+            .iter()
+            .filter(|(reading, _)| reading.len() > prefix.len() && reading.starts_with(prefix))
+            .flat_map(|(reading, list)| list.iter().map(move |l| (reading.as_str(), l)))
+            .collect();
+        found.sort_by(|a, b| b.1.count.cmp(&a.1.count).then(b.1.seq.cmp(&a.1.seq)));
+        found
+            .into_iter()
+            .take(limit)
+            .map(|(reading, l)| (reading, l.surface.as_str()))
+            .collect()
+    }
+
     /// 読みと表記の組を忘れる(語と、それを今の文節に持つつながり)。何か消したら true。
     pub fn forget(&mut self, reading: &str, surface: &str) -> bool {
         let mut removed = 0;
