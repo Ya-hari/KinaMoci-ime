@@ -20,6 +20,8 @@ mod candidate_window;
 #[cfg(windows)]
 mod com;
 #[cfg(windows)]
+mod context_state;
+#[cfg(windows)]
 mod display_attribute;
 #[cfg(windows)]
 mod fallback;
