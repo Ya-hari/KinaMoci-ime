@@ -223,6 +223,11 @@ pub struct Dictionary {
 }
 
 impl Dictionary {
+    /// [`Dictionary::open`] で mmap した、ファイルの中身。メモリに固定するために使う。バイト列から作ったときは `None`。
+    pub fn mapped_bytes(&self) -> Option<&[u8]> {
+        self.storage.mapped()
+    }
+
     /// 辞書ファイルを mmap で開く。中身は開くときにひととおり検査する。
     ///
     /// 前提: 開いている間、ほかのプロセスがこのファイルの中身を書き換えたり切り詰めたりしないこと

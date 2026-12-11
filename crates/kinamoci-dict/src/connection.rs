@@ -223,6 +223,11 @@ pub struct Connection {
 }
 
 impl Connection {
+    /// [`Connection::open`] で mmap した、ファイルの中身。メモリに固定するために使う。バイト列から作ったときは `None`。
+    pub fn mapped_bytes(&self) -> Option<&[u8]> {
+        self.storage.mapped()
+    }
+
     /// 連接表ファイルを mmap で開く。前提は [`crate::Dictionary::open`] と同じ。
     pub fn open(path: &Path) -> Result<Connection, DictError> {
         Connection::from_storage(Storage::map(path)?)

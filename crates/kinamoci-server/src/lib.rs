@@ -12,6 +12,7 @@
 pub mod engine;
 pub mod ime_serve;
 pub mod log;
+pub mod resident;
 pub mod serve;
 pub mod state;
 

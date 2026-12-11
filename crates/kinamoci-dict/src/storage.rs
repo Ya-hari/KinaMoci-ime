@@ -35,6 +35,14 @@ impl Storage {
         Ok(Storage::Mapped(map))
     }
 
+    /// mmap で開いたファイルの中身(メモリ上のバイト列なら `None`)。
+    pub(crate) fn mapped(&self) -> Option<&[u8]> {
+        match self {
+            Storage::Mapped(map) => Some(map),
+            Storage::Owned(_) => None,
+        }
+    }
+
     pub(crate) fn bytes(&self) -> &[u8] {
         match self {
             // `Mmap` は `&[u8]` として扱える(`Deref` を実装している)
