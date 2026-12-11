@@ -163,8 +163,8 @@ english.WarnEntry=KinaMoci could not be added to Installed apps.
 japanese.WarnStartMenu=スタートメニューに登録できませんでした。
 english.WarnStartMenu=The Start menu shortcuts could not be created.
 
-japanese.Finished=KinaMoci を登録しました。Win+Space で「日本語 - KinaMoci」を選んで使います。%n%n既定の入力方式は、変えていません。解除は「設定 > アプリ > インストールされているアプリ」からできます。
-english.Finished=KinaMoci is registered. Press Win+Space and choose KinaMoci under Japanese.%n%nYour default input method was not changed. You can remove KinaMoci from Settings > Apps > Installed apps.
+japanese.Finished=KinaMoci を登録しました。Win+Space で「日本語 - KinaMoci」を選んで使います。%n%n開いているアプリは、開き直すと新しい版になります。タスクバーや検索などは、次にサインインしたときに新しくなります。%n%n既定の入力方式は、変えていません。解除は「設定 > アプリ > インストールされているアプリ」からできます。
+english.Finished=KinaMoci is registered. Press Win+Space and choose KinaMoci under Japanese.%n%nReopen an app to use this version in it. The taskbar and Search switch the next time you sign in.%n%nYour default input method was not changed. You can remove KinaMoci from Settings > Apps > Installed apps.
 japanese.FinishedNoServer=KinaMoci を登録しましたが、サーバーが動いていません。ひらがなは打てますが、変換できません。%n%nログ: %LOCALAPPDATA%\KinaMoci\log\server.log
 english.FinishedNoServer=KinaMoci is registered, but its server is not running. You can type hiragana, but conversion does not work.%n%nLog: %LOCALAPPDATA%\KinaMoci\log\server.log
 japanese.OpenUsage=使い方を開く
