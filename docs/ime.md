@@ -76,7 +76,7 @@ result: {
     "cursor": 4,                    // text の中のカーソルの位置(文字の数。Unicode のコードポイント単位)。DLL は、画面のカーソルを、ここに置く
     "state": "input"                // "input"(読みの入力中。点線)| "converting"(変換後を選んでいる。実線)
   },
-  "notice": null,                   // "engine_not_ready" など、知らせたいこと。なければ null
+  "notice": null,                   // "engine_not_ready"・"registered"(ユーザー辞書に登録した)・"cannot_register"(登録できなかった)など、知らせたいこと。なければ null
   "mode": "hiragana",               // キーを処理したあとの入力モード。省略されたら(古いサーバー)、分からない
   "candidates": null                // 変換中だけ、下の形。null なら、DLL は候補ウィンドウを閉じる
 }
@@ -181,6 +181,7 @@ Windows の仮想キーコードには、依存しない形で送る(DLL が、`
 { "kind": "left" }  { "kind": "right" }  { "kind": "up" }  { "kind": "down" }
 { "kind": "home" }  { "kind": "end" }  { "kind": "page_up" }  { "kind": "page_down" }
 { "kind": "toggle_mode" }             // 入力モードの切り替え(半角/全角キー)。どのモードでも、どの状態でも、受け取る
+{ "kind": "f7" }                      // F7。Ctrl+F7 は、ユーザー辞書への登録(下の表)。Ctrl なしは、`other` と同じ
 { "kind": "other" }                   // 上のどれでもない、文字の出ないキー(F1 など)。入力中なら、読みのまま確定して、そのキーは捨てる
 ```
 
@@ -219,6 +220,8 @@ Windows の仮想キーコードには、依存しない形で送る(DLL が、`
 | 変換 | Esc・Backspace | 読みに戻る(入力へ。読みは、そのまま) |
 | 変換 | 文字 | 選んでいる候補で確定して、その文字から、新しい入力を始める(`committed` と `preedit` が、両方入る) |
 | 変換 | テンキーの数字・記号(上の 1〜9 を除く) | 選んでいる候補と、その文字を確定する(直接へ) |
+| 変換 | **Ctrl+F7** | 選んでいる文節の読みと、選んでいる候補を、ユーザー辞書に登録する(品詞は名詞。変換のまま)。`notice: "registered"`(できなければ `"cannot_register"`)。[learning.md](learning.md) |
+| 入力 | **Ctrl+F7** | 読みを入れた、ユーザー辞書の登録の窓を開く(サーバーが、設定画面のプログラムを `--register-word <読み>` で開く。開けなければ `notice: "cannot_register"`) |
 | 変換 | **Ctrl+Delete** | 選んでいる文節の、その候補の学習を消す(変換のまま。並びは、学習なしの順に戻る)。[learning.md](learning.md) |
 | 変換 | Delete・Page Up/Down など、Ctrl/Alt つき | 選んでいる候補で確定して、そのキーは捨てる |
 

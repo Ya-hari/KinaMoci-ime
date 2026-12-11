@@ -581,6 +581,7 @@ fn to_ipc_key(key: Key) -> ime::Key {
         Key::PageUp => ime::Key::PageUp,
         Key::PageDown => ime::Key::PageDown,
         Key::ToggleMode => ime::Key::ToggleMode,
+        Key::F7 => ime::Key::F7,
         Key::Other => ime::Key::Other,
     }
 }
@@ -614,7 +615,9 @@ fn from_ipc_output(out: ime::Output) -> Output {
         }),
         notice: match out.notice {
             Some(ime::Notice::EngineNotReady) => Some(Notice::EngineNotReady),
-            Some(ime::Notice::Unknown) | None => None,
+            // 「登録しました」などの表示は、DLL のあとの仕事(いまは、何も出さない)
+            Some(ime::Notice::Registered | ime::Notice::CannotRegister | ime::Notice::Unknown)
+            | None => None,
         },
         mode: match out.mode {
             Some(ime::Mode::Direct) => Some(Mode::Direct),

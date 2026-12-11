@@ -54,6 +54,7 @@ fn to_core_key(key: ime::Key) -> session::Key {
         W::PageUp => C::PageUp,
         W::PageDown => C::PageDown,
         W::ToggleMode => C::ToggleMode,
+        W::F7 => C::F7,
         // 知らないキーは、文字の出ないキーとして扱う
         W::Other | W::Unknown => C::Other,
     }
@@ -316,7 +317,12 @@ impl ImeConnection {
                     }
                     ok(id, &{
                         let out = s.send_key(&to_core_event(&params), engine.as_deref());
-                        reply_of(s, out, &look)
+                        let register = s.take_register();
+                        let mut wire = reply_of(s, out, &look);
+                        if let Some(request) = register {
+                            wire.notice = handle_register(state, &request);
+                        }
+                        wire
                     })
                 }
                 None => unknown_session(id, params.session),
@@ -335,6 +341,21 @@ impl ImeConnection {
                 }
                 None => unknown_session(id, session),
             },
+        }
+    }
+}
+
+/// Ctrl+F7 の頼みを実行する。候補があれば、ユーザー辞書に登録する。なければ、登録の窓を開く。
+/// 知らせることがあれば(登録した・できなかった)、それを返す。窓を開けたときは、窓が見えるので、知らせない。
+fn handle_register(state: &ServerState, request: &session::RegisterRequest) -> Option<ime::Notice> {
+    match &request.surface {
+        Some(surface) => Some(if state.register_user_word(&request.reading, surface) {
+            ime::Notice::Registered
+        } else {
+            ime::Notice::CannotRegister
+        }),
+        None => {
+            (!crate::register_window::open(&request.reading)).then_some(ime::Notice::CannotRegister)
         }
     }
 }
@@ -765,6 +786,58 @@ mod tests {
         // 設定でオフ
         let off = r#"{"format":"kinamoci-settings","version":1,"conversion":{"live":false},"learning":{"enabled":false}}"#;
         assert_eq!(second_conversion_after_picking(off, false), "今日");
+    }
+
+    #[test]
+    fn ctrl_f7_registers_the_selected_candidate_and_it_comes_first_next_time() {
+        let dir = std::env::temp_dir().join(format!("kinamoci-server-f7-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let settings = dir.join("settings.json");
+        std::fs::write(
+            &settings,
+            r#"{"format":"kinamoci-settings","version":1,"conversion":{"live":false}}"#,
+        )
+        .unwrap();
+        let state = ServerState::new("9.9.9", Some(settings));
+        state.load_user_dictionary(dir.join("user-dictionary.tsv"));
+        state.set_engine(mini(), Vec::new());
+        let ctrl_f7 = |session| {
+            Request::SendKey(KeyParams {
+                session,
+                key: Key::F7,
+                modifiers: Modifiers {
+                    ctrl: true,
+                    ..Modifiers::default()
+                },
+                no_learning: false,
+            })
+        };
+        // 「きょう」を変換して 2 番目(京)を選び、Ctrl+F7
+        let mut first = vec![hello(), Request::CreateSession];
+        first.extend(chars(1, "kyou"));
+        first.extend([send(1, Key::Space), send(1, Key::Space), ctrl_f7(1)]);
+        let responses = run(&state, &first);
+        let registered = output(responses.last().unwrap());
+        assert_eq!(registered.notice, Some(ime::Notice::Registered));
+        assert_eq!(registered.preedit.unwrap().state, PreeditState::Converting);
+        assert_eq!(state.user_words().len(), 1);
+        assert_eq!(state.user_words()[0].surface, "京");
+        // 次は、「京」が 1 位(1 位は「今日」)
+        let mut second = vec![hello(), Request::CreateSession];
+        second.extend(chars(1, "kyou"));
+        second.push(send(1, Key::Space));
+        let again = run(&state, &second);
+        assert_eq!(output(again.last().unwrap()).preedit.unwrap().text, "京");
+        // 入力中の Ctrl+F7 は、登録の窓(設定画面のプログラムがないテストでは、開けない知らせ)
+        let mut third = vec![hello(), Request::CreateSession];
+        third.extend(chars(1, "kyou"));
+        third.push(ctrl_f7(1));
+        let opened = run(&state, &third);
+        assert_eq!(
+            output(opened.last().unwrap()).notice,
+            Some(ime::Notice::CannotRegister)
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

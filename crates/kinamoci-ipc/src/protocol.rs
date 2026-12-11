@@ -94,6 +94,72 @@ pub struct ReloadResult {
     pub warnings: Vec<Warning>,
 }
 
+/// ユーザー辞書の語 1 つ。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UserWordInfo {
+    pub reading: String,
+    pub surface: String,
+    /// `名詞`・`人名`・`地名`・`組織`・`短縮よみ`・`顔文字`・`そのほか`、または `id:左:右`。省くと名詞
+    #[serde(default = "default_pos")]
+    pub pos: String,
+    #[serde(default)]
+    pub memo: String,
+    /// 登録した日(1970-01-01 からの日数)。足すときは、省くと今日
+    #[serde(default)]
+    pub day: u32,
+}
+
+fn default_pos() -> String {
+    "名詞".to_string()
+}
+
+/// 読みと表記(ユーザー辞書の語を指す)。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UserWordKey {
+    pub reading: String,
+    pub surface: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AddUserWordsParams {
+    pub words: Vec<UserWordInfo>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UpdateUserWordParams {
+    pub reading: String,
+    pub surface: String,
+    pub word: UserWordInfo,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RemoveUserWordsParams {
+    pub words: Vec<UserWordKey>,
+}
+
+/// `ListUserWords` の結果。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UserWordList {
+    pub words: Vec<UserWordInfo>,
+}
+
+/// `AddUserWords` の結果。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AddUserWordsResult {
+    /// 新しく入った数
+    pub added: usize,
+    /// すでにあって、直した数
+    pub updated: usize,
+    /// 登録できない形(読みがひらがなでない、など)・上限で、入れなかった数
+    pub rejected: usize,
+}
+
+/// `RemoveUserWords` の結果。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RemoveUserWordsResult {
+    pub removed: usize,
+}
+
 /// 要求(`method` と `params`)。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Request {
@@ -103,6 +169,14 @@ pub enum Request {
     ReloadSettings,
     /// 学習を、全部忘れる
     ClearLearning,
+    /// ユーザー辞書の一覧(登録の古い順)
+    ListUserWords,
+    /// ユーザー辞書に足す(同じ読みと表記があれば、品詞とメモを直して、いちばん新しい扱いにする)
+    AddUserWords(AddUserWordsParams),
+    /// ユーザー辞書の 1 語を直す
+    UpdateUserWord(UpdateUserWordParams),
+    /// ユーザー辞書から消す
+    RemoveUserWords(RemoveUserWordsParams),
     Shutdown,
 }
 
@@ -187,6 +261,16 @@ impl ResponseMessage {
     }
 }
 
+/// `params` を、型 `T` として読む。読めなければ、`InvalidRequest`。
+fn params_of<T: serde::de::DeserializeOwned>(message: &RequestMessage) -> Result<T, ErrorBody> {
+    serde_json::from_value(message.params.clone()).map_err(|e| {
+        ErrorBody::new(
+            ErrorCode::InvalidRequest,
+            format!("{} の params が読めません: {e}", message.method),
+        )
+    })
+}
+
 impl Request {
     /// `method` の名前。
     pub fn method(&self) -> &'static str {
@@ -196,6 +280,10 @@ impl Request {
             Request::GetEffectiveSettings => "GetEffectiveSettings",
             Request::ReloadSettings => "ReloadSettings",
             Request::ClearLearning => "ClearLearning",
+            Request::ListUserWords => "ListUserWords",
+            Request::AddUserWords(_) => "AddUserWords",
+            Request::UpdateUserWord(_) => "UpdateUserWord",
+            Request::RemoveUserWords(_) => "RemoveUserWords",
             Request::Shutdown => "Shutdown",
         }
     }
@@ -204,6 +292,9 @@ impl Request {
     pub fn to_message(&self, id: u64) -> RequestMessage {
         let params = match self {
             Request::Hello(p) => serde_json::to_value(p).expect("JSON にできる"),
+            Request::AddUserWords(p) => serde_json::to_value(p).expect("JSON にできる"),
+            Request::UpdateUserWord(p) => serde_json::to_value(p).expect("JSON にできる"),
+            Request::RemoveUserWords(p) => serde_json::to_value(p).expect("JSON にできる"),
             _ => json!({}),
         };
         RequestMessage {
@@ -228,6 +319,10 @@ impl Request {
             "GetEffectiveSettings" => Ok(Request::GetEffectiveSettings),
             "ReloadSettings" => Ok(Request::ReloadSettings),
             "ClearLearning" => Ok(Request::ClearLearning),
+            "ListUserWords" => Ok(Request::ListUserWords),
+            "AddUserWords" => params_of(message).map(Request::AddUserWords),
+            "UpdateUserWord" => params_of(message).map(Request::UpdateUserWord),
+            "RemoveUserWords" => params_of(message).map(Request::RemoveUserWords),
             "Shutdown" => Ok(Request::Shutdown),
             other => Err(ErrorBody::new(
                 ErrorCode::UnknownMethod,
@@ -253,6 +348,33 @@ mod tests {
             Request::GetEffectiveSettings,
             Request::ReloadSettings,
             Request::ClearLearning,
+            Request::ListUserWords,
+            Request::AddUserWords(AddUserWordsParams {
+                words: vec![UserWordInfo {
+                    reading: "あ".into(),
+                    surface: "亜".into(),
+                    pos: "名詞".into(),
+                    memo: String::new(),
+                    day: 1,
+                }],
+            }),
+            Request::UpdateUserWord(UpdateUserWordParams {
+                reading: "あ".into(),
+                surface: "亜".into(),
+                word: UserWordInfo {
+                    reading: "い".into(),
+                    surface: "伊".into(),
+                    pos: "人名".into(),
+                    memo: "m".into(),
+                    day: 2,
+                },
+            }),
+            Request::RemoveUserWords(RemoveUserWordsParams {
+                words: vec![UserWordKey {
+                    reading: "い".into(),
+                    surface: "伊".into(),
+                }],
+            }),
             Request::Shutdown,
         ];
         for (i, request) in requests.iter().enumerate() {

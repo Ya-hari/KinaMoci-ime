@@ -78,6 +78,11 @@ pub fn clauses_with(
                 surface = learned.to_string();
             }
         }
+        // 登録した語は、学習より上
+        let mut registered = vec![surface.clone()];
+        if converter.promote_user(&reading, &mut registered) {
+            surface = registered.swap_remove(0);
+        }
         shown.push(LiveClause { reading, surface });
     }
     shown

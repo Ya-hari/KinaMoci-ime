@@ -10,7 +10,11 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use kinamoci_core::Converter;
 use kinamoci_core::learning::{self, Learning, SharedLearning};
-use kinamoci_ipc::protocol::{DictionaryInfo, EngineState, SettingsStatus, Status};
+use kinamoci_core::userdict::{Pos, SharedUserDictionary, UserDictionary, UserWord};
+use kinamoci_ipc::protocol::{
+    AddUserWordsResult, DictionaryInfo, EngineState, SettingsStatus, Status, UserWordInfo,
+    UserWordKey,
+};
 use kinamoci_ipc::settings::{self, Loaded, Settings, Warning};
 use kinamoci_ipc::timefmt::format_utc_rfc3339;
 use serde_json::Value;
@@ -60,6 +64,36 @@ pub struct ServerState {
     learning_path: Mutex<Option<PathBuf>>,
     /// 最後に保存した(または読み込んだ)ときの学習の世代
     saved_generation: Mutex<u64>,
+    /// ユーザー辞書(全部の Session と、変換器で共有する)
+    user_dictionary: SharedUserDictionary,
+    /// ユーザー辞書の保存先(`None` なら、保存しない)
+    user_dictionary_path: Mutex<Option<PathBuf>>,
+}
+
+/// 今日(1970-01-01 からの日数)。
+fn today() -> u32 {
+    (now_secs() / 86_400) as u32
+}
+
+fn to_info(word: &UserWord) -> UserWordInfo {
+    UserWordInfo {
+        reading: word.reading.clone(),
+        surface: word.surface.clone(),
+        pos: word.pos.name(),
+        memo: word.memo.clone(),
+        day: word.day,
+    }
+}
+
+/// 線の上の形から。品詞が読めなければ `None`。日が 0(省略)なら、今日。
+fn from_info(info: &UserWordInfo) -> Option<UserWord> {
+    Some(UserWord {
+        reading: info.reading.clone(),
+        surface: info.surface.clone(),
+        pos: Pos::from_name(&info.pos)?,
+        memo: info.memo.clone(),
+        day: if info.day == 0 { today() } else { info.day },
+    })
 }
 
 fn now_secs() -> u64 {
@@ -93,7 +127,132 @@ impl ServerState {
             learning: Arc::new(RwLock::new(Learning::new())),
             learning_path: Mutex::new(None),
             saved_generation: Mutex::new(0),
+            user_dictionary: Arc::new(RwLock::new(UserDictionary::new())),
+            user_dictionary_path: Mutex::new(None),
         }
+    }
+
+    /// ユーザー辞書を `path` から読んで、以後ここに保存する。
+    pub fn load_user_dictionary(&self, path: PathBuf) {
+        *self
+            .user_dictionary
+            .write()
+            .unwrap_or_else(|e| e.into_inner()) = crate::userdict_store::load(&path);
+        *self
+            .user_dictionary_path
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some(path);
+    }
+
+    /// 変わったので、すぐ保存する。
+    fn save_user_dictionary(&self) {
+        let Some(path) = self
+            .user_dictionary_path
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+        else {
+            return;
+        };
+        let text = self
+            .user_dictionary
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .to_text();
+        if let Err(e) = crate::userdict_store::save(&path, &text) {
+            crate::log!("user dictionary: cannot save ({e})");
+        }
+    }
+
+    /// ユーザー辞書の一覧(登録の古い順)。
+    pub fn user_words(&self) -> Vec<UserWordInfo> {
+        self.user_dictionary
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .words()
+            .iter()
+            .map(to_info)
+            .collect()
+    }
+
+    /// 足す。同じ読みと表記があれば、直す。
+    pub fn add_user_words(&self, words: &[UserWordInfo]) -> AddUserWordsResult {
+        let mut result = AddUserWordsResult {
+            added: 0,
+            updated: 0,
+            rejected: 0,
+        };
+        {
+            let mut dictionary = self
+                .user_dictionary
+                .write()
+                .unwrap_or_else(|e| e.into_inner());
+            for info in words {
+                let Some(word) = from_info(info) else {
+                    result.rejected += 1;
+                    continue;
+                };
+                let exists = dictionary
+                    .lookup(&word.reading)
+                    .any(|w| w.surface == word.surface);
+                if !dictionary.add(word) {
+                    result.rejected += 1;
+                } else if exists {
+                    result.updated += 1;
+                } else {
+                    result.added += 1;
+                }
+            }
+        }
+        if result.added + result.updated > 0 {
+            self.save_user_dictionary();
+        }
+        result
+    }
+
+    /// 1 語を直す。元の語がない・新しい内容が登録できないときは `false`。
+    pub fn update_user_word(&self, reading: &str, surface: &str, info: &UserWordInfo) -> bool {
+        let Some(word) = from_info(info) else {
+            return false;
+        };
+        let changed = self
+            .user_dictionary
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .update(reading, surface, word);
+        if changed {
+            self.save_user_dictionary();
+        }
+        changed
+    }
+
+    /// 消す。消した数を返す。
+    pub fn remove_user_words(&self, keys: &[UserWordKey]) -> usize {
+        let removed = {
+            let mut dictionary = self
+                .user_dictionary
+                .write()
+                .unwrap_or_else(|e| e.into_inner());
+            keys.iter()
+                .filter(|k| dictionary.remove(&k.reading, &k.surface))
+                .count()
+        };
+        if removed > 0 {
+            self.save_user_dictionary();
+        }
+        removed
+    }
+
+    /// 候補から登録する(Ctrl+F7)。品詞は名詞。登録できたら `true`。
+    pub fn register_user_word(&self, reading: &str, surface: &str) -> bool {
+        let result = self.add_user_words(&[UserWordInfo {
+            reading: reading.to_string(),
+            surface: surface.to_string(),
+            pos: Pos::Noun.name(),
+            memo: String::new(),
+            day: 0,
+        }]);
+        result.added + result.updated > 0
     }
 
     /// 学習を `path` から読んで、以後ここに保存する。
@@ -258,6 +417,8 @@ impl ServerState {
 
     /// 読み込み済みの変換器を載せる(`running` になる)。
     pub fn set_engine(&self, converter: Converter, dictionaries: Vec<DictionaryInfo>) {
+        // 登録した語は、変換のたびにラティスへ入る(中身は共有していて、登録のたびに変わる)
+        converter.set_user_dictionary(Arc::clone(&self.user_dictionary));
         let mut slot = self.engine.write().unwrap_or_else(|e| e.into_inner());
         *slot = EngineSlot {
             state: EngineState::Running,

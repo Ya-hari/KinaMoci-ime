@@ -13,9 +13,11 @@ pub mod engine;
 pub mod ime_serve;
 pub mod learning_store;
 pub mod log;
+pub mod register_window;
 pub mod resident;
 pub mod serve;
 pub mod state;
+pub mod userdict_store;
 
 #[cfg(windows)]
 pub mod ctl;

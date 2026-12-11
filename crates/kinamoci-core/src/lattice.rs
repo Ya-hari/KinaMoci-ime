@@ -30,6 +30,8 @@ pub enum Origin {
     Dictionary { dictionary: usize, source: u8 },
     /// 辞書になかったので、読みの1文字をそのまま語にしたもの
     Unknown,
+    /// 利用者がユーザー辞書に登録した語
+    User,
 }
 
 /// ラティスの1つの節点(読みの `start..end` に当てはまる1語)。

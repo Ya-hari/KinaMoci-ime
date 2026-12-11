@@ -39,6 +39,7 @@ pub mod predict;
 pub mod rerank;
 pub mod romaji;
 pub mod session;
+pub mod userdict;
 
 // `#[cfg(test)]` を付けたものは、テストのときだけコンパイルされる
 // テスト用の部品。ほかのクレートのテストでも使えるよう、機能 	estutil で公開できる
