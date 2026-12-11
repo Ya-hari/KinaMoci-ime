@@ -1050,6 +1050,12 @@ fn registering_a_word_gives_a_message_once() {
     b.send_key(&key('a'));
     assert_eq!(b.take_message(), Some("登録しました"));
     assert_eq!(b.take_message(), None);
+
+    let mut out = preedit_out("Vf", "converting");
+    out["notice"] = json!("cannot_register_reading");
+    world.borrow_mut().outputs.push_back(out);
+    b.send_key(&key('a'));
+    assert_eq!(b.take_message(), Some("登録できません(読みはひらがなだけ)"));
 }
 
 #[test]

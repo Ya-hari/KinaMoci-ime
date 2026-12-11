@@ -12,6 +12,7 @@ use std::sync::{Arc, OnceLock};
 use kinamoci_core::app_modes::{self, AppModeRule};
 use kinamoci_core::romaji::RomajiTable;
 use kinamoci_core::session::{self, Session};
+use kinamoci_core::userdict;
 use kinamoci_ipc::ime::{
     self, CreateSessionResult, HelloResult, KeyParams, MAX_SESSIONS, Request, SessionParams,
     TestKeyResult,
@@ -355,6 +356,10 @@ impl ImeConnection {
 /// 知らせることがあれば(登録した・できなかった)、それを返す。窓を開けたときは、窓が見えるので、知らせない。
 fn handle_register(state: &ServerState, request: &session::RegisterRequest) -> Option<ime::Notice> {
     match &request.surface {
+        // 英字の読み(vf など)は、辞書に入れられない。理由が分かる知らせにする
+        Some(_) if !userdict::valid_reading(&request.reading) => {
+            Some(ime::Notice::CannotRegisterReading)
+        }
         Some(surface) => Some(if state.register_user_word(&request.reading, surface) {
             ime::Notice::Registered
         } else {
@@ -828,6 +833,17 @@ mod tests {
         assert_eq!(registered.preedit.unwrap().state, PreeditState::Converting);
         assert_eq!(state.user_words().len(), 1);
         assert_eq!(state.user_words()[0].surface, "京");
+        // 英字の読みは、理由の分かる知らせになる
+        let mut latin = vec![hello(), Request::CreateSession];
+        latin.extend(chars(1, "vf"));
+        latin.push(send(1, Key::Space));
+        latin.push(ctrl_f7(1));
+        let rejected = run(&state, &latin);
+        assert_eq!(
+            output(rejected.last().unwrap()).notice,
+            Some(ime::Notice::CannotRegisterReading)
+        );
+        assert_eq!(state.user_words().len(), 1);
         // 次は、「京」が 1 位(1 位は「今日」)
         let mut second = vec![hello(), Request::CreateSession];
         second.extend(chars(1, "kyou"));

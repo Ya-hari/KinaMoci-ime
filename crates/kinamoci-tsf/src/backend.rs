@@ -223,6 +223,7 @@ impl<C: Connector> Backend<C> {
         self.message = match out.notice {
             Some(ime::Notice::Registered) => Some("登録しました"),
             Some(ime::Notice::CannotRegister) => Some("登録できませんでした"),
+            Some(ime::Notice::CannotRegisterReading) => Some("登録できません(読みはひらがなだけ)"),
             Some(ime::Notice::EngineNotReady | ime::Notice::Unknown) | None => None,
         };
         let out = self.apply(from_ipc_output(out));
@@ -742,7 +743,12 @@ fn from_ipc_output(out: ime::Output) -> Output {
         notice: match out.notice {
             Some(ime::Notice::EngineNotReady) => Some(Notice::EngineNotReady),
             // 「登録しました」などは、`take_message` で出す
-            Some(ime::Notice::Registered | ime::Notice::CannotRegister | ime::Notice::Unknown)
+            Some(
+                ime::Notice::Registered
+                | ime::Notice::CannotRegister
+                | ime::Notice::CannotRegisterReading
+                | ime::Notice::Unknown,
+            )
             | None => None,
         },
         mode: match out.mode {
