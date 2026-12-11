@@ -321,17 +321,17 @@ impl Converter {
     }
 
     /// 文の始めから、最初の節点 `first` へつなぐコスト。
-    pub(crate) fn bos_cost(&self, first: &Node) -> i64 {
+    pub fn bos_cost(&self, first: &Node) -> i64 {
         self.link(BOS_EOS_ID, first.left_id)
     }
 
     /// 節点 `prev` から `next` へつなぐコスト(連接コストと、語と語の間のペナルティ)。
-    pub(crate) fn transition_cost(&self, prev: &Node, next: &Node) -> i64 {
+    pub fn transition_cost(&self, prev: &Node, next: &Node) -> i64 {
         self.link(prev.right_id, next.left_id) + self.penalties.between(&self.pos_kinds, prev, next)
     }
 
     /// 最後の節点 `last` から、文の終わりへつなぐコスト。
-    pub(crate) fn eos_cost(&self, last: &Node) -> i64 {
+    pub fn eos_cost(&self, last: &Node) -> i64 {
         self.link(last.right_id, BOS_EOS_ID) + self.penalties.at_end(&self.pos_kinds, last)
     }
 

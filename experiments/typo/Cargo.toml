@@ -1,0 +1,22 @@
+# 打ち間違いの吸収を、3 つのやり方で比べる実験(docs/concept.md の「実験」)。製品にはつながない。
+# llama.cpp のビルド(cmake と libclang)が要るので、リポジトリの workspace には入れない。
+[workspace]
+
+[package]
+name = "typo-lab"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[dependencies]
+clap = { version = "4.5", features = ["derive"] }
+kinamoci-core = { path = "../../crates/kinamoci-core" }
+kinamoci-dict = { path = "../../crates/kinamoci-dict" }
+# 既定の機能(openmp・common)は使わない
+llama-cpp-2 = { version = "=0.1.161", default-features = false }
+windows-sys = { version = "0.61", features = ["Win32_System_ProcessStatus", "Win32_System_Threading"] }
+
+[profile.release]
+debug = false

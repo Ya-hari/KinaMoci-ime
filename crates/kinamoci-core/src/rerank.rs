@@ -82,6 +82,11 @@ impl Converter {
 }
 
 impl Converter {
+    /// 付けた言語モデル(実験で使う)。
+    pub fn model(&self) -> Option<&NgramModel> {
+        self.language_model.get().map(|(m, _)| m)
+    }
+
     /// 言語モデルを付ける。そのあとの [`Converter::best`] と [`Converter::ranked`] は、並べ替えた順になる。
     /// 付けられるのは 1 度だけ(2 度目は、何もせず `false`)。
     ///
