@@ -73,9 +73,12 @@ jobs:
     runs-on: ${{ matrix.os == 'windows' && 'windows-latest' || 'ubuntu-latest' }}
     steps:
       - uses: actions/checkout@v4
-      - name: Slint のビルドに要るパッケージ(Linux)
+      - name: GPUI のビルドに要るパッケージ(Linux)
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libfontconfig1-dev
+        run: >
+          sudo apt-get update && sudo apt-get install -y
+          libfontconfig1-dev libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev
+          libx11-xcb-dev libxcb1-dev libvulkan-dev libzstd-dev libssl-dev
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
@@ -95,9 +98,12 @@ jobs:
     runs-on: ${{ matrix.os == 'windows' && 'windows-latest' || 'ubuntu-latest' }}
     steps:
       - uses: actions/checkout@v4
-      - name: Slint のビルドに要るパッケージ(Linux)
+      - name: GPUI のビルドに要るパッケージ(Linux)
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libfontconfig1-dev
+        run: >
+          sudo apt-get update && sudo apt-get install -y
+          libfontconfig1-dev libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev
+          libx11-xcb-dev libxcb1-dev libvulkan-dev libzstd-dev libssl-dev
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
@@ -114,21 +120,18 @@ jobs:
           packaging/check-version-info.ps1 -Version $version -Dir target/debug
 
   msrv:
-    # Cargo.toml の rust-version(1.95)でビルドできるかを確かめる
+    # Cargo.toml の rust-version(1.95)でビルドできるかを確かめる。設定画面(kinamoci-settings)は、GPUI が新しい Rust を使うので除く
     needs: changes
     if: needs.changes.outputs.rust == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Slint のビルドに要るパッケージ(Linux)
-        if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libfontconfig1-dev
       - uses: dtolnay/rust-toolchain@1.95
       - uses: Swatinem/rust-cache@v2
         with:
           # キャッシュの上限(10GB)を超えないように、保存は main だけ。PR は main のものを使う
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - run: cargo check --workspace
+      - run: cargo check --workspace --exclude kinamoci-settings
 
   scripts:
     # Rust をビルドせずに、PowerShell のスクリプトを確かめる

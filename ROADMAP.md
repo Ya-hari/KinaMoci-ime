@@ -84,7 +84,7 @@ Wikipedia などのコーパスから作るデータ(n-gram など)は CC BY-SA 
 
 - [ ] SignPath Foundation でコード署名(OSS 向けの無料の署名。審査あり。0.1.0 を署名なしで公開したあとに申し込む。条件: OSI のライセンス、公開済みの版、GitHub Actions での自動ビルド、二段階認証、プロジェクトのページに「コード署名の方針」の節。DLL・サーバー・インストーラーに署名し、SmartScreen と Smart App Control で止められにくくする)
 - [ ] KinaMoci のデザインの候補ウィンドウ(きな粉色のすりガラス、小豆色の選択、角丸、なめらかな動き)
-- [ ] 設定画面(画面と、サーバーとの管理用パイプはできた。インストールにも含めた。未実装の機能の項目をつなぐのは、これから。いまは Slint の GPLv3 版を使っていて、設定画面だけ GPL-3.0-or-later。GPUI に乗り換えて Slint を外し、ほかと同じ MIT OR Apache-2.0 にする。乗り換えは 0.2 と 0.3 の間。0.3 のユーザー辞書の画面は GPUI で作る。エンジンのサーバーとは別のアプリ。[docs/settings.md](docs/settings.md)・[docs/ipc.md](docs/ipc.md))
+- [ ] 設定画面(画面と、サーバーとの管理用パイプはできた。インストールにも含めた。未実装の機能の項目をつなぐのは、これから。GPUI で作り直し、ほかと同じ MIT OR Apache-2.0。0.3 のユーザー辞書の画面は GPUI で作る。エンジンのサーバーとは別のアプリ。[docs/settings.md](docs/settings.md)・[docs/ipc.md](docs/ipc.md))
 - [ ] macOS 対応
 
 ## 1.0.0 のあと

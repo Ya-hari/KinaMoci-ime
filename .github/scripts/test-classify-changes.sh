@@ -23,7 +23,6 @@ expect "" CHANGELOG.md .release-please-manifest.json
 expect "" .github/workflows/release.yml scripts/fetch/mozc.sh
 expect "rust codeql_rust" crates/kinamoci-core/src/lib.rs
 expect "codeql_rust" experiments/zenz-eval/src/main.rs
-expect "rust" crates/kinamoci-settings/ui/app.slint
 expect "rust" data/testdict/mini.tsv
 expect "rust" sources.toml
 expect "rust codeql_rust" build-support/version_info.rs

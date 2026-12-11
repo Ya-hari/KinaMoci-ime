@@ -28,7 +28,7 @@ while IFS= read -r f || [ -n "$f" ]; do
     assets/brand/kinamoci.ico | assets/brand/icons/*) installer=true ;; # setup.exe の画像
     LICENSE-MIT | LICENSE-APACHE) installer=true ;;                     # ウィザードの同意の画面と同じ文
     # data/ と sources.toml は、テストが読む
-    crates/* | build-support/* | data/* | .cargo/* | rustfmt.toml | sources.toml | *.rs | *.slint) rust=true ;;
+    crates/* | build-support/* | data/* | .cargo/* | rustfmt.toml | sources.toml | *.rs) rust=true ;;
     *.md | docs/* | assets/* | scripts/fetch/* | scripts/corpus/*) ;;
     .gitignore | renovate.json | release-please-config.json | .release-please-manifest.json) ;;
     *) all ;;

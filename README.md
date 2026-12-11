@@ -35,7 +35,7 @@ KinaMoci-IME(きなもち)は、Rust で一から書いている日本語入力(
 | [`kinamoci-ipc`](crates/kinamoci-ipc) | 設定ファイルと、プロセス間の通信(名前付きパイプ)の型とクライアント |
 | [`kinamoci-server`](crates/kinamoci-server) | 変換エンジンを持つ別プロセス。状態の表示と停止の `kinamoci-ctl` も入る |
 | [`kinamoci-tsf`](crates/kinamoci-tsf) | Windows の入力メソッド(TSF の DLL) |
-| [`kinamoci-settings`](crates/kinamoci-settings) | 設定画面(Slint) |
+| [`kinamoci-settings`](crates/kinamoci-settings) | 設定画面(GPUI) |
 
 `data/` には、リポジトリに入れる小さいデータ(ローマ字表、品詞の対応表、テスト用の辞書、評価用のテストセット)を置きます。
 辞書の元データや生成した辞書は大きいのでリポジトリに入れず、`work/` と `build/` に置きます(どちらも `.gitignore` で除外)。
@@ -46,7 +46,7 @@ KinaMoci-IME(きなもち)は、Rust で一から書いている日本語入力(
 
 ## ビルド
 
-Rust 1.95 以降(edition 2024)が必要です。
+Rust 1.95 以降(edition 2024)が必要です。設定画面(`kinamoci-settings`)だけは、1.100 以降が必要です。Linux では、設定画面のビルドに `libfontconfig1-dev libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev libx11-xcb-dev libxcb1-dev libvulkan-dev libzstd-dev libssl-dev`(Ubuntu の名前)も要ります。
 
 ```sh
 cargo build
@@ -134,8 +134,6 @@ Issue と Pull Request を歓迎します。貢献は、MIT OR Apache-2.0 で受
 ## ライセンス
 
 コードは **MIT OR Apache-2.0** です。[LICENSE-MIT](LICENSE-MIT) と [LICENSE-APACHE](LICENSE-APACHE) の、どちらか好きな方の条件で使えます。著作権は ya-hari にあります。
-
-**設定画面(`crates/kinamoci-settings`)だけは、GPL-3.0-or-later です**(全文は [crates/kinamoci-settings/LICENSE](crates/kinamoci-settings/LICENSE))。GUI ライブラリの Slint を GPL 版の条件で使っているためです。Slint の GPL 版はバージョン 3 だけ(GPL-3.0-only)なので、Slint を含めてビルドした設定画面の実行ファイルは、GPL バージョン 3 の条件で配ります。設定画面は、あとで GPUI に乗り換えて、ほかと同じライセンスにする予定です。
 
 第三者の著作物の表示は [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md) にあります。組み込みのローマ字表(`data/romaji/default.tsv`)は、Mozc の表(BSD-3-Clause)をもとにしています。
 

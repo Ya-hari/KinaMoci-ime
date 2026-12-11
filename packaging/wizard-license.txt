@@ -207,4 +207,4 @@ END OF TERMS AND CONDITIONS
 
 ------------------------------------------------------------
 
-設定画面は GPL-3.0、辞書と言語モデルは元データごとのライセンスです。全文は、インストール先(Program Files の KinaMoci)の licenses フォルダにあります。
+辞書と言語モデルは元データごとのライセンスです。全文は、インストール先(Program Files の KinaMoci)の licenses フォルダにあります。

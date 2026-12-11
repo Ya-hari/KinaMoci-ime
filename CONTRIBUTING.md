@@ -6,7 +6,6 @@
 
 あなたが、このプロジェクトに含めるつもりで提出した貢献は、はっきり別の指定をしないかぎり、追加の条件なしで、[MIT](LICENSE-MIT) と [Apache-2.0](LICENSE-APACHE) のデュアルライセンスになります(Apache-2.0 の定義する「貢献」です)。
 
-- 設定画面(`crates/kinamoci-settings`)への貢献も、同じ条件で受け取ります。このクレートは、Slint を使っている間は GPL-3.0-or-later で配りますが、Slint を外したあとに、ほかと同じライセンスにするためです
 - 提出するのは、自分で書いたもの(または、この条件で出す権利があるもの)だけにしてください。ほかから持ってきたコードやデータがあるときは、出どころとライセンスを書いて、[THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md) に表示を足してください。GPL などのコピーレフトのコードは、入れられません
 
 不具合の報告や提案は、Issue で歓迎します。
@@ -47,4 +46,4 @@ cargo deny check          # 依存のライセンス・入手先・脆弱性。c
 
 ## 依存を足すとき
 
-`cargo deny check` が通ることを確かめてください。許可するライセンスは [deny.toml](deny.toml) にあります。一覧にないライセンスを足すときは、MIT OR Apache-2.0 のコードと一緒に配れることを、Pull Request で説明してください。GPL・LGPL などのコピーレフトの依存は、足せません(Slint は、置き換えるまでの例外です)。辞書の元データを足すときは、[docs/packs.md](docs/packs.md) の手順で、ライセンスを `sources.toml` に書きます。
+`cargo deny check` が通ることを確かめてください。許可するライセンスは [deny.toml](deny.toml) にあります。一覧にないライセンスを足すときは、MIT OR Apache-2.0 のコードと一緒に配れることを、Pull Request で説明してください。GPL・LGPL などのコピーレフトの依存は、足せません。辞書の元データを足すときは、[docs/packs.md](docs/packs.md) の手順で、ライセンスを `sources.toml` に書きます。
