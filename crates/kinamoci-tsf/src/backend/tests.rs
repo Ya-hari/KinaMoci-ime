@@ -996,3 +996,38 @@ fn a_full_width_space_from_the_server_is_committed_without_a_composition() {
     assert_eq!(out.committed.as_deref(), Some("\u{3000}"));
     assert!(out.consumed && out.preedit.is_none() && !b.is_composing());
 }
+
+#[test]
+fn a_timeout_between_a_consonant_and_a_vowel_does_not_commit() {
+    let world = new_world();
+    let mut backend = backend(&world);
+    world
+        .borrow_mut()
+        .outputs
+        .extend([preedit_out("あ", "input"), preedit_out("あｔ", "input")]);
+    backend.send_key(&key('a'));
+    backend.send_key(&key('t'));
+    world.borrow_mut().mode = Behavior::Hang;
+
+    let out = backend.send_key(&key('o'));
+    assert_eq!(out.committed, None);
+    assert_eq!(out.preedit.expect("入力中のまま").text, "あと");
+}
+
+#[test]
+fn a_timeout_in_test_key_keeps_the_input_and_commit_uses_the_screen() {
+    let world = new_world();
+    let mut backend = backend(&world);
+    world
+        .borrow_mut()
+        .outputs
+        .push_back(preedit_out("亜", "input"));
+    backend.send_key(&key('a'));
+    world.borrow_mut().mode = Behavior::Hang;
+
+    assert!(backend.test_key(&key('i')));
+    assert!(backend.is_composing());
+    // 次のキーの前に確定するときは、画面に出ている文字
+    assert_eq!(backend.commit().committed.as_deref(), Some("亜"));
+    assert!(!backend.is_composing());
+}
