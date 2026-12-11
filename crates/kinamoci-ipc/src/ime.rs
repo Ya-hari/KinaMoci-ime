@@ -239,6 +239,8 @@ pub enum Notice {
     Registered,
     /// 登録できなかった(読みか表記が登録できない形、辞書がいっぱい、登録の窓を開けない、など)
     CannotRegister,
+    /// 読みがひらがなでない(英字など)ので、登録できなかった
+    CannotRegisterReading,
     /// このクレートが知らない値
     #[serde(other)]
     Unknown,
