@@ -567,6 +567,7 @@ fn unknown_notices_are_dropped() {
         notice: Some(ime::Notice::Unknown),
         mode: None,
         candidates: None,
+        mode_popup: None,
     });
     assert_eq!(out.notice, None);
     let out = from_ipc_output(ime::Output {
@@ -576,6 +577,7 @@ fn unknown_notices_are_dropped() {
         notice: Some(ime::Notice::EngineNotReady),
         mode: None,
         candidates: None,
+        mode_popup: None,
     });
     assert_eq!(out.notice, Some(Notice::EngineNotReady));
 }
@@ -1067,4 +1069,51 @@ fn the_no_learning_flag_goes_with_each_key() {
         .map(|p| p["no_learning"].as_bool().unwrap_or(false))
         .collect();
     assert_eq!(flags, [false, true, false]);
+}
+
+#[test]
+fn a_mode_switch_asks_for_a_popup_once_unless_the_setting_is_off() {
+    let world = new_world();
+    let mut backend = backend(&world);
+    let toggle = KeyEvent::new(Key::ToggleMode);
+    let toggled = |mode: &str, popup: bool| {
+        let mut out = mode_out(mode);
+        if popup {
+            out["mode_popup"] = serde_json::to_value(ime::WindowLook::default()).unwrap();
+        }
+        out
+    };
+    world.borrow_mut().outputs.extend([
+        toggled("direct", true),
+        toggled("hiragana", false),
+        toggled("direct", true),
+    ]);
+
+    backend.send_key(&toggle);
+    let (mode, _) = backend.take_mode_popup().expect("オンなら出す");
+    assert_eq!(mode, Mode::Direct);
+    assert!(backend.take_mode_popup().is_none(), "1 回だけ");
+
+    // 設定がオフなら、サーバーが付けないので、出さない
+    backend.send_key(&toggle);
+    assert!(backend.take_mode_popup().is_none());
+
+    backend.send_key(&toggle);
+    assert!(backend.take_mode_popup().is_some());
+
+    // ふつうのキーでは出さない
+    backend.send_key(&key('a'));
+    assert!(backend.take_mode_popup().is_none());
+}
+
+#[test]
+fn a_mode_switch_without_a_server_shows_the_popup() {
+    let world = new_world();
+    world.borrow_mut().reachable = false;
+    let mut backend = backend(&world);
+    backend.send_key(&KeyEvent::new(Key::ToggleMode));
+    let (mode, _) = backend
+        .take_mode_popup()
+        .expect("一度も聞いていなければ、オン");
+    assert_eq!(mode, Mode::Direct);
 }

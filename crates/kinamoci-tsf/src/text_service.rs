@@ -28,8 +28,8 @@ use windows::Win32::UI::TextServices::{
     ITfEditSession, ITfEditSession_Impl, ITfInsertAtSelection, ITfKeyEventSink,
     ITfKeyEventSink_Impl, ITfKeystrokeMgr, ITfRange, ITfTextInputProcessor_Impl,
     ITfTextInputProcessorEx, ITfTextInputProcessorEx_Impl, ITfThreadMgr, TF_AE_NONE, TF_ANCHOR_END,
-    TF_ANCHOR_START, TF_CONTEXT_EDIT_CONTEXT_FLAGS, TF_ES_ASYNCDONTCARE, TF_ES_READ,
-    TF_ES_READWRITE, TF_ES_SYNC, TF_IAS_QUERYONLY, TF_SELECTION, TF_SELECTIONSTYLE,
+    TF_ANCHOR_START, TF_CONTEXT_EDIT_CONTEXT_FLAGS, TF_DEFAULT_SELECTION, TF_ES_ASYNCDONTCARE,
+    TF_ES_READ, TF_ES_READWRITE, TF_ES_SYNC, TF_IAS_QUERYONLY, TF_SELECTION, TF_SELECTIONSTYLE,
 };
 use windows::core::{BOOL, ComObject, GUID, IUnknownImpl, Interface, Ref, Result, implement};
 
@@ -227,6 +227,32 @@ fn text_position(context: &ITfContext, ec: u32, range: &ITfRange) -> Option<Anch
         },
         owner,
     })
+}
+
+/// いまのカーソルの、画面の上の位置(読み取りだけ。文書は変えない)。アプリが教えられなければ `None`。
+fn caret_anchor(context: &ITfContext, client_id: u32) -> Option<Anchor> {
+    let found = Rc::new(Cell::new(None));
+    let out = Rc::clone(&found);
+    let session_context = context.clone();
+    let read = run_edit_session(context, client_id, TF_ES_SYNC, move |ec| {
+        let mut selection = [TF_SELECTION::default()];
+        let mut fetched = 0;
+        call!(session_context.GetSelection(
+            ec,
+            TF_DEFAULT_SELECTION,
+            &mut selection,
+            &mut fetched
+        ))?;
+        let [selection] = selection;
+        // `range` は、受け取った側が手放す
+        if let Some(range) = std::mem::ManuallyDrop::into_inner(selection.range) {
+            out.set(text_position(&session_context, ec, &range));
+        }
+        Ok(())
+    });
+    // 位置が読めないアプリでは、知らせを出さないだけ
+    read.ok()?;
+    found.get()
 }
 
 /// 候補の対象の部分(変換中は、選んでいる文節。入力中は、予測が置き換える末尾)。
@@ -671,11 +697,12 @@ impl TextService_Impl {
             return Ok(BOOL::from(false));
         };
         self.show_mode();
+        let popup = self.with_state(|s| s.backend.take_mode_popup()).flatten();
         if !out.consumed {
             return Ok(BOOL::from(false));
         }
         let context = pic.ok()?.clone();
-        if let Err(e) = self.apply(context, out) {
+        if let Err(e) = self.apply(context.clone(), out) {
             // 失敗したときは、入力中の状態を捨てて、次のキーからやり直せるようにする
             // 打った文字は、ログに残さない(パスワードなどが入りうる)
             let key = match event.key {
@@ -684,6 +711,11 @@ impl TextService_Impl {
             };
             log!("handling a key failed ({key}): {e}");
             self.reset();
+        }
+        if let Some((mode, look)) = popup
+            && !keyboard_disabled(&context)
+        {
+            self.show_mode_popup(&context, mode, &look);
         }
         Ok(BOOL::from(true))
     }
@@ -928,19 +960,38 @@ impl TextService_Impl {
         });
     }
 
+    /// 入力モードを切り替えたことを、カーソルのそばに短く出す。位置が分からなければ、出さない。
+    fn show_mode_popup(&self, context: &ITfContext, mode: Mode, look: &WindowLook) {
+        let Some(client_id) = self.with_state(|s| s.client_id) else {
+            return;
+        };
+        let Some(anchor) = caret_anchor(context, client_id) else {
+            return;
+        };
+        let text = match mode {
+            Mode::Hiragana => "あ",
+            Mode::Direct => "A",
+        };
+        self.show_small_window(text, Style::Mode, look, anchor);
+    }
+
     /// 短い知らせを、文字のそばに出す(「準備中です」など)。次のキーで消える。位置が分からなければ、出さない。
     fn show_notice(&self, text: &str, anchor: Option<Anchor>) {
         let Some(anchor) = anchor else {
             return;
         };
+        self.show_small_window(text, Style::Notice, &WindowLook::default(), anchor);
+    }
+
+    fn show_small_window(&self, text: &str, style: Style, look: &WindowLook, anchor: Anchor) {
         self.with_candidate_window(|window| {
             window.set_note(None);
             let result = window.show(
                 &[text.to_string()],
                 None,
-                Style::Notice,
+                style,
                 "",
-                &WindowLook::default(),
+                look,
                 Some(anchor.rect),
                 anchor.owner,
             );
@@ -1180,5 +1231,23 @@ mod commit_tests {
             return;
         };
         assert_eq!(text, "\u{3000} \u{3000}\u{3000}");
+    }
+
+    #[test]
+    fn the_caret_position_can_be_read_without_changing_the_text() {
+        let Some((anchor, length)) = with_rich_edit(WINDOW_STYLE(0), |context, client_id, edit| {
+            pump();
+            let anchor = caret_anchor(context, client_id).map(|a| a.rect);
+            let mut buffer = [0u16; 16];
+            // SAFETY: `buffer` は、有効な書き込み先
+            let length = unsafe { GetWindowTextW(edit, &mut buffer) };
+            (anchor, length)
+        }) else {
+            eprintln!("TSF が使えないので、とばす");
+            return;
+        };
+        assert_eq!(length, 0, "文字は変えない");
+        let anchor = anchor.expect("空の入力欄でも、カーソルの位置が読める");
+        assert!(anchor.bottom > anchor.top);
     }
 }
