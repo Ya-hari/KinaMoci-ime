@@ -1,18 +1,25 @@
 [package]
 name = "kinamoci-settings"
-description = "KinaMoci の設定画面(Slint)"
+description = "KinaMoci の設定画面(GPUI)"
 version.workspace = true
 edition.workspace = true
-rust-version.workspace = true
-# Slint を GPL 版で使っている間は、このクレートだけ GPL-3.0-or-later(全文は、このフォルダの LICENSE)
-license = "GPL-3.0-or-later"
+# GPUI のスナップショットの元の Zed は、新しい Rust を使う(zed の rust-toolchain.toml)。このクレートだけ、ほかより新しい版が要る
+rust-version = "1.100"
+license.workspace = true
 publish.workspace = true
 
 [dependencies]
 kinamoci-ipc.workspace = true
-# Slint は GPLv3 版として使う。GPUI に乗り換えて Slint を外したら、このクレートもワークスペースのライセンスにする。
-# 最新の 1.x を使う(Rust 1.95 以上が要る。ワークスペースの MSRV が 1.95)。
-slint = "1"
+# GPUI は、gpui-component の作者が出している Zed の GPUI のスナップショット(gpui-pre)。
+# 版が変わると API も変わるので、組になる版を「=」で固定する。上げるときは、全部まとめて上げる。
+gpui = { package = "gpui-pre", version = "=0.3.16" }
+gpui-kit = { version = "=0.13.0", default-features = false, features = ["gpui-pre", "component", "assets", "x11"] }
+gpui-component = "=0.13.0"
+gpui-base = "=0.13.0"
+# 通信や解除のスレッドから、画面に知らせる(GPUI も使っている)
+futures = "0.3"
+# 学習のオン・オフを設定ファイルに書く(src/worker.rs)
+serde_json = "1"
 
 # 解除の結果のメッセージと、解除の画面に入力メソッドを読み込ませないため(src/uninstall.rs)
 [target.'cfg(windows)'.dependencies.windows]
@@ -25,9 +32,12 @@ features = [
     "Win32_UI_WindowsAndMessaging",
 ]
 
+# 単語の登録が、サーバーの辞書に入ることを確かめる(src/add_word.rs のテスト)
+[target.'cfg(windows)'.dev-dependencies]
+kinamoci-server = { path = "../kinamoci-server" }
+
 [build-dependencies]
-slint-build = "1"
-# 版の情報(プロパティの「詳細」)を埋め込む(build.rs)
+# 版の情報とアイコンを埋め込む(build.rs)
 embed-resource = "3"
 
 [lints]

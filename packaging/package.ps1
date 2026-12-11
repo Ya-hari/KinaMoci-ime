@@ -69,7 +69,6 @@ Add-File (Join-Path $root 'docs\windows-safety.md') 'docs\windows-safety.md'
 Add-File (Join-Path $root 'LICENSE-MIT') 'licenses\LICENSE-MIT'
 Add-File (Join-Path $root 'LICENSE-APACHE') 'licenses\LICENSE-APACHE'
 Add-File (Join-Path $root 'THIRD-PARTY-NOTICES.md') 'licenses\THIRD-PARTY-NOTICES.md'
-Add-File (Join-Path $root 'crates\kinamoci-settings\LICENSE') 'licenses\GPL-3.0.txt'
 Add-File $ThirdPartyLicenses 'licenses\THIRD-PARTY-LICENSES.html'
 
 # 辞書の表示と、同梱が必要な文書。パスに手元の場所が出ないように、data の中で実行する
@@ -94,8 +93,7 @@ $header = @(
 [IO.File]::WriteAllLines((Join-Path $pkg 'licenses\DATA-LICENSES.md'), [string[]]($header + $markdown))
 
 [IO.File]::WriteAllLines((Join-Path $pkg 'SOURCE.txt'), [string[]]@(
-    "KinaMoci $Version のソースコード(依存の版は Cargo.lock):", $SourceUrl, '',
-    '設定画面(kinamoci-settings.exe)は GPL バージョン 3 の条件で配っています(licenses\GPL-3.0.txt)。'
+    "KinaMoci $Version のソースコード(依存の版は Cargo.lock):", $SourceUrl
 ))
 
 $zip = Join-Path $OutDir "$name.zip"

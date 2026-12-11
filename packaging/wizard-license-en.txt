@@ -207,4 +207,4 @@ END OF TERMS AND CONDITIONS
 
 ------------------------------------------------------------
 
-The settings app is under GPL-3.0. The dictionaries and the language model are under the licenses of their source data. The license documents are in the licenses folder where KinaMoci is installed (Program Files\KinaMoci).
+The dictionaries and the language model are under the licenses of their source data. The license documents are in the licenses folder where KinaMoci is installed (Program Files\KinaMoci).

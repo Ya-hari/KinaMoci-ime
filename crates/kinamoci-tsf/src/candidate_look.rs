@@ -1,7 +1,7 @@
 //! 候補ウィンドウの色と大きさ。OS の API を呼ばない。
 //!
-//! 設定画面のプレビュー(`kinamoci-settings/ui/preview/candidate-preview.slint`)と、色(`ui/theme.slint`)・
-//! 角丸・行の高さ・余白・番号と読みの出し方を、そろえている。どちらかを変えたら、もう一方も直す。
+//! 設定画面のプレビュー(`kinamoci-settings` の `src/window.rs` と `src/theme.rs`)と、色・角丸・行の高さ・余白・
+//! 番号と読みの出し方を、そろえている。どちらかを変えたら、もう一方も直す。
 //! 長さは、96 DPI のときの px で決めて、DPI に合わせて拡大する。
 
 /// 色(赤・緑・青)。

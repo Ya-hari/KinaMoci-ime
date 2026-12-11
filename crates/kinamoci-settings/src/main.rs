@@ -1,27 +1,28 @@
-//! KinaMoci の設定画面。画面は Slint(`ui/`)、設定とサーバーの結線は `ui_bridge`、パイプは `worker` のスレッド。
+//! KinaMoci の設定画面(GPUI)。画面は `window`(解除は `uninstall_window`)、パイプは `worker` のスレッド。
 #![windows_subsystem = "windows"]
 
+mod add_word;
+mod add_word_window;
+mod controls;
 mod model;
 mod open;
-mod ui_bridge;
+mod theme;
+mod trace;
 mod uninstall;
+mod uninstall_window;
+mod window;
 mod worker;
 
-slint::include_modules!();
-
-fn main() -> Result<(), slint::PlatformError> {
+fn main() {
     // 「アプリと機能」の「アンインストール」。設定画面は作らない
     if let Some(request) = uninstall::from_args(std::env::args_os().skip(1)) {
         std::process::exit(uninstall::run(&request));
     }
-    let app = App::new()?;
-    if let Some(page) = open::page_from_args(std::env::args().skip(1)) {
-        app.global::<Ui>().set_page(page);
+    // ユーザー辞書の「単語を登録する」窓だけを開く(`--register-word <読み>`。#83、core #104)
+    if let Some(request) = add_word::from_args(std::env::args_os().skip(1)) {
+        add_word_window::run(request);
+        return;
     }
-    let bridge = ui_bridge::install(&app);
-    let result = app.run();
-    // 画面を閉じる直前の変更も、書いてから終わる
-    drop(app);
-    bridge.finish();
-    result
+    let page = open::page_from_args(std::env::args().skip(1)).unwrap_or(open::Page::Appearance);
+    window::run(page);
 }

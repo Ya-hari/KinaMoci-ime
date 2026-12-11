@@ -23,19 +23,19 @@ use crate::worker::{self, Command, Event, StatusView, Worker};
 
 /// サーバーにつなぐ(挨拶まで)。
 #[cfg(windows)]
-fn connect() -> Result<
+pub(crate) fn connect() -> Result<
     kinamoci_ipc::client::ControlClient<kinamoci_ipc::pipe_stream::PipeStream>,
     kinamoci_ipc::client::ClientError,
 > {
     let mut client = kinamoci_ipc::client::ControlClient::connect()
         .map_err(kinamoci_ipc::client::ClientError::Io)?;
-    client.hello("kinamoci-settings", env!("KINAMOCI_VERSION"))?;
+    client.hello("kinamoci-settings", env!("CARGO_PKG_VERSION"))?;
     Ok(client)
 }
 
 /// Windows 以外には、管理用パイプがない(いつも、サーバーは停止中)。
 #[cfg(not(windows))]
-fn connect() -> Result<
+pub(crate) fn connect() -> Result<
     kinamoci_ipc::client::ControlClient<std::io::Cursor<Vec<u8>>>,
     kinamoci_ipc::client::ClientError,
 > {
@@ -905,7 +905,7 @@ impl SettingsView {
         vec![
             group("KinaMoci"),
             info("概要", "Windows 用の日本語入力(IME)"),
-            info("版", concat!("v", env!("KINAMOCI_VERSION"))),
+            info("版", concat!("v", env!("CARGO_PKG_VERSION"))),
             info("ライセンス", env!("CARGO_PKG_LICENSE")),
             info("設定フォルダ", settings_dir),
             info("ログフォルダ", log_dir),
@@ -955,7 +955,7 @@ impl SettingsView {
                     .when(self.note_failed, |note| note.text_color(theme::bad()))
                     .child(self.note.clone()),
             )
-            .child(concat!("v", env!("KINAMOCI_VERSION")))
+            .child(concat!("v", env!("CARGO_PKG_VERSION")))
     }
 }
 
@@ -998,7 +998,7 @@ impl Render for SettingsView {
             .px(px(28.))
             .pt(px(4.))
             .pb(px(12.))
-            // 見出しや行の間は、ページによって 4px あける(Slint 版のページの `spacing`)
+            // 見出しや行の間は、ページによって 4px あける
             .when(
                 matches!(
                     self.page,

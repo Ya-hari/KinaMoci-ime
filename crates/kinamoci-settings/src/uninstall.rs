@@ -1,5 +1,5 @@
 //! 「アプリと機能」の「アンインストール」から呼ばれる、解除のモード(`--uninstall`)。設定画面の代わりに、段階・進み具合・記録の欄の
-//! 小さい画面(`ui/uninstall.slint`)を出す。
+//! 小さい画面(`uninstall_window.rs`)を出す。ここは、画面の部品に依存しない処理。
 //!
 //! 流れ:
 //! 1. インストール先の exe(`--uninstall --lang ja|en`)は、自分を一時フォルダにコピーして起動し、すぐ終わる。
@@ -21,15 +21,10 @@ use std::ffi::OsString;
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::rc::Rc;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
-use slint::{CloseRequestResponse, ComponentHandle, Model, SharedString, VecModel};
-
-use crate::UninstallWindow;
+use crate::trace;
 
 /// 一時フォルダに作る、コピー先のフォルダの名前の頭。
 const COPY_PREFIX: &str = "KinaMoci-uninstall-";
@@ -41,7 +36,7 @@ const SCRIPT_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 /// スクリプトが終わったあと、出力の残りを待つ時間。
 const DRAIN_TIMEOUT: Duration = Duration::from_secs(3);
 /// 結果を送ってから、画面が受け取るのを待つ時間。
-const UI_TIMEOUT: Duration = Duration::from_secs(10);
+pub const UI_TIMEOUT: Duration = Duration::from_secs(10);
 
 #[derive(Debug, PartialEq)]
 pub struct Request {
@@ -51,7 +46,7 @@ pub struct Request {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
-enum Kind {
+pub enum Kind {
     Done,
     Warning,
     Failed,
@@ -80,27 +75,31 @@ pub fn from_args(args: impl IntoIterator<Item = OsString>) -> Option<Request> {
 /// 終了コードを返す(0 = 解除した、または、コピーに引き継いだ)。
 pub fn run(request: &Request) -> i32 {
     let english = request.english;
-    let (text, kind) = match &request.root {
-        None => match relaunch(english) {
-            Ok(()) => return 0,
-            Err(error) => (start_failure(&error, english), Kind::Failed),
-        },
-        Some(root) => {
-            disable_input_method();
-            delete_own_copy_on_restart();
-            match UninstallWindow::new() {
-                Ok(window) => return run_with_window(&window, root.clone(), english),
-                // 画面を作れなくても、解除はする
-                Err(_) => uninstall(root, english, |_| {}),
-            }
+    trace::install_panic_hook();
+    trace::log(format!(
+        "start mode={}",
+        if request.root.is_some() {
+            "run"
+        } else {
+            "relaunch"
         }
+    ));
+    let Some(root) = &request.root else {
+        return match relaunch(english) {
+            Ok(()) => 0,
+            Err(error) => {
+                show(&start_failure(&error, english), Kind::Failed);
+                1
+            }
+        };
     };
-    show(&text, kind);
-    i32::from(kind == Kind::Failed)
+    disable_input_method();
+    delete_own_copy_on_restart();
+    crate::uninstall_window::run(root.clone(), english)
 }
 
 /// 解除して、結果の文を返す。`on_line` には、スクリプトの出力が 1 行ずつ届く。
-fn uninstall(root: &Path, english: bool, on_line: impl FnMut(&str)) -> (String, Kind) {
+pub fn uninstall(root: &Path, english: bool, on_line: impl FnMut(&str)) -> (String, Kind) {
     match run_script(root, SCRIPT_TIMEOUT, on_line) {
         Ok((output, code)) => result_message(&output, code, english),
         Err(error) if error.kind() == std::io::ErrorKind::TimedOut => {
@@ -110,113 +109,68 @@ fn uninstall(root: &Path, english: bool, on_line: impl FnMut(&str)) -> (String, 
     }
 }
 
-fn run_with_window(window: &UninstallWindow, root: PathBuf, english: bool) -> i32 {
-    let lines = Rc::new(VecModel::<SharedString>::default());
-    window.set_lines(lines.into());
-    window.set_headline(
-        if english {
-            "Uninstalling KinaMoci..."
-        } else {
-            "KinaMoci を解除しています…"
-        }
-        .into(),
-    );
-    window.set_close_text(if english { "Close" } else { "閉じる" }.into());
-
-    let weak = window.as_weak();
-    window.on_dismiss(move || {
-        if let Some(window) = weak.upgrade() {
-            // 失敗しても、閉じるボタン(右上)で閉じられる
-            let _ = window.hide();
-        }
-    });
-    let weak = window.as_weak();
-    window.window().on_close_requested(move || {
-        if weak.upgrade().is_some_and(|w| !w.get_finished()) {
-            CloseRequestResponse::KeepWindowShown
-        } else {
-            CloseRequestResponse::HideWindow
-        }
-    });
-
-    let failed = Arc::new(AtomicBool::new(true));
-    let worker = {
-        let failed = Arc::clone(&failed);
-        let weak = window.as_weak();
-        std::thread::spawn(move || {
-            let (text, kind) = uninstall(&root, english, |line| {
-                let line = line.to_owned();
-                let _ = weak.upgrade_in_event_loop(move |window| apply(&window, &line, english));
-            });
-            failed.store(kind == Kind::Failed, Ordering::SeqCst);
-            let received = Arc::new(AtomicBool::new(false));
-            let result = (text.clone(), kind, Arc::clone(&received));
-            let posted = weak.upgrade_in_event_loop(move |window| {
-                finish(&window, &result.0, result.1, english);
-                result.2.store(true, Ordering::SeqCst);
-            });
-            if posted.is_err() {
-                show(&text, kind);
-                return;
-            }
-            let deadline = Instant::now() + UI_TIMEOUT;
-            while !received.load(Ordering::SeqCst) && Instant::now() < deadline {
-                std::thread::sleep(Duration::from_millis(100));
-            }
-            if !received.load(Ordering::SeqCst) {
-                // 画面が固まっている。結果はメッセージで出して、終える(閉じられない画面を残さない)
-                show(&text, kind);
-                std::process::exit(i32::from(kind == Kind::Failed));
-            }
-        })
-    };
-    let shown = window.run();
-    // 画面が先に終わってしまっても、解除が終わるまで待つ
-    let joined = worker.join();
-    i32::from(shown.is_err() || joined.is_err() || failed.load(Ordering::SeqCst))
+/// 画面に出すもの。描くのは `uninstall_window.rs`。
+#[derive(Debug, Clone, PartialEq)]
+pub struct Screen {
+    pub headline: String,
+    /// 進み具合(0〜1)
+    pub progress: f32,
+    pub lines: Vec<String>,
+    /// 解除が終わるまで、閉じられない
+    pub finished: bool,
+    pub english: bool,
 }
 
-fn add_line(window: &UninstallWindow, line: &str) {
-    if let Some(lines) = window
-        .get_lines()
-        .as_any()
-        .downcast_ref::<VecModel<SharedString>>()
-    {
-        lines.push(line.into());
-    }
-}
-
-/// スクリプトの出力の 1 行を、画面に反映する。「##」で始まらない行と、知らないコードは、何もしない。
-fn apply(window: &UninstallWindow, line: &str, english: bool) {
-    if let Some(code) = line.strip_prefix("##STEP ") {
-        if let Some((position, text)) = step_text(code, english) {
-            window.set_headline(text.into());
-            window.set_progress(f32::from(position) / f32::from(STEPS));
+impl Screen {
+    pub fn new(english: bool) -> Self {
+        Self {
+            headline: if english {
+                "Uninstalling KinaMoci..."
+            } else {
+                "KinaMoci を解除しています…"
+            }
+            .into(),
+            progress: 0.0,
+            lines: Vec::new(),
+            finished: false,
+            english,
         }
-    } else if let Some(report) = line.strip_prefix("##LOG ")
-        && let Some(text) = log_text(report, english)
-    {
-        add_line(window, &text);
     }
-}
 
-fn finish(window: &UninstallWindow, text: &str, kind: Kind, english: bool) {
-    let headline = match (kind, english) {
-        (Kind::Done, false) => "KinaMoci を解除しました",
-        (Kind::Done, true) => "KinaMoci was uninstalled",
-        (Kind::Warning, false) => "解除しました(注意があります)",
-        (Kind::Warning, true) => "Uninstalled, with warnings",
-        (Kind::Failed, false) => "解除できませんでした",
-        (Kind::Failed, true) => "Could not uninstall",
-    };
-    window.set_headline(headline.into());
-    if kind != Kind::Failed {
-        window.set_progress(1.0);
+    /// スクリプトの出力の 1 行を反映する。「##」で始まらない行と、知らないコードは、何もしない。
+    pub fn apply(&mut self, line: &str) {
+        if let Some(code) = line.strip_prefix("##STEP ") {
+            if let Some((position, text)) = step_text(code, self.english) {
+                self.headline = text.into();
+                self.progress = f32::from(position) / f32::from(STEPS);
+            }
+        } else if let Some(report) = line.strip_prefix("##LOG ")
+            && let Some(text) = log_text(report, self.english)
+        {
+            self.lines.push(text);
+        }
     }
-    for line in text.lines().filter(|line| !line.is_empty()) {
-        add_line(window, line);
+
+    pub fn finish(&mut self, text: &str, kind: Kind) {
+        let headline = match (kind, self.english) {
+            (Kind::Done, false) => "KinaMoci を解除しました",
+            (Kind::Done, true) => "KinaMoci was uninstalled",
+            (Kind::Warning, false) => "解除しました(注意があります)",
+            (Kind::Warning, true) => "Uninstalled, with warnings",
+            (Kind::Failed, false) => "解除できませんでした",
+            (Kind::Failed, true) => "Could not uninstall",
+        };
+        self.headline = headline.into();
+        if kind != Kind::Failed {
+            self.progress = 1.0;
+        }
+        self.lines.extend(
+            text.lines()
+                .filter(|line| !line.is_empty())
+                .map(str::to_owned),
+        );
+        self.finished = true;
     }
-    window.set_finished(true);
 }
 
 /// 段階の(進み具合の目盛り、文)。
@@ -301,7 +255,7 @@ fn relaunch(english: bool) -> std::io::Result<()> {
     std::fs::create_dir(&dir)?;
     let copy = dir.join(EXE_NAME);
     std::fs::copy(&exe, &copy)?;
-    Command::new(&copy)
+    let child = Command::new(&copy)
         .arg("--uninstall")
         .arg("--root")
         .arg(root)
@@ -309,6 +263,7 @@ fn relaunch(english: bool) -> std::io::Result<()> {
         // カレントフォルダがインストール先だと、消せなくなる
         .current_dir(&dir)
         .spawn()?;
+    trace::log(format!("relaunch: started the copy pid={}", child.id()));
     Ok(())
 }
 
@@ -381,6 +336,15 @@ fn remove_old_copies(temp: &Path) {
     }
 }
 
+/// PowerShell の起動の指定(`-File` の次に、スクリプトの場所が来る)。`-NonInteractive` は、入力を待つ場面で、止まらずに失敗にするため。
+const POWERSHELL_ARGS: [&str; 5] = [
+    "-NoProfile",
+    "-NonInteractive",
+    "-ExecutionPolicy",
+    "Bypass",
+    "-File",
+];
+
 fn script_path(root: &Path) -> PathBuf {
     root.join("scripts").join("uninstall.ps1")
 }
@@ -393,7 +357,7 @@ fn run_script(
     let system = std::env::var_os("SystemRoot").map_or_else(|| r"C:\Windows".into(), PathBuf::from);
     let mut command = Command::new(system.join(r"System32\WindowsPowerShell\v1.0\powershell.exe"));
     command
-        .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"])
+        .args(POWERSHELL_ARGS)
         .arg(script_path(root))
         .args(["-Clean", "-Report"])
         .current_dir(&system);
@@ -417,36 +381,63 @@ fn run_with_timeout(
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()?;
+    trace::log(format!("script: spawned child pid={}", child.id()));
     // 読むのは別のスレッド。出力の管が閉じなくても(子が管を持ったまま残る、など)、ここは時間で進める
     let (sender, receiver) = mpsc::channel::<String>();
     if let Some(stdout) = child.stdout.take() {
         std::thread::spawn(move || {
             let mut reader = BufReader::new(stdout);
             let mut bytes = Vec::new();
+            let mut count = 0_u32;
             // 日本語の行は UTF-8 ではないことがあるので、バイトで読む(使う「##」の行は ASCII)
-            while reader.read_until(b'\n', &mut bytes).is_ok_and(|n| n > 0) {
+            let end = loop {
+                match reader.read_until(b'\n', &mut bytes) {
+                    Ok(0) => break "eof".to_owned(),
+                    Ok(n) => {
+                        count += 1;
+                        trace::log(format!("reader: line {count} bytes={n}"));
+                    }
+                    Err(error) => break format!("error {error}"),
+                }
                 let line = String::from_utf8_lossy(&bytes).trim_end().to_owned();
                 if sender.send(line).is_err() {
-                    break;
+                    break "receiver gone".to_owned();
                 }
                 bytes.clear();
-            }
+            };
+            trace::log(format!("reader: end after {count} lines ({end})"));
         });
     }
-    let deadline = Instant::now() + timeout;
+    let started = Instant::now();
+    let deadline = started + timeout;
     let mut output = String::new();
     let mut reading = true;
     let mut exited: Option<(Option<i32>, Instant)> = None;
+    let (mut delivered, mut last_line, mut last_beat) = (0_u32, started, started);
     loop {
+        if trace::enabled() && last_beat.elapsed() >= Duration::from_secs(1) {
+            last_beat = Instant::now();
+            trace::log(format!(
+                "main: tick reading={reading} exited={} delivered={delivered} idle={:.1}s",
+                exited.is_some(),
+                last_line.elapsed().as_secs_f32()
+            ));
+        }
         if reading {
             match receiver.recv_timeout(Duration::from_millis(100)) {
                 Ok(line) => {
+                    delivered += 1;
+                    last_line = Instant::now();
+                    trace::log(format!("main: deliver line {delivered}"));
                     on_line(&line);
                     output.push_str(&line);
                     output.push('\n');
                     continue;
                 }
-                Err(RecvTimeoutError::Disconnected) => reading = false,
+                Err(RecvTimeoutError::Disconnected) => {
+                    trace::log("main: reader channel closed");
+                    reading = false;
+                }
                 Err(RecvTimeoutError::Timeout) => {}
             }
         } else {
@@ -455,14 +446,19 @@ fn run_with_timeout(
         if exited.is_none()
             && let Some(status) = child.try_wait()?
         {
+            trace::log(format!("main: child exited code={:?}", status.code()));
             exited = Some((status.code(), Instant::now()));
         }
         if let Some((code, at)) = exited
             && (!reading || at.elapsed() >= DRAIN_TIMEOUT)
         {
+            trace::log(format!(
+                "main: return code={code:?} reading={reading} delivered={delivered}"
+            ));
             return Ok((output, code));
         }
         if Instant::now() >= deadline {
+            trace::log("main: timeout, killing the script");
             let _ = child.kill();
             let _ = child.wait();
             return Err(std::io::Error::from(std::io::ErrorKind::TimedOut));
@@ -610,7 +606,7 @@ fn warning_text(code: &str, english: bool) -> Option<&'static str> {
 }
 
 #[cfg(windows)]
-fn show(text: &str, kind: Kind) {
+pub fn show(text: &str, kind: Kind) {
     use windows::Win32::UI::HiDpi::{
         DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext,
     };
@@ -639,7 +635,7 @@ fn show(text: &str, kind: Kind) {
 }
 
 #[cfg(not(windows))]
-fn show(text: &str, _kind: Kind) {
+pub fn show(text: &str, _kind: Kind) {
     eprintln!("{text}");
 }
 
@@ -720,6 +716,32 @@ mod tests {
             Some("Removed start at sign-in")
         );
         assert_eq!(log_text("no-such x", false), None);
+    }
+
+    #[test]
+    fn powershell_is_started_without_waiting_for_input() {
+        // `-File` が最後(次の引数が、スクリプトの場所)で、入力を待たない指定がある
+        assert_eq!(POWERSHELL_ARGS.last(), Some(&"-File"));
+        assert!(POWERSHELL_ARGS.contains(&"-NonInteractive"));
+        assert!(!POWERSHELL_ARGS.iter().any(|arg| arg.is_empty()));
+    }
+
+    #[test]
+    fn the_screen_follows_the_script_output() {
+        let mut screen = Screen::new(false);
+        screen.apply("##STEP remove");
+        screen.apply("##LOG removed data");
+        screen.apply("ただの出力の行");
+        assert_eq!(screen.headline, "ファイルを消しています…");
+        assert_eq!(screen.progress, 6.0 / 9.0);
+        assert_eq!(screen.lines, ["削除: data"]);
+        assert!(!screen.finished);
+
+        // 失敗したら、進み具合は止まったところのまま
+        screen.finish("だめでした\n\n詳しい記録", Kind::Failed);
+        assert_eq!(screen.progress, 6.0 / 9.0);
+        assert_eq!(screen.lines, ["削除: data", "だめでした", "詳しい記録"]);
+        assert!(screen.finished);
     }
 
     #[cfg(windows)]

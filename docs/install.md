@@ -71,4 +71,4 @@ gh attestation verify .\KinaMoci-<版>-windows-x64.zip --repo Ya-hari/KinaMoci-i
 
 ## ライセンス
 
-KinaMoci は MIT OR Apache-2.0、設定画面は GPL バージョン 3 です。辞書は元データごとのライセンスです。言語モデル(`data\lm.kmlm`。Wikipedia から作った統計)は CC BY-SA 4.0 です。全文は `%ProgramFiles%\KinaMoci\licenses`(zip では `licenses` フォルダ)、ソースコードの場所は `SOURCE.txt` にあります。
+KinaMoci は MIT OR Apache-2.0 です。辞書は元データごとのライセンスです。言語モデル(`data\lm.kmlm`。Wikipedia から作った統計)は CC BY-SA 4.0 です。全文は `%ProgramFiles%\KinaMoci\licenses`(zip では `licenses` フォルダ)、ソースコードの場所は `SOURCE.txt` にあります。

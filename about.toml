@@ -21,24 +21,7 @@ accepted = [
     "CC0-1.0",
 ]
 
-# GPL は、Slint の crate だけ(設定画面に含まれる)
-[slint]
-accepted = ["GPL-3.0-only"]
-[slint-macros]
-accepted = ["GPL-3.0-only"]
-[i-slint-backend-selector]
-accepted = ["GPL-3.0-only"]
-[i-slint-backend-winit]
-accepted = ["GPL-3.0-only"]
-[i-slint-common]
-accepted = ["GPL-3.0-only"]
-[i-slint-compiler]
-accepted = ["GPL-3.0-only"]
-[i-slint-core]
-accepted = ["GPL-3.0-only"]
-[i-slint-core-macros]
-accepted = ["GPL-3.0-only"]
-[i-slint-renderer-femtovg]
-accepted = ["GPL-3.0-only"]
-[i-slint-renderer-software]
-accepted = ["GPL-3.0-only"]
+# MPL-2.0 の option-ext は、ビルド中に動くマクロ(rust-embed)が使うだけで、配る exe には入らない。
+# cargo about はマクロの依存も一覧に入れるので、ここで認める(deny.toml の例外と同じ)
+[option-ext]
+accepted = ["MPL-2.0"]
