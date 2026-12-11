@@ -51,7 +51,7 @@
 | `appearance.candidate_window.font_size` | 整数 | 12〜22(px) | `17` | 見た目 > 候補ウィンドウ > 文字の大きさ |
 | `appearance.candidate_window.page_size` | 整数 | `5` か `9` | `9` | 見た目 > 候補ウィンドウ > 一度に出す候補の数 |
 | `appearance.candidate_window.frosted_glass` | 真偽 | | `true` | 見た目 > 候補ウィンドウ > すりガラス |
-| `appearance.candidate_window.show_reading` | 真偽 | | `false` | 見た目 > 候補ウィンドウ > 候補の横に読みを出す(漢字などを含む候補にだけ出す。ひらがな・カタカナだけの候補には出さない) |
+| `appearance.candidate_window.show_reading` | 真偽 | | `false` | 見た目 > 候補ウィンドウ > 候補の横に読みを出す(漢字などを含む候補にだけ出す。ひらがな・カタカナだけの候補と、英字の候補には出さない) |
 
 - `frosted_glass` は、ぼかしの PR(最後)まで、効かない(値は、いまから読み書きできる)
 - アクセントの色の選択肢(赤茶 `#8A3B3B`・緑 `#5E7A3E`・茶 `#8C5A33`・青 `#2F4F7A`・灰 `#4A4440`)は、設定画面の見た目の話で、ファイルには、色の値だけを入れる(ほかの色も、手で書ける)
