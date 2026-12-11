@@ -32,6 +32,10 @@ features = [
     "Win32_UI_WindowsAndMessaging",
 ]
 
+# 単語の登録が、サーバーの辞書に入ることを確かめる(src/add_word.rs のテスト)
+[target.'cfg(windows)'.dev-dependencies]
+kinamoci-server = { path = "../kinamoci-server" }
+
 [build-dependencies]
 # 版の情報とアイコンを埋め込む(build.rs)
 embed-resource = "3"

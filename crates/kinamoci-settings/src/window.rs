@@ -23,7 +23,7 @@ use crate::worker::{self, Command, Event, StatusView, Worker};
 
 /// サーバーにつなぐ(挨拶まで)。
 #[cfg(windows)]
-fn connect() -> Result<
+pub(crate) fn connect() -> Result<
     kinamoci_ipc::client::ControlClient<kinamoci_ipc::pipe_stream::PipeStream>,
     kinamoci_ipc::client::ClientError,
 > {
@@ -35,7 +35,7 @@ fn connect() -> Result<
 
 /// Windows 以外には、管理用パイプがない(いつも、サーバーは停止中)。
 #[cfg(not(windows))]
-fn connect() -> Result<
+pub(crate) fn connect() -> Result<
     kinamoci_ipc::client::ControlClient<std::io::Cursor<Vec<u8>>>,
     kinamoci_ipc::client::ClientError,
 > {

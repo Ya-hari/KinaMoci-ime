@@ -1,5 +1,7 @@
 //! ユーザー辞書の「単語を登録する」窓(`--register-word <読み>`)。設定の画面は出さない、小さな窓。
 
+use std::time::Duration;
+
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::{h_flex, v_flex};
@@ -7,8 +9,11 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use kinamoci_ipc::settings::{self, Theme};
 
-use crate::add_word::{self, PARTS, Request};
-use crate::theme;
+use crate::add_word::{self, PARTS, Request, Word};
+use crate::{theme, window::connect};
+
+/// 登録できたあと、一言を読めるだけ待って、窓を閉じる。
+const CLOSE_AFTER: Duration = Duration::from_millis(900);
 
 /// 窓を出して、閉じられるまで動かす。
 pub fn run(request: Request) {
@@ -34,8 +39,10 @@ struct AddWordView {
     reading: Entity<InputState>,
     surface: Entity<InputState>,
     part: usize,
-    /// 画面の下に出す一言(登録できなかった理由など)
-    message: Option<&'static str>,
+    /// 画面の下に出す一言(登録の結果。`Err` は、登録できなかった理由)
+    message: Option<Result<&'static str, &'static str>>,
+    /// 登録を送っている、または登録できて閉じるのを待っている(二重に送らない)
+    busy: bool,
 }
 
 impl AddWordView {
@@ -72,6 +79,7 @@ impl AddWordView {
             surface,
             part: 0,
             message: None,
+            busy: false,
         }
     }
 
@@ -87,13 +95,46 @@ impl AddWordView {
             .any(|input| input.read(cx).focus_handle(cx).is_focused(window))
     }
 
-    fn register(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+    fn register(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
         let reading = self.reading.read(cx).value();
         let surface = self.surface.read(cx).value();
-        let result =
-            add_word::check(&reading, &surface, self.part).and_then(|word| add_word::submit(&word));
-        self.message = result.err();
+        match add_word::check(&reading, &surface, self.part) {
+            Ok(word) => self.send(word, window, cx),
+            Err(reason) => self.message = Some(Err(reason)),
+        }
         cx.notify();
+    }
+
+    /// サーバーへ送る。パイプの呼び出しは、画面のスレッドではしない(`docs/ipc.md`)。
+    fn send(&mut self, word: Word, window: &mut Window, cx: &mut Context<Self>) {
+        self.busy = true;
+        self.message = None;
+        let (done, result) = futures::channel::oneshot::channel();
+        std::thread::spawn(move || {
+            let result = match connect() {
+                Ok(mut client) => add_word::submit(&mut client, &word),
+                Err(_) => Err(add_word::NOT_RUNNING),
+            };
+            let _ = done.send(result);
+        });
+        cx.spawn_in(window, async move |view, cx| {
+            let Ok(result) = result.await else {
+                return;
+            };
+            let _ = view.update(cx, |view, cx| {
+                view.message = Some(result);
+                view.busy = result.is_ok();
+                cx.notify();
+            });
+            if result.is_ok() {
+                cx.background_executor().timer(CLOSE_AFTER).await;
+                let _ = view.update_in(cx, |_, window, _| window.remove_window());
+            }
+        })
+        .detach();
     }
 
     fn labelled(label: &'static str, input: &Entity<InputState>) -> impl IntoElement {
@@ -179,8 +220,11 @@ impl Render for AddWordView {
                 div()
                     .h(px(18.))
                     .text_size(px(12.))
-                    .text_color(theme::bad())
-                    .children(self.message),
+                    .text_color(match self.message {
+                        Some(Ok(_)) => theme::text(),
+                        _ => theme::bad(),
+                    })
+                    .children(self.message.map(|m| m.unwrap_or_else(|reason| reason))),
             )
             .child(
                 h_flex()
