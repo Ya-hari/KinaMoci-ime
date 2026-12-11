@@ -1,5 +1,31 @@
 # Changelog
 
+## [0.2.0](https://github.com/Ya-hari/KinaMoci-ime/compare/v0.1.2...v0.2.0) (2026-12-11)
+
+
+### 追加
+
+* ライブ変換の土台として、長い入力の前の文節を固定する ([#74](https://github.com/Ya-hari/KinaMoci-ime/issues/74)) ([110be1a](https://github.com/Ya-hari/KinaMoci-ime/commit/110be1aeb68a0e7a086ae40922efe0724ed8c4d1))
+* ライブ変換を足す(設定でオンにする。既定はオフ) ([#92](https://github.com/Ya-hari/KinaMoci-ime/issues/92)) ([574b478](https://github.com/Ya-hari/KinaMoci-ime/commit/574b4782786e1b2e2427296b3fca3a7cf34981a5))
+* 予測変換の部品と、その測り方を足す ([#82](https://github.com/Ya-hari/KinaMoci-ime/issues/82)) ([995be0c](https://github.com/Ya-hari/KinaMoci-ime/commit/995be0c8afa300f54d317bc0e1c51889f480ffcb))
+* 予測変換を足す(設定で切り替える。既定はオン) ([#96](https://github.com/Ya-hari/KinaMoci-ime/issues/96)) ([00fb794](https://github.com/Ya-hari/KinaMoci-ime/commit/00fb79450507e23c6507d9fa814d666d36069601))
+* 候補ウィンドウを、設定画面のプレビューと同じ見た目にする ([#109](https://github.com/Ya-hari/KinaMoci-ime/issues/109)) ([138fb69](https://github.com/Ya-hari/KinaMoci-ime/commit/138fb692149ae2301173fb66c2391c7c947b6f2c))
+* 入力していないときの Space を、ひらがなでは全角にする(設定で常に半角) ([#98](https://github.com/Ya-hari/KinaMoci-ime/issues/98)) ([075be31](https://github.com/Ya-hari/KinaMoci-ime/commit/075be31030d57aec7ab79f3e57be994b3f53d3fa))
+* 入力中の候補の窓(変換候補と予測)を出す ([#95](https://github.com/Ya-hari/KinaMoci-ime/issues/95)) ([1054e7a](https://github.com/Ya-hari/KinaMoci-ime/commit/1054e7a941958320e5a295b49448e30d089c811d))
+* 設定画面にライブ変換と予測変換の項目を足す ([#97](https://github.com/Ya-hari/KinaMoci-ime/issues/97)) ([5185d9f](https://github.com/Ya-hari/KinaMoci-ime/commit/5185d9f25f3c6eb5a625d63cc675a4839001edc5))
+
+
+### 修正
+
+* **tsf:** 入力していないときの全角スペースで、アプリが落ちるのを直す ([#118](https://github.com/Ya-hari/KinaMoci-ime/issues/118)) ([66186b6](https://github.com/Ya-hari/KinaMoci-ime/commit/66186b69e26c2b73f34e073f42d7218009c2a035))
+* **tsf:** 文字を入れられない入力欄では、キーを受け取らない ([#119](https://github.com/Ya-hari/KinaMoci-ime/issues/119)) ([dfddc24](https://github.com/Ya-hari/KinaMoci-ime/commit/dfddc249d6b574639e03b6386ac2efa627723aa7))
+* サーバーの時間切れで長く止めず、準備中のときは「準備中です」と出す ([#110](https://github.com/Ya-hari/KinaMoci-ime/issues/110)) ([c0009b6](https://github.com/Ya-hari/KinaMoci-ime/commit/c0009b6d6c9b6c43a324e58e27e369da7dc16617))
+* 候補の読みを、漢字などを含む候補にだけ出す ([#114](https://github.com/Ya-hari/KinaMoci-ime/issues/114)) ([8c5a872](https://github.com/Ya-hari/KinaMoci-ime/commit/8c5a87211a7aff63d5a309d988172b6f73a1b792))
+* 同じ版の入れ直しを速くし、進み具合に秒数を出す ([#106](https://github.com/Ya-hari/KinaMoci-ime/issues/106)) ([3a342de](https://github.com/Ya-hari/KinaMoci-ime/commit/3a342de37a146f0b6c4b6861ec0a044d2c6885f8))
+* 英語のインストーラーの案内文を、解除の画面が英語に対応したことに合わせる ([#108](https://github.com/Ya-hari/KinaMoci-ime/issues/108)) ([b94615d](https://github.com/Ya-hari/KinaMoci-ime/commit/b94615d5660a51a4ccabaad9af6b947b59da642c))
+* 起動の直後の変換が遅くならないよう、使えるようにする前に温めておく ([#107](https://github.com/Ya-hari/KinaMoci-ime/issues/107)) ([13a7353](https://github.com/Ya-hari/KinaMoci-ime/commit/13a7353b04c9ffdb542f7fdc2e125206d94e2a50))
+* 辞書と言語モデルをメモリに固定して、しばらく使わないあとの打鍵が遅くならないようにする ([#120](https://github.com/Ya-hari/KinaMoci-ime/issues/120)) ([c7df5e5](https://github.com/Ya-hari/KinaMoci-ime/commit/c7df5e54cb64364bbde8303ed9bef1953f575eee))
+
 ## [0.1.2](https://github.com/Ya-hari/KinaMoci-ime/compare/v0.1.1...v0.1.2) (2026-12-09)
 
 
