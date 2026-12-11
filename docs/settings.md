@@ -29,6 +29,7 @@
     "theme": "light",
     "accent": "#8A3B3B",
     "smooth_motion": true,
+    "mode_popup": true,
     "candidate_window": {
       "corner_radius": 8,
       "font_size": 17,
@@ -45,6 +46,7 @@
 | `appearance.theme` | 文字列 | `"light"` / `"dark"` / `"system"` | `"light"` | 見た目 > テーマ > 配色 |
 | `appearance.accent` | 文字列 | `#RRGGBB`(大文字・小文字どちらも) | `"#8A3B3B"`(小豆色) | 見た目 > テーマ > アクセントの色 |
 | `appearance.smooth_motion` | 真偽 | | `true` | 見た目 > 動き > なめらかな動き |
+| `appearance.mode_popup` | 真偽 | | `true` | 見た目 > 入力モード > 切り替えたときに「あ」「A」を出す(設定画面の項目は、まだない) |
 | `appearance.candidate_window.corner_radius` | 整数 | 0〜16(px) | `8` | 見た目 > 候補ウィンドウ > 角の丸さ |
 | `appearance.candidate_window.font_size` | 整数 | 12〜22(px) | `17` | 見た目 > 候補ウィンドウ > 文字の大きさ |
 | `appearance.candidate_window.page_size` | 整数 | `5` か `9` | `9` | 見た目 > 候補ウィンドウ > 一度に出す候補の数 |

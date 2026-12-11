@@ -183,6 +183,7 @@ fn to_wire(output: session::Output) -> ime::Output {
         }),
         mode: output.mode.map(to_wire_mode),
         candidates: None,
+        mode_popup: None,
     }
 }
 
@@ -317,15 +318,17 @@ impl ImeConnection {
                     if conversion.prediction {
                         state.ensure_prediction_ready();
                     }
-                    ok(id, &{
-                        let out = s.send_key(&to_core_event(&params), engine.as_deref());
-                        let register = s.take_register();
-                        let mut wire = reply_of(s, out, &look);
-                        if let Some(request) = register {
-                            wire.notice = handle_register(state, &request);
-                        }
-                        wire
-                    })
+                    let out = s.send_key(&to_core_event(&params), engine.as_deref());
+                    let toggled = params.key == ime::Key::ToggleMode && out.consumed;
+                    let register = s.take_register();
+                    let mut wire = reply_of(s, out, &look);
+                    if let Some(request) = register {
+                        wire.notice = handle_register(state, &request);
+                    }
+                    if toggled && state.settings().appearance.mode_popup {
+                        wire.mode_popup = Some(look);
+                    }
+                    ok(id, &wire)
                 }
                 None => unknown_session(id, params.session),
             },

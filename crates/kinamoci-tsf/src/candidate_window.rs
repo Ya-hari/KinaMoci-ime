@@ -33,10 +33,10 @@ use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegG
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, HWND_TOPMOST, IsWindow, IsWindowVisible,
-    MA_NOACTIVATE, RegisterClassExW, SW_HIDE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
-    SWP_SHOWWINDOW, SetWindowPos, ShowWindow, ULW_ALPHA, UnregisterClassW, UpdateLayeredWindow,
-    WM_ERASEBKGND, WM_MOUSEACTIVATE, WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
-    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    KillTimer, MA_NOACTIVATE, RegisterClassExW, SW_HIDE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+    SWP_SHOWWINDOW, SetTimer, SetWindowPos, ShowWindow, ULW_ALPHA, UnregisterClassW,
+    UpdateLayeredWindow, WM_ERASEBKGND, WM_MOUSEACTIVATE, WM_TIMER, WNDCLASSEXW, WS_EX_LAYERED,
+    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 use windows::core::{PCWSTR, w};
 
@@ -47,6 +47,10 @@ use crate::com::module;
 
 /// ウィンドウプロシージャの中で、パニックした。以後、窓は出さない。
 static BROKEN: AtomicBool = AtomicBool::new(false);
+
+/// モードの知らせ(`Style::Mode`)を消すタイマーの番号と、出しておく時間(ミリ秒)。
+const HIDE_TIMER: usize = 1;
+const MODE_POPUP_MILLIS: u32 = 1000;
 
 /// UTF-16 の文字列(末尾の 0 なし)。
 fn wide(text: &str) -> Vec<u16> {
@@ -570,7 +574,14 @@ impl CandidateWindow {
         let lines = candidate_layout::lines(items, selected, style, usize::from(look.page_size));
         // SAFETY: 自分の窓の DPI を聞くだけ
         let dpi = unsafe { GetDpiForWindow(hwnd) };
-        let metrics = Metrics::new(look.font_size, look.corner_radius, dpi);
+        let mut metrics = Metrics::new(look.font_size, look.corner_radius, dpi);
+        if style == Style::Mode {
+            // 1 文字なので、候補の窓の幅の下限は使わない。行の高さに合わせて、ほぼ正方形にする
+            metrics.min_width = metrics.row_height + 2 * (metrics.border + metrics.padding);
+        }
+        // 前に出した知らせの、消すタイマーが残っていても、この中身は消さない
+        // SAFETY: 自分の窓のタイマーを止めるだけ(なければ、何もしない)
+        let _ = unsafe { KillTimer(Some(hwnd), HIDE_TIMER) };
         let palette = candidate_look::palette(is_dark(look.theme), &look.accent);
         let rows = row_texts(&lines, reading, look);
         let footer = Footer {
@@ -611,6 +622,13 @@ impl CandidateWindow {
             }
             if !screen.is_invalid() {
                 ReleaseDC(None, screen);
+            }
+        }
+        if style == Style::Mode && result.is_ok() {
+            // SAFETY: 自分の窓にタイマーを掛ける。時間が来ると、ウィンドウプロシージャが隠す
+            if unsafe { SetTimer(Some(hwnd), HIDE_TIMER, MODE_POPUP_MILLIS, None) } == 0 {
+                self.hide();
+                return Err("could not set the timer");
             }
         }
         result
@@ -792,6 +810,15 @@ fn handle(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     match message {
         // 画像は、`show` が渡す。背景は塗らない
         WM_ERASEBKGND => LRESULT(1),
+        // モードの知らせは、時間が来たら隠す
+        WM_TIMER if wparam.0 == HIDE_TIMER => {
+            // SAFETY: 自分の窓のタイマーを止めて、隠す
+            unsafe {
+                let _ = KillTimer(Some(hwnd), HIDE_TIMER);
+                let _ = ShowWindow(hwnd, SW_HIDE);
+            }
+            LRESULT(0)
+        }
         // クリックしても、アプリからフォーカスを奪わない
         WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
         // SAFETY: ほかのメッセージは、既定の処理に渡す

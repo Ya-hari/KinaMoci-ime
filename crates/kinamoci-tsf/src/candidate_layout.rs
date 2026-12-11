@@ -37,6 +37,8 @@ pub enum Style {
     Input { prediction_start: usize },
     /// 短い知らせ(1 行。番号もキーも付けない)
     Notice,
+    /// 入力モードを切り替えたときの、1 文字の知らせ(「あ」「A」)。窓は文字に合わせて小さくし、少しすると消える
+    Mode,
 }
 
 /// サーバーの指定から、強調する行と、窓の種類を決める。
@@ -120,7 +122,7 @@ pub fn lines(items: &[String], selected: Option<usize>, style: Style, page_size:
                     .then(|| format!("候補 {}/{}", selected + 1, items.len())),
             }
         }
-        Style::Notice => Lines {
+        Style::Notice | Style::Mode => Lines {
             rows: items
                 .iter()
                 .take(1)

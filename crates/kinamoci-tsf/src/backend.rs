@@ -120,6 +120,11 @@ pub struct Backend<C: Connector> {
     message: Option<&'static str>,
     /// 学習しない場所(パスワード欄など)か。キーごとに、サーバーへ送る
     no_learning: bool,
+    /// モードを切り替えたときの知らせの見た目。最後の切り替えで、サーバーが付けたもの(オフなら `None`)。
+    /// サーバーにつなげない間は、この値のまま(一度も聞いていなければ、オン・既定の見た目)
+    popup_look: Option<ime::WindowLook>,
+    /// いまのキーでモードが切り替わり、まだ知らせを出していない
+    popup_due: bool,
 }
 
 impl<C: Connector> Backend<C> {
@@ -148,6 +153,8 @@ impl<C: Connector> Backend<C> {
             candidates: None,
             message: None,
             no_learning: false,
+            popup_look: Some(ime::WindowLook::default()),
+            popup_due: false,
         };
         backend.mode = backend.builtin_initial_mode();
         backend.local = backend.fresh_local();
@@ -198,6 +205,14 @@ impl<C: Connector> Backend<C> {
     /// 候補ウィンドウに出す内容。`None` なら、窓を閉じる。
     pub fn candidates(&self) -> Option<&ime::Candidates> {
         self.candidates.as_ref()
+    }
+
+    /// 直前の [`send_key`](Self::send_key) でモードが切り替わり、知らせを出すなら、新しいモードと見た目。1 回だけ返す。
+    pub fn take_mode_popup(&mut self) -> Option<(Mode, ime::WindowLook)> {
+        if !std::mem::take(&mut self.popup_due) {
+            return None;
+        }
+        self.popup_look.clone().map(|look| (self.mode, look))
     }
 
     /// サーバーの答えを、画面に反映する内容にする。候補の一覧は、ここで覚える。
@@ -291,9 +306,11 @@ impl<C: Connector> Backend<C> {
 
     /// キーを処理して、画面に反映する内容を返す。
     pub fn send_key(&mut self, event: &KeyEvent) -> Output {
+        self.popup_due = false;
         let out = self.send_key_inner(event);
         if event.key == Key::ToggleMode && out.consumed {
             self.user_toggled = true;
+            self.popup_due = true;
         }
         out
     }
@@ -317,6 +334,10 @@ impl<C: Connector> Backend<C> {
         );
         match result {
             Ok(out) => {
+                if event.key == Key::ToggleMode && out.consumed {
+                    // 設定がオフなら、付いてこない
+                    self.popup_look = out.mode_popup.clone();
+                }
                 let composing = self.is_composing();
                 let restarted = out.committed.is_some();
                 let out = self.apply_remote(out);

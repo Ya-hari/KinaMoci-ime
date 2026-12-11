@@ -263,6 +263,10 @@ pub struct Output {
     /// 候補ウィンドウに出す内容(変換中だけ)。なければ `null`(窓を閉じる)
     #[serde(default)]
     pub candidates: Option<Candidates>,
+    /// 入力モードを切り替えるキーへの返事で、設定(`appearance.mode_popup`)がオンのときだけ付く。
+    /// DLL は、これがあれば、カーソルのそばに新しいモードを短く出す(色と大きさは、この値を使う)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode_popup: Option<WindowLook>,
 }
 
 /// 要求(`method` と `params`)。
@@ -629,6 +633,7 @@ mod tests {
             notice: None,
             mode: Some(Mode::Hiragana),
             candidates: None,
+            mode_popup: None,
         };
         let value = serde_json::to_value(&output).unwrap();
         assert_eq!(

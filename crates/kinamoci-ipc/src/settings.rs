@@ -80,6 +80,8 @@ pub struct Appearance {
     pub accent: String,
     /// なめらかな動き
     pub smooth_motion: bool,
+    /// 入力モードを切り替えたとき、カーソルのそばに「あ」「A」を少しの間だけ出す。既定はオン
+    pub mode_popup: bool,
     pub candidate_window: CandidateWindow,
 }
 
@@ -89,6 +91,7 @@ impl Default for Appearance {
             theme: Theme::Light,
             accent: DEFAULT_ACCENT.to_string(),
             smooth_motion: true,
+            mode_popup: true,
             candidate_window: CandidateWindow::default(),
         }
     }
@@ -316,6 +319,12 @@ impl Settings {
             &mut a.smooth_motion,
             &mut warnings,
         );
+        flag(
+            "appearance.mode_popup",
+            &["appearance", "mode_popup"],
+            &mut a.mode_popup,
+            &mut warnings,
+        );
         let c = &mut a.candidate_window;
         int(
             "appearance.candidate_window.corner_radius",
@@ -457,6 +466,7 @@ impl Settings {
         );
         appearance.insert("accent".into(), json!(a.accent));
         appearance.insert("smooth_motion".into(), json!(a.smooth_motion));
+        appearance.insert("mode_popup".into(), json!(a.mode_popup));
         let window = child_object(appearance, "candidate_window");
         let c = &a.candidate_window;
         window.insert("corner_radius".into(), json!(c.corner_radius));
