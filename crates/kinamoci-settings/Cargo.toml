@@ -10,6 +10,8 @@ publish.workspace = true
 
 [dependencies]
 kinamoci-ipc.workspace = true
+# ユーザー辞書の取り込みの読み取り(src/user_words.rs)
+kinamoci-core.workspace = true
 # GPUI は、gpui-component の作者が出している Zed の GPUI のスナップショット(gpui-pre)。
 # 版が変わると API も変わるので、組になる版を「=」で固定する。上げるときは、全部まとめて上げる。
 gpui = { package = "gpui-pre", version = "=0.3.16" }
@@ -32,7 +34,7 @@ features = [
     "Win32_UI_WindowsAndMessaging",
 ]
 
-# 単語の登録が、サーバーの辞書に入ることを確かめる(src/add_word.rs のテスト)
+# ユーザー辞書の操作が、サーバーに届くことを確かめる(src/add_word.rs・src/user_words.rs のテスト)
 [target.'cfg(windows)'.dev-dependencies]
 kinamoci-server = { path = "../kinamoci-server" }
 

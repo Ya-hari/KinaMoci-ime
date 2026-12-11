@@ -10,6 +10,8 @@ mod theme;
 mod trace;
 mod uninstall;
 mod uninstall_window;
+mod user_words;
+mod user_words_page;
 mod window;
 mod worker;
 

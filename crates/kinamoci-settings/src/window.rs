@@ -19,6 +19,7 @@ use crate::controls::{self, Click};
 use crate::model::{self, AppearanceView};
 use crate::open::{self, Page};
 use crate::theme;
+use crate::user_words_page::UserWordsPage;
 use crate::worker::{self, Command, Event, StatusView, Worker};
 
 /// サーバーにつなぐ(挨拶まで)。
@@ -102,6 +103,7 @@ struct SettingsView {
     font_bounds: Rc<Cell<Bounds<Pixels>>>,
     /// 学習を消すボタンを押して、確認を出しているか
     confirm_clear: bool,
+    user_words: Entity<UserWordsPage>,
     /// 色の一式に反映した、(ダークか、アクセントの色)
     applied: Option<(bool, String)>,
 }
@@ -144,8 +146,13 @@ impl SettingsView {
         window
             .observe_window_appearance(|window, _| window.refresh())
             .detach();
+        let user_words = cx.new(|cx| UserWordsPage::new(window, cx));
+        if page == Page::UserWords {
+            user_words.update(cx, |p, cx| p.reload(cx));
+        }
         Self {
             page,
+            user_words,
             settings,
             radius_bounds: Rc::default(),
             font_bounds: Rc::default(),
@@ -259,6 +266,9 @@ impl SettingsView {
                     .on_click(cx.listener(move |view, _, _, cx| {
                         view.page = page;
                         view.confirm_clear = false;
+                        if page == Page::UserWords {
+                            view.user_words.update(cx, |p, cx| p.reload(cx));
+                        }
                         cx.notify();
                     }))
             }))
@@ -578,12 +588,6 @@ impl SettingsView {
                 controls::switch(SharedString::from(format!("dict-{id}")), true, None),
             ));
         }
-        rows.push(group("ユーザー辞書"));
-        rows.push(row(
-            "単語を登録する",
-            "読みと表記を足して、自分の言葉を変換できるようにする",
-            controls::button("add-word", "追加…", false, None),
-        ));
         rows
     }
 
@@ -977,6 +981,7 @@ impl Render for SettingsView {
             Page::Input => self.input(),
             Page::Conversion => self.conversion(cx),
             Page::Dictionaries => self.dictionaries(),
+            Page::UserWords => vec![self.user_words.clone().into_any_element()],
             Page::Learning => self.learning(cx),
             Page::About => self.about(),
         };
@@ -994,7 +999,10 @@ impl Render for SettingsView {
             .flex_1()
             .min_w_0()
             .min_h_0()
-            .overflow_y_scroll()
+            // ユーザー辞書は、一覧の部分だけを自分でスクロールする
+            .when(self.page != Page::UserWords, |list| {
+                list.overflow_y_scroll()
+            })
             .px(px(28.))
             .pt(px(4.))
             .pb(px(12.))
