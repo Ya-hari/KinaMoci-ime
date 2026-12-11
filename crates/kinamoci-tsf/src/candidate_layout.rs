@@ -54,11 +54,17 @@ pub fn selection_and_style(candidates: &Candidates) -> (Option<usize>, Style) {
 }
 
 /// 候補の横に、読みを出すか。設定画面のプレビューと同じで、漢字などを含む候補には出し、
-/// ひらがな・カタカナだけの候補には出さない(読まなくても分かる)。読みと同じ表記にも出さない。
+/// ひらがな・カタカナだけの候補には出さない(読まなくても分かる)。英字の候補(Vf、V f、ＶＦ など)と、
+/// 読みと同じ表記にも出さない。
 pub fn shows_reading(text: &str, reading: &str) -> bool {
     // ひらがな・カタカナ(長音や中点、半角カタカナも含む)
     let is_kana = |c: char| matches!(c, '\u{3041}'..='\u{30FF}' | '\u{31F0}'..='\u{31FF}' | '\u{FF65}'..='\u{FF9F}');
-    !reading.is_empty() && text != reading && !text.chars().all(is_kana)
+    // 英字の候補: 英字を含み、ほかは、かな・ASCII の文字と空白・全角の英数記号だけ(漢字が混ざれば、読みを出す)
+    let is_letter = |c: char| matches!(c, 'a'..='z' | 'A'..='Z' | 'ａ'..='ｚ' | 'Ａ'..='Ｚ');
+    let is_plain =
+        |c: char| is_kana(c) || matches!(c, ' '..='~' | '\u{3000}' | '\u{FF01}'..='\u{FF5E}');
+    let latin = text.chars().any(is_letter) && text.chars().all(is_plain);
+    !reading.is_empty() && text != reading && !latin && !text.chars().all(is_kana)
 }
 
 /// 学習を消すキーの説明。
@@ -357,14 +363,7 @@ mod tests {
     #[test]
     fn the_reading_is_shown_only_for_candidates_that_are_not_just_kana() {
         // 設定画面のプレビューの見本と同じ
-        for text in [
-            "きな粉餅",
-            "黄な粉餅",
-            "黄粉",
-            "キナ粉餅",
-            "きなこ餅",
-            "KINAKO",
-        ] {
+        for text in ["きな粉餅", "黄な粉餅", "黄粉", "キナ粉餅", "きなこ餅"] {
             assert!(shows_reading(text, "きなこもち"), "{text}");
         }
         for text in ["きなこもち", "キナコモチ", "ｷﾅｺﾓﾁ", "コーヒー", "ゝヽ・"]
@@ -374,6 +373,12 @@ mod tests {
         // 読みがない・表記が読みと同じ
         assert!(!shows_reading("黄粉", ""));
         assert!(!shows_reading("abc", "abc"));
+        // 英字の候補には出さない
+        for text in ["Vf", "V f", "VF", "ｖｆ", "Ｖ　Ｆ", "V-f", "v2", "KINAKO"] {
+            assert!(!shows_reading(text, "Vf"), "{text}");
+        }
+        // 漢字が混ざれば出す
+        assert!(shows_reading("A型", "えーがた"));
     }
 
     #[test]
