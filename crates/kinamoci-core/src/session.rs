@@ -456,6 +456,8 @@ struct Clause {
     reading: String,
     candidates: Vec<String>,
     selected: usize,
+    /// 学習で順位が上がって、先頭にした表記(なければ `None`。ユーザー辞書の語は含めない)
+    learned: Option<String>,
 }
 
 impl Clause {
@@ -489,7 +491,9 @@ fn split_clauses(
         let mut clause = clause_with_first(converter, clause_reading, best, ranked_list);
         if let Some(learning) = learning {
             let prev = clauses.last().map(|c| (c.surface(), c.reading.as_str()));
-            learning.promote(prev, &clause.reading, &mut clause.candidates);
+            if learning.promote(prev, &clause.reading, &mut clause.candidates) {
+                mark_learned(converter, &mut clause);
+            }
         }
         // 登録した語は、学習より上
         converter.promote_user(&clause.reading, &mut clause.candidates);
@@ -498,13 +502,36 @@ fn split_clauses(
     clauses
 }
 
+/// いま先頭にある表記を、「学習で順位が上がった」と印を付ける(ユーザー辞書の語なら、付けない)。
+fn mark_learned(converter: &Converter, clause: &mut Clause) {
+    let first = &clause.candidates[0];
+    if !converter.is_user_word(&clause.reading, first) {
+        clause.learned = Some(first.clone());
+    }
+}
+
 /// ライブ変換で見せている文節を、そのまま変換中の文節にする(見せている表記が、候補の先頭)。
-fn clauses_from_live(converter: &Converter, shown: Vec<LiveClause>) -> Vec<Clause> {
+fn clauses_from_live(
+    converter: &Converter,
+    shown: Vec<LiveClause>,
+    learning: Option<&Learning>,
+) -> Vec<Clause> {
     let ranked_list = shown.len() == 1;
-    shown
-        .into_iter()
-        .map(|c| clause_with_first(converter, c.reading, c.surface, ranked_list))
-        .collect()
+    let mut clauses: Vec<Clause> = Vec::new();
+    for c in shown {
+        // 覚えた表記を見せていて、覚えていなければ別の表記が先頭だったなら、学習で上がったもの
+        let preferred = learning.is_some_and(|learning| {
+            let prev = clauses.last().map(|p| (p.surface(), p.reading.as_str()));
+            learning.preferred(prev, &c.reading) == Some(c.surface.as_str())
+        });
+        let moved = preferred && candidate_list(converter, &c.reading).first() != Some(&c.surface);
+        let mut clause = clause_with_first(converter, c.reading, c.surface, ranked_list);
+        if moved {
+            mark_learned(converter, &mut clause);
+        }
+        clauses.push(clause);
+    }
+    clauses
 }
 
 /// `first` を候補の先頭にした文節。`ranked_list` なら、残りの候補を、並べ替えた順にする。
@@ -529,6 +556,7 @@ fn clause_with_first(
         candidates: alnum::arrange(&reading, candidates),
         reading,
         selected: 0,
+        learned: None,
     }
 }
 
@@ -543,15 +571,18 @@ fn with_shown(shown: &[LiveClause], rest: &str) -> String {
 /// 長さを決めた 1 つの文節(その読みだけを変換した候補)。
 fn single_clause(converter: &Converter, reading: &str, learning: Option<&Learning>) -> Clause {
     let mut candidates = alnum::arrange(reading, candidate_list(converter, reading));
-    if let Some(learning) = learning {
-        learning.promote(None, reading, &mut candidates);
-    }
-    converter.promote_user(reading, &mut candidates);
-    Clause {
+    let promoted = learning.is_some_and(|l| l.promote(None, reading, &mut candidates));
+    let mut clause = Clause {
         reading: reading.to_string(),
         candidates,
         selected: 0,
+        learned: None,
+    };
+    if promoted {
+        mark_learned(converter, &mut clause);
     }
+    converter.promote_user(reading, &mut clause.candidates);
+    clause
 }
 
 enum State {
@@ -1003,6 +1034,17 @@ impl Session {
         }
     }
 
+    /// 変換中に選んでいる候補が、学習で順位が上がったものか(「学習を消す」を出すかを決める)。
+    pub fn selected_is_learned(&self) -> bool {
+        match &self.state {
+            State::Converting { clauses, focus } => {
+                let clause = &clauses[*focus];
+                clause.learned.as_deref() == Some(clause.surface())
+            }
+            _ => false,
+        }
+    }
+
     /// 変換中の、選んでいる文節の読み(候補ウィンドウの、候補の横に出す)。変換中でなければ `None`。
     pub fn clause_reading(&self) -> Option<&str> {
         match &self.state {
@@ -1171,10 +1213,13 @@ impl Session {
             }
             Action::ForgetSelected => {
                 if let (Some(shared), State::Converting { clauses, focus }) =
-                    (&self.learning, &self.state)
+                    (&self.learning, &mut self.state)
                 {
-                    let clause = &clauses[*focus];
+                    let clause = &mut clauses[*focus];
                     learning::write(shared).forget(&clause.reading, clause.surface());
+                    if clause.learned.as_deref() == Some(clause.surface()) {
+                        clause.learned = None;
+                    }
                 }
                 self.shown()
             }
@@ -1359,7 +1404,9 @@ impl Session {
                 let (clauses, focus) = if self.live.options.enabled {
                     // 固定した文節は、そのまま。ほかは、保留中のローマ字も確定させて、変換し直す
                     let shown = self.live.conversion.update(converter, &reading);
-                    let clauses = clauses_from_live(converter, shown);
+                    let guard = self.learning.as_ref().map(learning::read);
+                    let clauses = clauses_from_live(converter, shown, guard.as_deref());
+                    drop(guard);
                     let focus = match self.live.options.space {
                         SpaceClause::Last => clauses.len().saturating_sub(1),
                         SpaceClause::First => 0,
@@ -2087,6 +2134,37 @@ mod tests {
     }
 
     #[test]
+    fn only_a_candidate_raised_by_learning_is_marked() {
+        let engine = mini();
+        let shared = shared_learning();
+        let mut s = learning_session(&shared);
+        // 覚える前は、どの候補にも印がない
+        let first = convert_kyou(&mut session(), &engine, 0);
+        let picked = convert_kyou(&mut s, &engine, 1);
+        assert_ne!(first, picked);
+        // 次は、覚えた候補が先頭で、印がある。ほかの候補に移ると、ない
+        type_str(&mut s, "kyou", Some(&engine));
+        key(&mut s, Key::Space, Some(&engine));
+        assert!(s.selected_is_learned());
+        key(&mut s, Key::Space, Some(&engine));
+        assert!(!s.selected_is_learned());
+        // 戻って学習を消すと、印も消える
+        key(&mut s, Key::Up, Some(&engine));
+        assert!(s.selected_is_learned());
+        s.send_key(
+            &KeyEvent::with(
+                Key::Delete,
+                Modifiers {
+                    ctrl: true,
+                    ..Modifiers::default()
+                },
+            ),
+            Some(&engine),
+        );
+        assert!(!s.selected_is_learned());
+    }
+
+    #[test]
     fn a_registered_word_is_first_even_over_learning() {
         use crate::userdict::{Pos, UserDictionary, UserWord};
         let engine = mini();
@@ -2110,6 +2188,10 @@ mod tests {
             key(&mut s, Key::Enter, Some(&engine));
         }
         assert_eq!(convert_kyou(&mut s, &engine, 0), "KYO");
+        // 登録した語には、学習の印を付けない
+        type_str(&mut s, "kyou", Some(&engine));
+        key(&mut s, Key::Space, Some(&engine));
+        assert!(!s.selected_is_learned());
     }
 
     #[test]

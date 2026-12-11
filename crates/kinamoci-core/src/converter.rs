@@ -258,6 +258,14 @@ impl Converter {
             .promote(reading, candidates)
     }
 
+    /// `reading` と `surface` の組が、ユーザー辞書の語か。
+    pub fn is_user_word(&self, reading: &str, surface: &str) -> bool {
+        self.user_dictionary.get().is_some_and(|shared| {
+            let user = shared.read().unwrap_or_else(|e| e.into_inner());
+            user.lookup(reading).any(|w| w.surface == surface)
+        })
+    }
+
     /// 登録した語を、とても選ばれやすいコスト([`USER_WORD_COST`])で、節点に足す。
     fn add_user_words(&self, lattice: &mut Lattice) {
         let Some(shared) = self.user_dictionary.get() else {
