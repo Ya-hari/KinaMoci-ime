@@ -134,6 +134,7 @@ fn reply_of(session: &Session, output: session::Output, look: &ime::WindowLook) 
                 ime::Candidates {
                     items: items.to_vec(),
                     selected,
+                    learned: session.selected_is_learned(),
                     clause_start,
                     clause_len,
                     reading: session.clause_reading().unwrap_or_default().to_string(),
