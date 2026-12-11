@@ -9,6 +9,7 @@ use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use kinamoci_core::Converter;
+use kinamoci_core::learning::{self, Learning, SharedLearning};
 use kinamoci_ipc::protocol::{DictionaryInfo, EngineState, SettingsStatus, Status};
 use kinamoci_ipc::settings::{self, Loaded, Settings, Warning};
 use kinamoci_ipc::timefmt::format_utc_rfc3339;
@@ -53,6 +54,12 @@ pub struct ServerState {
     shutdown: AtomicBool,
     /// 予測の索引を、作り始めたか
     preparing_prediction: AtomicBool,
+    /// 学習(全部の Session で共有する)
+    learning: SharedLearning,
+    /// 学習の保存先(`None` なら、保存しない)
+    learning_path: Mutex<Option<PathBuf>>,
+    /// 最後に保存した(または読み込んだ)ときの学習の世代
+    saved_generation: Mutex<u64>,
 }
 
 fn now_secs() -> u64 {
@@ -83,7 +90,119 @@ impl ServerState {
             pipes: Mutex::new(Vec::new()),
             shutdown: AtomicBool::new(false),
             preparing_prediction: AtomicBool::new(false),
+            learning: Arc::new(RwLock::new(Learning::new())),
+            learning_path: Mutex::new(None),
+            saved_generation: Mutex::new(0),
         }
+    }
+
+    /// 学習を `path` から読んで、以後ここに保存する。
+    pub fn load_learning(&self, path: PathBuf) {
+        let loaded = crate::learning_store::load(&path);
+        let generation = loaded.generation();
+        *learning::write(&self.learning) = loaded;
+        // 読み込みで古いものを消したなら、次の保存で書き出す(世代を覚え直さない)
+        *self
+            .saved_generation
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = if generation == 0 { 0 } else { u64::MAX };
+        *self.learning_path.lock().unwrap_or_else(|e| e.into_inner()) = Some(path);
+    }
+
+    /// Session に渡す学習。設定でオフなら `None`(覚えないし、並びにも使わない)。
+    pub fn learning_for_session(&self) -> Option<SharedLearning> {
+        self.conversion_learning_enabled()
+            .then(|| Arc::clone(&self.learning))
+    }
+
+    fn conversion_learning_enabled(&self) -> bool {
+        self.inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .loaded
+            .settings
+            .learning
+            .enabled
+    }
+
+    /// 学習が変わっていたら、保存する。保存したら `true`。
+    pub fn save_learning(&self) -> bool {
+        let Some(path) = self
+            .learning_path
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+        else {
+            return false;
+        };
+        let (text, generation) = {
+            let l = learning::read(&self.learning);
+            (l.to_text(), l.generation())
+        };
+        {
+            let saved = self
+                .saved_generation
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if *saved == generation {
+                return false;
+            }
+        }
+        match crate::learning_store::save(&path, &text) {
+            Ok(()) => {
+                *self
+                    .saved_generation
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner()) = generation;
+                true
+            }
+            Err(e) => {
+                crate::log!("learning: cannot save ({e})");
+                false
+            }
+        }
+    }
+
+    /// 学習を全部忘れる(保存先のファイルも、空に書き直す)。
+    pub fn clear_learning(&self) {
+        learning::write(&self.learning).clear();
+        self.save_learning();
+    }
+
+    /// 学習の世代(変わったかの見張り用)。
+    pub fn learning_generation(&self) -> u64 {
+        learning::read(&self.learning).generation()
+    }
+
+    /// 覚えた言葉の数(読み→表記)。
+    pub fn learned_words(&self) -> u64 {
+        learning::read(&self.learning).word_count() as u64
+    }
+
+    /// 学習を、別のスレッドで見張って、変わったら保存する。
+    /// 最後の変更から 30 秒たったら保存する。変わり続けても、5 分ごとには保存する。
+    pub fn start_learning_saver(self: &Arc<Self>) {
+        let state = Arc::clone(self);
+        std::thread::spawn(move || {
+            let mut seen = state.learning_generation();
+            let mut changed_at = Instant::now();
+            let mut dirty_since: Option<Instant> = None;
+            while !state.shutdown_requested() {
+                std::thread::sleep(std::time::Duration::from_secs(2));
+                let now_generation = state.learning_generation();
+                if now_generation != seen {
+                    seen = now_generation;
+                    changed_at = Instant::now();
+                    dirty_since.get_or_insert(changed_at);
+                }
+                if let Some(since) = dirty_since
+                    && (changed_at.elapsed().as_secs() >= 30 || since.elapsed().as_secs() >= 300)
+                {
+                    state.save_learning();
+                    dirty_since = None;
+                }
+            }
+        });
     }
 
     /// エンジンの読み込みを、別のスレッドで始める。読み込み中は `loading`、できたら `running`、失敗したら `error`。
@@ -286,7 +405,7 @@ impl ServerState {
             uptime_secs: self.started.elapsed().as_secs(),
             engine: engine.state,
             dictionaries: engine.dictionaries.clone(),
-            learned_words: None,
+            learned_words: Some(self.learned_words()),
             settings: SettingsStatus {
                 path: self
                     .settings_path
@@ -337,7 +456,7 @@ mod tests {
         assert!(status.settings.warnings.is_empty());
         assert_eq!(status.engine, EngineState::NotConnected);
         assert!(status.dictionaries.is_empty());
-        assert_eq!(status.learned_words, None);
+        assert_eq!(status.learned_words, Some(0));
         assert!(status.settings.loaded_at.ends_with('Z'));
     }
 

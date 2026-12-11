@@ -211,6 +211,11 @@ impl<T: Read + Write> ControlClient<T> {
         self.call_typed(&Request::ReloadSettings)
     }
 
+    /// 学習を、全部忘れさせる。
+    pub fn clear_learning(&mut self) -> Result<(), ClientError> {
+        self.call(&Request::ClearLearning).map(|_| ())
+    }
+
     /// サーバーを終了させる。
     pub fn shutdown(&mut self) -> Result<(), ClientError> {
         self.call(&Request::Shutdown).map(|_| ())

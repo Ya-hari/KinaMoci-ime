@@ -184,6 +184,7 @@ Windows の仮想キーコードには、依存しない形で送る(DLL が、`
 { "kind": "other" }                   // 上のどれでもない、文字の出ないキー(F1 など)。入力中なら、読みのまま確定して、そのキーは捨てる
 ```
 
+- `no_learning`(`SendKey` で、省略すると `false`)は、学習しない場所(パスワード欄など)で `true`。その間に確定したものは覚えない(覚えた並びは、使う)
 - `modifiers` は、`ctrl`・`alt`・`shift`・`keypad`(テンキーの数字・記号)(どれも、省略すると `false`)。`char` に Shift は反映済みなので、`shift` が意味を持つのは、Shift+Space(前の候補)などだけ
 - **送らないキー**: Shift・Ctrl・Alt・CapsLock などの単独のキー(DLL が、そのままアプリに渡す)。半角/全角キーは `toggle_mode`(日本語キーボードの `VK_OEM_AUTO`・`VK_OEM_ENLW` と、Alt+`VK_KANJI` は、TSF の予約キーで受け取る。修飾なしの `VK_KANJI` は、ふつうのキーとして受け取る)。そのほかの IME 用のキー(変換・無変換・かななど)は、まだ送らない(DLL が、何もしない)。サーバーは、知らない `kind` を `other` として扱う(新しい DLL が、古いサーバーにつないでも、エラーにならない)
 
@@ -218,6 +219,7 @@ Windows の仮想キーコードには、依存しない形で送る(DLL が、`
 | 変換 | Esc・Backspace | 読みに戻る(入力へ。読みは、そのまま) |
 | 変換 | 文字 | 選んでいる候補で確定して、その文字から、新しい入力を始める(`committed` と `preedit` が、両方入る) |
 | 変換 | テンキーの数字・記号(上の 1〜9 を除く) | 選んでいる候補と、その文字を確定する(直接へ) |
+| 変換 | **Ctrl+Delete** | 選んでいる文節の、その候補の学習を消す(変換のまま。並びは、学習なしの順に戻る)。[learning.md](learning.md) |
 | 変換 | Delete・Page Up/Down など、Ctrl/Alt つき | 選んでいる候補で確定して、そのキーは捨てる |
 
 **ライブ変換**(設定 `conversion.live`。既定はオン。[live-conversion.md](live-conversion.md))

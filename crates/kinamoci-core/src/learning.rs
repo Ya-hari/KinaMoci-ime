@@ -20,6 +20,11 @@
 //! ここは、覚える・引く・忘れるだけで、ファイルを読み書きしない。
 
 use std::collections::{HashMap, VecDeque};
+use std::sync::{Arc, RwLock};
+
+mod text;
+
+pub use text::UnknownFormat;
 
 /// 覚える語の数の上限。超えたら、最後に使ったのが古いものから消す。
 pub const MAX_WORDS: usize = 10_000;
@@ -94,13 +99,38 @@ pub struct Learning {
     rule: Rule,
     /// 読み → 直近の確定の表記(古い順)
     recent: HashMap<String, VecDeque<String>>,
+    /// 変えるたびに増える数(保存が要るかを、見分けるため)
+    generation: u64,
 }
 
 /// 覚えてよい文節か。読み 1 文字、数字や英字を含むものは覚えない(暗証番号や ID などを残さないため)。
 pub fn learnable(reading: &str, surface: &str) -> bool {
     reading.chars().count() >= 2
         && !surface.is_empty()
-        && !reading.chars().chain(surface.chars()).any(is_alnum)
+        && !reading
+            .chars()
+            .chain(surface.chars())
+            .any(|c| is_alnum(c) || c.is_control())
+}
+
+/// サーバーの中で、すべての `Session` が分け合う学習。
+pub type SharedLearning = Arc<RwLock<Learning>>;
+
+/// 読むために、ロックする(別のスレッドが書いている途中で落ちていても、そのまま使う)。
+pub fn read(shared: &SharedLearning) -> std::sync::RwLockReadGuard<'_, Learning> {
+    shared.read().unwrap_or_else(|e| e.into_inner())
+}
+
+/// 書くために、ロックする。
+pub fn write(shared: &SharedLearning) -> std::sync::RwLockWriteGuard<'_, Learning> {
+    shared.write().unwrap_or_else(|e| e.into_inner())
+}
+
+/// 今日の日付(1970-01-01 からの日数)。
+pub fn today() -> u32 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| (d.as_secs() / 86_400) as u32)
 }
 
 /// 英字か数字(半角・全角)。
@@ -137,9 +167,16 @@ impl Learning {
         self.word_count == 0 && self.pair_count == 0
     }
 
+    /// 変えるたびに増える数。前に保存したときの数と違えば、保存が要る。
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+
     /// 全部忘れる。
     pub fn clear(&mut self) {
+        let generation = self.generation + 1;
         *self = Learning::with_rule(self.rule);
+        self.generation = generation;
     }
 
     /// 1 回の確定を覚える。`prev` は、この確定の前にあった文節(表記, 読み)。なければ `None`。
@@ -151,6 +188,7 @@ impl Learning {
                 prev = None;
                 continue;
             }
+            self.generation += 1;
             let seq = self.take_seq();
             let list = self.words.entry(clause.reading.to_string()).or_default();
             if touch(list, clause.surface, clause.chosen, day, seq) {
@@ -254,14 +292,23 @@ impl Learning {
             recent.retain(|s| s != surface);
         }
         self.sync_recent();
-        removed + pair_removed > 0
+        let changed = removed + pair_removed > 0;
+        if changed {
+            self.generation += 1;
+        }
+        changed
     }
 
     /// `today` から数えて [`FORGET_DAYS`] より長く使わなかったものを消す。
     pub fn expire(&mut self, today: u32) {
         let keep = |l: &Learned| today.saturating_sub(l.day) <= FORGET_DAYS;
-        self.word_count -= retain_all(&mut self.words, keep);
-        self.pair_count -= retain_all(&mut self.pairs, keep);
+        let words = retain_all(&mut self.words, keep);
+        let pairs = retain_all(&mut self.pairs, keep);
+        self.word_count -= words;
+        self.pair_count -= pairs;
+        if words + pairs > 0 {
+            self.generation += 1;
+        }
         self.sync_recent();
     }
 

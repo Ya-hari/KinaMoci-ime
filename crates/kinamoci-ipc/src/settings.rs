@@ -159,11 +159,25 @@ impl Default for Conversion {
     }
 }
 
+/// 学習(選んだ候補を覚えて、次から上に出す)。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Learning {
+    /// 学習する。既定はオン(書かなければオン、false でオフ)
+    pub enabled: bool,
+}
+
+impl Default for Learning {
+    fn default() -> Learning {
+        Learning { enabled: true }
+    }
+}
+
 /// 設定(version 1)。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Settings {
     pub appearance: Appearance,
     pub conversion: Conversion,
+    pub learning: Learning,
     /// 利用者の、アプリごとの最初の入力モード。組み込みの一覧より先に見る
     pub app_modes: Vec<AppModeRule>,
     /// どの一覧にも合わないアプリの、最初の入力モード
@@ -362,6 +376,12 @@ impl Settings {
                 )),
             }
         }
+        flag(
+            "learning.enabled",
+            &["learning", "enabled"],
+            &mut settings.learning.enabled,
+            &mut warnings,
+        );
         if let Some(value) = lookup(root, &["conversion", "live_space"]) {
             match SpaceClause::deserialize(value) {
                 Ok(space) => settings.conversion.live_space = space,
@@ -411,6 +431,7 @@ impl Settings {
     pub fn to_value(&self) -> Value {
         let mut value = json!({});
         self.apply_to(&mut value);
+        value["learning"] = serde_json::to_value(self.learning).expect("JSON にできる");
         value["default_initial_mode"] =
             serde_json::to_value(self.default_initial_mode).expect("文字列");
         value["app_modes"] = serde_json::to_value(&self.app_modes).expect("JSON にできる");
@@ -419,7 +440,7 @@ impl Settings {
 
     /// `raw` の、知っているキーだけを書き換える(知らないキーは、そのまま残す)。
     ///
-    /// `app_modes` と `default_initial_mode` は、**書き換えない**(設定画面に、まだ編集の項目がない。
+    /// `app_modes`・`learning`・`default_initial_mode` は、**書き換えない**(設定画面に、まだ編集の項目がない。
     /// 書き戻すと、読めなかった行や、新しい版が足した項目を、消してしまうため)。
     pub fn apply_to(&self, raw: &mut Value) {
         if !raw.is_object() {
@@ -820,6 +841,10 @@ mod tests {
 
     #[test]
     fn reads_the_conversion_settings() {
+        assert!(Settings::default().learning.enabled);
+        let learning_off =
+            load_json(r#"{"format":"kinamoci-settings","version":1,"learning":{"enabled":false}}"#);
+        assert!(!learning_off.settings.learning.enabled);
         assert!(Settings::default().conversion.live);
         assert_eq!(Settings::default().conversion.live_space, SpaceClause::Last);
         assert_eq!(

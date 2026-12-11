@@ -306,6 +306,9 @@ impl ImeConnection {
                     s.set_live(to_live_options(conversion));
                     s.set_space_width(to_space_width(conversion.space_width));
                     s.set_prediction(conversion.prediction);
+                    // 学習: オンなら、共有の学習を渡す。パスワード欄などでは、覚えない
+                    s.set_learning(state.learning_for_session());
+                    s.set_no_learning(params.no_learning);
                     let look = state.window_look();
                     s.set_page_size(look.page_size.into());
                     if conversion.prediction {
@@ -521,6 +524,7 @@ mod tests {
             session,
             key,
             modifiers: Modifiers::default(),
+            no_learning: false,
         })
     }
 
@@ -529,6 +533,7 @@ mod tests {
             session,
             key,
             modifiers: Modifiers::default(),
+            no_learning: false,
         })
     }
 
@@ -705,6 +710,63 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// 「きょう」を打って、2 番目の候補(京)を選んで確定し、もう一度「きょう」を変換したときの、1 位の表記。
+    fn second_conversion_after_picking(settings_json: &str, no_learning_first: bool) -> String {
+        let dir = std::env::temp_dir().join(format!(
+            "kinamoci-server-learn-{}-{}",
+            std::process::id(),
+            settings_json.len() + usize::from(no_learning_first)
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("settings.json");
+        std::fs::write(&path, settings_json).unwrap();
+        let state = ServerState::new("9.9.9", Some(path));
+        state.set_engine(mini(), Vec::new());
+
+        let mut first = vec![hello(), Request::CreateSession];
+        for c in "kyou".chars() {
+            first.push(Request::SendKey(KeyParams {
+                session: 1,
+                key: Key::Char { ch: c },
+                modifiers: Modifiers::default(),
+                no_learning: no_learning_first,
+            }));
+        }
+        for key in [Key::Space, Key::Space, Key::Enter] {
+            first.push(Request::SendKey(KeyParams {
+                session: 1,
+                key,
+                modifiers: Modifiers::default(),
+                no_learning: no_learning_first,
+            }));
+        }
+        let picked = run(&state, &first);
+        assert_eq!(
+            output(picked.last().unwrap()).committed.as_deref(),
+            Some("京")
+        );
+
+        let mut second = vec![hello(), Request::CreateSession];
+        second.extend(chars(1, "kyou"));
+        second.push(send(1, Key::Space));
+        let again = run(&state, &second);
+        let text = output(again.last().unwrap()).preedit.unwrap().text;
+        let _ = std::fs::remove_dir_all(&dir);
+        text
+    }
+
+    #[test]
+    fn a_picked_candidate_comes_first_next_time_unless_learning_is_off() {
+        let live_off = r#"{"format":"kinamoci-settings","version":1,"conversion":{"live":false}}"#;
+        // 既定(オン): 選んだ「京」が、次は 1 位
+        assert_eq!(second_conversion_after_picking(live_off, false), "京");
+        // 学習しない場所(パスワード欄など)で選んだ分は、覚えない
+        assert_eq!(second_conversion_after_picking(live_off, true), "今日");
+        // 設定でオフ
+        let off = r#"{"format":"kinamoci-settings","version":1,"conversion":{"live":false},"learning":{"enabled":false}}"#;
+        assert_eq!(second_conversion_after_picking(off, false), "今日");
+    }
+
     #[test]
     fn without_an_engine_space_commits_the_reading_with_a_notice() {
         let state = ServerState::new("1", None);
@@ -757,6 +819,7 @@ mod tests {
                     shift,
                     ..Modifiers::default()
                 },
+                no_learning: false,
             };
             let responses = run(
                 &state,

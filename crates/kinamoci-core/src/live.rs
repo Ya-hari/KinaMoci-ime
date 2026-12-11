@@ -8,6 +8,7 @@
 //! 固定は「変換し直さない」だけで、確定ではない。固定した直後の文節は、左の文脈として
 //! 変換に付けるが、見せる表記は固定したものを使う。
 
+use crate::learning::{self, Learning, SharedLearning};
 use crate::{Converter, alnum, bunsetsu, session};
 
 /// 固定していない読みがこの文字数を超えたら、前の文節を固定する。
@@ -39,31 +40,47 @@ pub(crate) fn too_short(reading: &str) -> bool {
 
 /// 読みの全体を、文節ごとの 1 位にする。表記は、Space で変換したときの 1 位と同じ。
 pub fn clauses(converter: &Converter, reading: &str) -> Vec<LiveClause> {
+    clauses_with(converter, reading, None)
+}
+
+/// [`clauses`] に、覚えた表記(`learning`)を使う。文節の区切りは変えず、覚えた表記があれば、それを 1 位にする。
+pub fn clauses_with(
+    converter: &Converter,
+    reading: &str,
+    learning: Option<&Learning>,
+) -> Vec<LiveClause> {
     if reading.is_empty() {
         return Vec::new();
     }
     let segments = converter.best(reading).segments;
     let segments = bunsetsu::split_adjective_noun(converter, segments);
-    bunsetsu::group(converter.connection(), &segments)
-        .into_iter()
-        .map(|range| {
-            let words = &segments[range];
-            let reading: String = words.iter().map(|w| w.reading.as_str()).collect();
-            let best: String = words.iter().map(|w| w.surface.as_str()).collect();
-            // 英数字と記号で始まる文節は、Space と同じに並べ直す(`100えん` → `100円`)
-            let surface = if reading.starts_with(alnum::is_run_char) {
-                let mut candidates = vec![best];
-                // 候補の一覧は時間がかかるので、1 位が決まらないときだけ作る
-                if alnum::needs_candidates(&reading, &candidates[0]) {
-                    candidates.extend(session::candidate_list(converter, &reading));
-                }
-                alnum::arrange(&reading, candidates).swap_remove(0)
-            } else {
-                best
-            };
-            LiveClause { reading, surface }
-        })
-        .collect()
+    let mut shown: Vec<LiveClause> = Vec::new();
+    for range in bunsetsu::group(converter.connection(), &segments) {
+        let words = &segments[range];
+        let reading: String = words.iter().map(|w| w.reading.as_str()).collect();
+        let best: String = words.iter().map(|w| w.surface.as_str()).collect();
+        // 英数字と記号で始まる文節は、Space と同じに並べ直す(`100えん` → `100円`)
+        let mut surface = if reading.starts_with(alnum::is_run_char) {
+            let mut candidates = vec![best];
+            // 候補の一覧は時間がかかるので、1 位が決まらないときだけ作る
+            if alnum::needs_candidates(&reading, &candidates[0]) {
+                candidates.extend(session::candidate_list(converter, &reading));
+            }
+            alnum::arrange(&reading, candidates).swap_remove(0)
+        } else {
+            best
+        };
+        if let Some(learning) = learning {
+            let prev = shown
+                .last()
+                .map(|c| (c.surface.as_str(), c.reading.as_str()));
+            if let Some(learned) = learning.preferred(prev, &reading) {
+                surface = learned.to_string();
+            }
+        }
+        shown.push(LiveClause { reading, surface });
+    }
+    shown
 }
 
 /// 1 回の入力の間の、固定した文節を持つ。入力を確定・取り消したら、作り直す。
@@ -72,6 +89,8 @@ pub struct LiveConversion {
     fix_over: usize,
     keep: usize,
     fixed: Vec<LiveClause>,
+    /// 覚えた表記(あれば、文節の 1 位に使う)
+    learning: Option<SharedLearning>,
 }
 
 impl Default for LiveConversion {
@@ -88,7 +107,13 @@ impl LiveConversion {
             fix_over,
             keep: keep.max(1),
             fixed: Vec::new(),
+            learning: None,
         }
+    }
+
+    /// 覚えた表記を使う(`None` なら使わない)。
+    pub fn set_learning(&mut self, learning: Option<SharedLearning>) {
+        self.learning = learning;
     }
 
     /// 固定した文節。
@@ -119,10 +144,12 @@ impl LiveConversion {
     /// `start` から後ろを変換する。固定した最後の [`CONTEXT_CLAUSES`] 文節を左の文脈に付けて変換し、
     /// 区切りが固定と合えば、文脈の分を捨てる。合わなければ、後ろだけを変換する。
     fn convert_tail(&self, converter: &Converter, reading: &str, start: usize) -> Vec<LiveClause> {
+        let guard = self.learning.as_ref().map(learning::read);
+        let learned = guard.as_deref();
         let context = &self.fixed[self.fixed.len().saturating_sub(CONTEXT_CLAUSES)..];
         let length: usize = context.iter().map(|c| c.reading.len()).sum();
         if length > 0 && start < reading.len() {
-            let mut converted = clauses(converter, &reading[start - length..]);
+            let mut converted = clauses_with(converter, &reading[start - length..], learned);
             let mut seen = 0;
             let cut = converted.iter().position(|c| {
                 seen += c.reading.len();
@@ -134,7 +161,7 @@ impl LiveConversion {
                 return converted.split_off(index + 1);
             }
         }
-        clauses(converter, &reading[start..])
+        clauses_with(converter, &reading[start..], learned)
     }
 
     /// 読みが変わるたびに呼ぶ。見せる文節(固定した文節と、その後ろ)を返す。
