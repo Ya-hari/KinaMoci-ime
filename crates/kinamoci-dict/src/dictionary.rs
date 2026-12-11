@@ -233,15 +233,22 @@ impl Dictionary {
     /// 前提: 開いている間、ほかのプロセスがこのファイルの中身を書き換えたり切り詰めたりしないこと
     /// (unsafe の理由は `storage.rs` の SAFETY コメントを参照)。
     pub fn open(path: &Path) -> Result<Dictionary, DictError> {
-        Dictionary::from_storage(Storage::map(path)?)
+        Dictionary::from_storage(Storage::map(path)?, true)
+    }
+
+    /// [`Dictionary::open`] から、全部の語の表記の検査を省いたもの。サーバーが、配った辞書を読むときに使う。
+    /// 検査は、ファイルのほぼ全体を読むので、起動直後で OS のキャッシュにないと、数秒から数十秒かかる。
+    /// 省いても、語は読むたびに範囲と UTF-8 を確かめるので、壊れた語は出ないだけで、落ちない。
+    pub fn open_without_surface_check(path: &Path) -> Result<Dictionary, DictError> {
+        Dictionary::from_storage(Storage::map(path)?, false)
     }
 
     /// メモリ上のバイト列から読み込む。
     pub fn from_bytes(bytes: Vec<u8>) -> Result<Dictionary, DictError> {
-        Dictionary::from_storage(Storage::Owned(bytes))
+        Dictionary::from_storage(Storage::Owned(bytes), true)
     }
 
-    fn from_storage(storage: Storage) -> Result<Dictionary, DictError> {
+    fn from_storage(storage: Storage, surfaces: bool) -> Result<Dictionary, DictError> {
         let bytes = storage.bytes();
         let header = ContainerHeader::parse(bytes)?;
         header.expect(KIND_DICT, DICT_VERSION)?;
@@ -263,7 +270,9 @@ impl Dictionary {
         }
         let entry_count = entries.len() / ENTRY_SIZE;
         check_groups(&bytes[groups.clone()], entry_count)?;
-        check_surfaces(&bytes[entries.clone()], &bytes[strings.clone()])?;
+        if surfaces {
+            check_surfaces(&bytes[entries.clone()], &bytes[strings.clone()])?;
+        }
 
         let pos_system_id = header.pos_system_id;
         Ok(Dictionary {
@@ -520,6 +529,31 @@ mod tests {
             assert_eq!(dict.pos_system_id(), 7);
             assert_eq!(surfaces(&dict.lookup("もち")), vec!["餅"]);
             assert_eq!(surfaces(&dict.lookup("きなこ")), vec!["きな粉"]);
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn broken_words_are_skipped_without_the_surface_check() {
+        let mut builder = DictionaryBuilder::new(7);
+        builder.add("もち", Entry::new("餅", 1, 1, 3000)).unwrap();
+        builder.add("もち", Entry::new("持ち", 1, 1, 4000)).unwrap();
+        let mut bytes = builder.build().unwrap();
+        let entries = ContainerHeader::parse(&bytes)
+            .unwrap()
+            .require(TAG_ENTRIES)
+            .unwrap();
+        // 先頭の語の、表記の位置を壊す
+        bytes[entries.start + 8..entries.start + 12].copy_from_slice(&u32::MAX.to_le_bytes());
+
+        let dir = std::env::temp_dir().join(format!("kinamoci-dict-lazy-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("broken.kmdic");
+        std::fs::write(&path, &bytes).unwrap();
+        assert!(Dictionary::open(&path).is_err());
+        {
+            let dict = Dictionary::open_without_surface_check(&path).unwrap();
+            assert_eq!(surfaces(&dict.lookup("もち")), vec!["持ち"]);
         }
         std::fs::remove_dir_all(&dir).unwrap();
     }
