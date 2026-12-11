@@ -100,6 +100,8 @@ struct SettingsView {
     /// 2 つのスライダーが、描かれた場所(押した位置を、スライダーの中の位置にするため)
     radius_bounds: Rc<Cell<Bounds<Pixels>>>,
     font_bounds: Rc<Cell<Bounds<Pixels>>>,
+    /// 学習を消すボタンを押して、確認を出しているか
+    confirm_clear: bool,
     /// 色の一式に反映した、(ダークか、アクセントの色)
     applied: Option<(bool, String)>,
 }
@@ -148,6 +150,7 @@ impl SettingsView {
             radius_bounds: Rc::default(),
             font_bounds: Rc::default(),
             applied: None,
+            confirm_clear: false,
             status,
             note: String::new(),
             note_failed: false,
@@ -255,6 +258,7 @@ impl SettingsView {
                     .child(page.title())
                     .on_click(cx.listener(move |view, _, _, cx| {
                         view.page = page;
+                        view.confirm_clear = false;
                         cx.notify();
                     }))
             }))
@@ -583,14 +587,68 @@ impl SettingsView {
         rows
     }
 
-    fn learning(&self) -> Vec<AnyElement> {
+    fn learning(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let enabled = self.settings.learning.enabled;
+        // 数が分からないとき(サーバーが止まっている・古い)は、消せない
+        let can_clear = self.status.learned_words != "—";
+        let clear = if self.confirm_clear {
+            h_flex()
+                .gap(px(8.))
+                .child(controls::button(
+                    "forget-cancel",
+                    "やめる",
+                    false,
+                    Self::tap(cx, |view, cx| {
+                        view.confirm_clear = false;
+                        cx.notify();
+                    }),
+                ))
+                .child(controls::button(
+                    "forget-confirm",
+                    "全部消す",
+                    true,
+                    can_clear
+                        .then(|| {
+                            Self::tap(cx, |view, cx| {
+                                view.confirm_clear = false;
+                                let _ = view.commands.send(Command::ClearLearning);
+                                cx.notify();
+                            })
+                        })
+                        .flatten(),
+                ))
+                .into_any_element()
+        } else {
+            controls::button(
+                "forget",
+                "消去…",
+                false,
+                can_clear
+                    .then(|| {
+                        Self::tap(cx, |view, cx| {
+                            view.confirm_clear = true;
+                            cx.notify();
+                        })
+                    })
+                    .flatten(),
+            )
+        };
         vec![
-            controls::notice(NOT_YET),
             group("学習"),
             row(
                 "変換の学習を使う",
-                "選んだ候補を覚えて、次から先に出す",
-                controls::switch("learning", true, None),
+                "選んだ候補を覚えて、次から先に出す。オフの間も、覚えた内容は消えない",
+                controls::switch(
+                    "learning",
+                    enabled,
+                    Self::tap(cx, |view, cx| {
+                        view.settings.learning.enabled = !view.settings.learning.enabled;
+                        let _ = view
+                            .commands
+                            .send(Command::SaveLearning(view.settings.clone()));
+                        cx.notify();
+                    }),
+                ),
             ),
             row(
                 "学習した語の数",
@@ -600,8 +658,12 @@ impl SettingsView {
             group("データ"),
             row(
                 "学習の内容を消す",
-                "学習データは、この PC の中だけに保存される",
-                controls::button("forget", "消去…", false, None),
+                if self.confirm_clear {
+                    "覚えた内容がすべて消えます。元には戻せません"
+                } else {
+                    "学習データは、この PC の中だけに保存される"
+                },
+                clear,
             ),
         ]
     }
@@ -915,7 +977,7 @@ impl Render for SettingsView {
             Page::Input => self.input(),
             Page::Conversion => self.conversion(cx),
             Page::Dictionaries => self.dictionaries(),
-            Page::Learning => self.learning(),
+            Page::Learning => self.learning(cx),
             Page::About => self.about(),
         };
         let reset = (self.page == Page::Appearance).then(|| {
