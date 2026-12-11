@@ -4,7 +4,8 @@
 [workspace]
 members = ["crates/*"]
 # まだ Cargo パッケージではない音声入力の作業用ディレクトリは対象外にする。
-exclude = ["crates/kinamoci-voice"]
+# 設定画面の GPUI 版(試作)は、依存が重いので、別のワークスペースにする(.github/workflows/settings-gpui.yml)。
+exclude = ["crates/kinamoci-voice", "crates/kinamoci-settings-gpui"]
 # edition 2024 の依存解決方式。仮想ワークスペース(ルートにパッケージがない形)では明示が必要
 resolver = "3"
 

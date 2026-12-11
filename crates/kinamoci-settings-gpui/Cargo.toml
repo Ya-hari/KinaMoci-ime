@@ -1,0 +1,45 @@
+# 設定画面の GPUI 版(試作)。依存が重いので、リポジトリ全体のワークスペースには入れず、ここだけで閉じる。
+[workspace]
+
+[package]
+name = "kinamoci-settings-gpui"
+description = "KinaMoci の設定画面(GPUI 版の試作)"
+# 試作なので、本体(リリースのたびに上がる)の版とは切り離している。本体の版は、kinamoci-ipc のところだけに残る
+version = "0.0.0"
+edition = "2024"
+# GPUI のスナップショットの元の Zed は、新しい Rust を使う(zed の rust-toolchain.toml)
+rust-version = "1.100"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[dependencies]
+kinamoci-ipc = { path = "../kinamoci-ipc" }
+# GPUI は、gpui-component の作者が出している Zed の GPUI のスナップショット(gpui-pre)。
+# 版が変わると API も変わるので、組になる版を「=」で固定する。上げるときは、全部まとめて上げる。
+gpui = { package = "gpui-pre", version = "=0.3.16" }
+gpui-kit = { version = "=0.13.0", default-features = false, features = ["gpui-pre", "component", "assets", "x11"] }
+gpui-component = "=0.13.0"
+gpui-base = "=0.13.0"
+# 通信や解除のスレッドから、画面に知らせる(GPUI も使っている)
+futures = "0.3"
+
+# 解除の結果のメッセージと、解除の画面に入力メソッドを読み込ませないため(src/uninstall.rs)
+[target.'cfg(windows)'.dependencies.windows]
+version = "0.62"
+features = [
+    "Win32_Storage_FileSystem",
+    "Win32_UI_HiDpi",
+    "Win32_UI_Input_Ime",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+]
+
+[build-dependencies]
+# 版の情報とアイコンを埋め込む(build.rs)
+embed-resource = "3"
+
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+
+[lints.clippy]
+undocumented_unsafe_blocks = "deny"

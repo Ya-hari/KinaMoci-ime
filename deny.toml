@@ -37,6 +37,10 @@ exceptions = [
     { crate = "i-slint-core-macros", allow = ["GPL-3.0-only"] },
     { crate = "i-slint-renderer-femtovg", allow = ["GPL-3.0-only"] },
     { crate = "i-slint-renderer-software", allow = ["GPL-3.0-only"] },
+    # 設定画面の GPUI 版(crates/kinamoci-settings-gpui)の依存。どちらも、配る実行ファイルには入らない
+    # (option-ext はビルドのときだけ使う。dwrote は Windows と Linux のビルドでは使われない)
+    { crate = "option-ext", allow = ["MPL-2.0"] },
+    { crate = "dwrote", allow = ["MPL-2.0"] },
 ]
 
 [bans]
