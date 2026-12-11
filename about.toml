@@ -20,3 +20,8 @@ accepted = [
     "0BSD",
     "CC0-1.0",
 ]
+
+# MPL-2.0 の option-ext は、ビルド中に動くマクロ(rust-embed)が使うだけで、配る exe には入らない。
+# cargo about はマクロの依存も一覧に入れるので、ここで認める(deny.toml の例外と同じ)
+[option-ext]
+accepted = ["MPL-2.0"]
