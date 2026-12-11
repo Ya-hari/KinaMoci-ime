@@ -4,6 +4,7 @@
 //! 言語モデルは、変換器を使えるようにしたあとで読んで、付ける(語彙の表を作るので、0.5 秒ほどかかる)。
 //! 言語モデルがなくても、読めなくても、辞書だけで変換できる。
 
+use std::io::Read;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -34,6 +35,9 @@ pub struct Loaded {
 
 /// `data_dir` から、連接表と辞書を読んで、変換器を作る。失敗の理由は、人が読める文章で返す。
 pub fn load(data_dir: &Path) -> Result<Loaded, String> {
+    // 起動の直後は、ファイルが OS のキャッシュにない。使うページを 1 つずつ読むと遅いので、
+    // 別のスレッドで、順に読んでおく(読み終わるのは、待たない)
+    read_ahead(data_dir);
     let connection_path = data_dir.join(CONNECTION_FILE);
     let connection = Connection::open(&connection_path)
         .map_err(|e| format!("連接表 {} を開けません: {e}", connection_path.display()))?;
@@ -45,7 +49,8 @@ pub fn load(data_dir: &Path) -> Result<Loaded, String> {
         if !path.exists() {
             continue;
         }
-        let dictionary = Dictionary::open(&path)
+        // 配った辞書は、全部の語の検査を省いて開く(起動を速くする。語は、読むたびに確かめる)
+        let dictionary = Dictionary::open_without_surface_check(&path)
             .map_err(|e| format!("辞書 {} を開けません: {e}", path.display()))?;
         dictionaries.push(dictionary);
         infos.push(DictionaryInfo {
@@ -72,6 +77,24 @@ pub fn load(data_dir: &Path) -> Result<Loaded, String> {
         converter,
         dictionaries: infos,
     })
+}
+
+/// 連接表と辞書のファイルを、別のスレッドで先頭から読んで、OS のキャッシュに載せる。中身は使わない。
+/// 読めないファイルは、飛ばす(開けないことは、[`load`] が知らせる)。
+fn read_ahead(data_dir: &Path) {
+    let paths: Vec<_> = std::iter::once(CONNECTION_FILE)
+        .chain(DICTIONARY_FILES.iter().map(|(file, _, _)| *file))
+        .map(|file| data_dir.join(file))
+        .collect();
+    std::thread::spawn(move || {
+        let mut buffer = vec![0u8; 1 << 20];
+        for path in paths {
+            let Ok(mut file) = std::fs::File::open(path) else {
+                continue;
+            };
+            while matches!(file.read(&mut buffer), Ok(n) if n > 0) {}
+        }
+    });
 }
 
 /// `data_dir` に言語モデルがあれば、読んで変換器に付ける。付けたら `true`、ファイルがなければ `false`。
