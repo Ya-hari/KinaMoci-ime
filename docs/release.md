@@ -10,6 +10,14 @@
 
 3 が失敗したら、GitHub の画面で「Re-run failed jobs」を押す。
 
+## 説明文に、関わった人を足す
+
+説明文を書き直すときは、次の出力を、コード署名の方針のリンク(区切り線)の前に足す。前のタグからその版までにマージされた PR の作者を並べる(ボットは外し、初めての人は「はじめての方」に分ける)。GitHub には何も書き込まない。
+
+```bash
+scripts/release/contributors.sh v0.3.1        # 前の版は自動で選ぶ。2 つ目の引数で指定もできる
+```
+
 言語モデル(`lm.kmlm`)は、ここでは作らない。モデル専用のリリース `lm-v1` から取得して、SHA-256 を照合してから入れる([corpus.md](corpus.md) の「配るモデル」。値は `release.yml` にもある)。
 
 版は、`Cargo.toml` の `workspace.package.version` と、`Cargo.lock` の KinaMoci の crate を、release-please が書き換える。
