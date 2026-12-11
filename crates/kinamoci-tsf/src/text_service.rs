@@ -28,8 +28,8 @@ use windows::Win32::UI::TextServices::{
     ITfEditSession, ITfEditSession_Impl, ITfInsertAtSelection, ITfKeyEventSink,
     ITfKeyEventSink_Impl, ITfKeystrokeMgr, ITfRange, ITfTextInputProcessor_Impl,
     ITfTextInputProcessorEx, ITfTextInputProcessorEx_Impl, ITfThreadMgr, TF_AE_NONE, TF_ANCHOR_END,
-    TF_ANCHOR_START, TF_CONTEXT_EDIT_CONTEXT_FLAGS, TF_ES_ASYNCDONTCARE, TF_ES_READWRITE,
-    TF_ES_SYNC, TF_IAS_QUERYONLY, TF_SELECTION, TF_SELECTIONSTYLE,
+    TF_ANCHOR_START, TF_CONTEXT_EDIT_CONTEXT_FLAGS, TF_ES_ASYNCDONTCARE, TF_ES_READ,
+    TF_ES_READWRITE, TF_ES_SYNC, TF_IAS_QUERYONLY, TF_SELECTION, TF_SELECTIONSTYLE,
 };
 use windows::core::{BOOL, ComObject, GUID, IUnknownImpl, Interface, Ref, Result, implement};
 
@@ -46,6 +46,7 @@ use crate::guids::{
     GUID_DISPLAY_ATTRIBUTE_CONVERTED, GUID_DISPLAY_ATTRIBUTE_INPUT, GUID_DISPLAY_ATTRIBUTE_TARGET,
 };
 use crate::input_mode;
+use crate::input_scope;
 use crate::keys;
 use crate::lang_bar::{self, ModeButton};
 use crate::log::log;
@@ -116,6 +117,24 @@ fn run_edit_session(
     .into();
     let hr = call!(context.RequestEditSession(client_id, &session, when | TF_ES_READWRITE))?;
     hr.ok()
+}
+
+/// いまの入力欄が、学習しない場所(パスワード欄など)かを、読み取りの編集セッションで調べる。
+/// キーの処理の中で呼ぶ(同期)。アプリが断ったときは、エラー。
+fn read_private_field(context: &ITfContext, client_id: u32) -> Result<bool> {
+    let found = Rc::new(Cell::new(false));
+    let out = Rc::clone(&found);
+    let inner = context.clone();
+    let session: ITfEditSession = EditSession {
+        task: RefCell::new(Some(Box::new(move |ec| {
+            out.set(input_scope::is_private_field(&inner, ec)?);
+            Ok(())
+        }))),
+    }
+    .into();
+    let hr = call!(context.RequestEditSession(client_id, &session, TF_ES_SYNC | TF_ES_READ))?;
+    hr.ok()?;
+    Ok(found.get())
 }
 
 /// 入力中の文字列の範囲に、下線の見た目を付ける。
@@ -406,6 +425,10 @@ pub struct TextService {
     published_mode: Cell<Option<Mode>>,
     /// サーバーに最初のモードを聞いている途中(捨てると、答えを受け取らない)
     mode_query: RefCell<Option<ModeQuery>>,
+    /// 入力中の間の、学習しない場所か(入力を始めるときに調べ、入力中は使い回す)
+    learning_off: Cell<Option<bool>>,
+    /// 入力欄の性質を読めなかったことを、ログに書いたか(打つたびに書かない)
+    scope_error_logged: Cell<bool>,
 }
 
 impl TextService {
@@ -430,6 +453,8 @@ impl TextService {
             indicator: RefCell::new(None),
             published_mode: Cell::new(None),
             mode_query: RefCell::new(None),
+            learning_off: Cell::new(None),
+            scope_error_logged: Cell::new(false),
         }
     }
 
@@ -638,6 +663,10 @@ impl TextService_Impl {
         if self.notice_shown.replace(false) {
             self.with_candidate_window(CandidateWindow::hide);
         }
+        if let Ok(context) = pic.ok() {
+            let no_learning = self.no_learning_in(context);
+            self.with_state(|s| s.backend.set_no_learning(no_learning));
+        }
         let Some(out) = self.with_state(|s| s.backend.send_key(event)) else {
             return Ok(BOOL::from(false));
         };
@@ -657,6 +686,30 @@ impl TextService_Impl {
             self.reset();
         }
         Ok(BOOL::from(true))
+    }
+
+    /// この入力欄が、学習しない場所(パスワード欄など)か。入力を始めるときに調べて、入力中は使い回す
+    /// (打つたびに編集セッションを頼まない)。読めなかったときは、学習する。
+    fn no_learning_in(&self, context: &ITfContext) -> bool {
+        let composing = self
+            .state
+            .try_borrow()
+            .is_ok_and(|s| s.backend.is_composing());
+        if composing && let Some(cached) = self.learning_off.get() {
+            return cached;
+        }
+        let client_id = self.with_state(|s| s.client_id).unwrap_or(0);
+        let found = match read_private_field(context, client_id) {
+            Ok(found) => found,
+            Err(e) => {
+                if !self.scope_error_logged.replace(true) {
+                    log!("could not read the input scope: {e}");
+                }
+                false
+            }
+        };
+        self.learning_off.set(Some(found));
+        found
     }
 
     /// サーバーに、最初のモードを聞く(待たない)。

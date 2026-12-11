@@ -296,7 +296,7 @@ r	きしゃ	汽車	記者	記者
 
 1. **L-1**(済) `kinamoci_core::learning`(覚える・引く・忘れる。ファイルの読み書きなし)、段 1、`--learn`(A〜E、G)
 2. **L-2**(済。`GetLearningStats` と、`Commit` の `no_learning` は、いまはなし)サーバー: ファイルの読み書き、`no_learning`、`ClearLearning`・`GetLearningStats`、Ctrl+Delete、設定 `learning`
-3. **L-3** DLL: `input scope` を読んで `no_learning` を送る、窓の Ctrl+Delete、設定画面の「学習」(DLL のセッションの担当)
+3. **L-3** DLL: `input scope` を読んで `no_learning` を送る(済。`input_scope.rs`)、窓の Ctrl+Delete、設定画面の「学習」(DLL のセッションの担当)
 4. **L-4** 打った履歴からの予測(F)
 5. **L-5** 段 2(測ってから決める)
 6. **U-1**(済)`kinamoci_core` のユーザー辞書(ラティスに入れる、1 位にする)と、取り込みの読み取り(Microsoft IME・Mozc・KinaMoci の形)

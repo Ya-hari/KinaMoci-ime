@@ -118,6 +118,8 @@ pub struct Backend<C: Connector> {
     candidates: Option<ime::Candidates>,
     /// 利用者に出す知らせ(`take_message` で 1 度だけ受け取る)
     message: Option<&'static str>,
+    /// 学習しない場所(パスワード欄など)か。キーごとに、サーバーへ送る
+    no_learning: bool,
 }
 
 impl<C: Connector> Backend<C> {
@@ -145,6 +147,7 @@ impl<C: Connector> Backend<C> {
             mode_synced: false,
             candidates: None,
             message: None,
+            no_learning: false,
         };
         backend.mode = backend.builtin_initial_mode();
         backend.local = backend.fresh_local();
@@ -280,6 +283,12 @@ impl<C: Connector> Backend<C> {
         }
     }
 
+    /// 次のキーから、学習しない場所(パスワード欄など)にいるかを決める。
+    /// 学習しない間に確定したものは、サーバーが覚えない(覚えた並びは、使う)。
+    pub fn set_no_learning(&mut self, no_learning: bool) {
+        self.no_learning = no_learning;
+    }
+
     /// キーを処理して、画面に反映する内容を返す。
     pub fn send_key(&mut self, event: &KeyEvent) -> Output {
         let out = self.send_key_inner(event);
@@ -300,10 +309,12 @@ impl<C: Connector> Backend<C> {
             let out = self.local.send_key(event, None);
             return self.apply(out);
         };
-        let result =
-            remote
-                .client
-                .send_key(remote.session, to_ipc_key(event.key), to_ipc_mods(event));
+        let result = remote.client.send_key_in(
+            remote.session,
+            to_ipc_key(event.key),
+            to_ipc_mods(event),
+            self.no_learning,
+        );
         match result {
             Ok(out) => {
                 let composing = self.is_composing();
