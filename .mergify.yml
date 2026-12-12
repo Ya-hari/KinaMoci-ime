@@ -1,0 +1,47 @@
+# Mergify の設定。説明は docs/merge-queue.md。
+# 「ready」のラベルを付けた PR だけを、マージキューに入れる。
+# キューでは、main に載せ直して CI を回し、通ったら squash でマージする。
+# ぶつかったら、キューから外れる(Mergify が理由を PR に書く)。PR のブランチは、勝手に直さない。
+# release-please の PR(chore(main): release ...)は、ラベルがあっても入れない。リリースは手で押す。
+
+merge_queue:
+  # 1 つずつ確かめる(CI の時間と、マージの順番を、単純にする)
+  max_parallel_checks: 1
+  # 入った・外れた・マージされた、などの結果を、PR に書く(外れた理由も、ここに出る)
+  status_comments: outcomes
+
+queue_rules:
+  - name: default
+    # キューの中で、main に載せ直した状態の PR(Mergify が作る下書きの PR)で確かめる
+    merge_conditions:
+      - check-success = ci-ok
+      - check-success = attribution
+    merge_method: squash
+    update_method: rebase
+
+pull_request_rules:
+  - name: ready のラベルの PR をキューに入れる(release-please の PR は除く)
+    conditions:
+      - base = main
+      - label = ready
+      - -draft
+      - -conflict
+      - '-title ~= ^chore\(main\): release'
+      - '-head ~= ^release-please--'
+      # 今の PR の最後のコミットでも、必須のチェックが通っていること
+      - check-success = ci-ok
+      - check-success = attribution
+    actions:
+      queue:
+        name: default
+
+  - name: ぶつかった PR を、知らせる(直さない)
+    conditions:
+      - base = main
+      - label = ready
+      - conflict
+    actions:
+      comment:
+        message: >-
+          main とぶつかっているので、キューに入りません(入っていた場合は、外れます)。
+          ブランチを main に載せ直して、競合を直してから、もう一度 push してください。Mergify は、PR のブランチを変えません。
