@@ -1,7 +1,8 @@
 //! 解除の画面。上に今の段階、進み具合、下に記録の欄。中身は `uninstall::Screen`。
 //!
-//! 解除(スクリプト)は別のスレッドで動かし、画面ができてから始める。画面を作れない・途中で落ちるときも、
-//! 解除は最後まで行って、結果をメッセージで出す。
+//! 最初に「解除する・やめる」と「学習の記録とユーザー辞書も消す」を聞く。解除(スクリプト)は別のスレッドで動かし、
+//! 「解除する」を押したら始める。画面を作れないときは、聞かずに解除する(学習の記録とユーザー辞書は残す)。
+//! 始めたあとで画面が落ちても、解除は最後まで行って、結果をメッセージで出す。
 
 use std::cell::RefCell;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -15,6 +16,7 @@ use std::time::{Duration, Instant};
 use futures::StreamExt as _;
 use futures::channel::mpsc::{self, UnboundedReceiver};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::progress::Progress;
 use gpui_kit::component::{Disableable as _, h_flex, v_flex};
 use gpui_kit::*;
@@ -31,6 +33,10 @@ enum Message {
 /// 画面とスレッドで共有する印。
 #[derive(Default)]
 struct Flags {
+    /// 画面が、解除するかを聞くところまで出た
+    asked: AtomicBool,
+    /// 「解除する」が押されて、解除を始めた
+    started: AtomicBool,
     /// 解除が終わった(画面を閉じてよい)
     finished: AtomicBool,
     /// 画面が結果を受け取った
@@ -59,8 +65,10 @@ pub fn run(root: PathBuf, english: bool) -> i32 {
             Ok(result) => result,
             Err(_) => return 1,
         },
-        // 画面が出せなかったので、まだ始めていない
-        None => uninstall::uninstall(&root, english, |_| {}),
+        // 聞く画面が出たのに始めていない = やめた。何も変更しない
+        None if flags.asked.load(Ordering::SeqCst) => return 0,
+        // 画面が出せなかったので、聞かずに解除する(学習の記録とユーザー辞書は残す)
+        None => uninstall::uninstall(&root, english, false, |_| {}),
     };
     let received = flags.received.load(Ordering::SeqCst);
     trace::log(format!(
@@ -91,16 +99,21 @@ fn show_window(
                 cx,
             );
             let opened = gpui_kit::open_window(options, cx, move |window, cx| {
-                // 解除が終わるまで、閉じられない
+                // 解除を始めたら、終わるまで閉じられない
                 let closable = Arc::clone(&flags);
                 window.on_window_should_close(cx, move |_, _| {
-                    let allowed = closable.finished.load(Ordering::SeqCst);
+                    let allowed = closable.finished.load(Ordering::SeqCst)
+                        || !closable.started.load(Ordering::SeqCst);
                     trace::log(format!("ui: close requested allowed={allowed}"));
                     allowed
                 });
                 let (sender, receiver) = mpsc::unbounded();
-                *worker.borrow_mut() = Some(start(root, english, Arc::clone(&flags), sender));
-                cx.new(|cx| UninstallView::new(english, flags, receiver, cx))
+                let pending = Pending {
+                    root,
+                    sender,
+                    worker,
+                };
+                cx.new(|cx| UninstallView::new(english, flags, pending, receiver, cx))
             });
             cx.spawn(async move |cx| {
                 if opened.await.is_err() {
@@ -114,11 +127,12 @@ fn show_window(
 fn start(
     root: PathBuf,
     english: bool,
+    remove_data: bool,
     flags: Arc<Flags>,
     sender: mpsc::UnboundedSender<Message>,
 ) -> Worker {
     std::thread::spawn(move || {
-        let (text, kind) = uninstall::uninstall(&root, english, |line| {
+        let (text, kind) = uninstall::uninstall(&root, english, remove_data, |line| {
             let _ = sender.unbounded_send(Message::Line(line.to_owned()));
         });
         trace::log(format!("worker: the script ended kind={kind:?}"));
@@ -145,8 +159,20 @@ fn start(
     })
 }
 
+/// 「解除する」を押したときに、始めるのに要るもの。
+struct Pending {
+    root: PathBuf,
+    sender: mpsc::UnboundedSender<Message>,
+    worker: Rc<RefCell<Option<Worker>>>,
+}
+
 struct UninstallView {
     screen: Screen,
+    flags: Arc<Flags>,
+    /// 始める前だけ、ある
+    pending: Option<Pending>,
+    /// 学習の記録とユーザー辞書も消す(既定はオフ)
+    remove_data: bool,
     scroll: ScrollHandle,
 }
 
@@ -154,6 +180,7 @@ impl UninstallView {
     fn new(
         english: bool,
         flags: Arc<Flags>,
+        pending: Pending,
         mut messages: UnboundedReceiver<Message>,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -167,6 +194,7 @@ impl UninstallView {
             })
             .detach();
         }
+        let received = Arc::clone(&flags);
         cx.spawn(async move |this, cx| {
             while let Some(message) = messages.next().await {
                 let updated = this.update(cx, |view, cx| {
@@ -178,7 +206,7 @@ impl UninstallView {
                         Message::Finished(text, kind) => {
                             trace::log("ui: got the result");
                             view.screen.finish(&text, kind);
-                            flags.received.store(true, Ordering::SeqCst);
+                            received.received.store(true, Ordering::SeqCst);
                         }
                     }
                     // 新しい行が見えるように、いちばん下まで送る
@@ -193,13 +221,99 @@ impl UninstallView {
         .detach();
         Self {
             screen: Screen::new(english),
+            flags,
+            pending: Some(pending),
+            remove_data: false,
             scroll: ScrollHandle::new(),
         }
     }
 }
 
+impl UninstallView {
+    fn begin(&mut self, cx: &mut Context<Self>) {
+        let Some(pending) = self.pending.take() else {
+            return;
+        };
+        self.flags.started.store(true, Ordering::SeqCst);
+        *pending.worker.borrow_mut() = Some(start(
+            pending.root,
+            self.screen.english,
+            self.remove_data,
+            Arc::clone(&self.flags),
+            pending.sender,
+        ));
+        cx.notify();
+    }
+
+    /// 始める前の画面。
+    fn ask(&self, cx: &mut Context<Self>) -> Div {
+        let text = |japanese: &'static str, english: &'static str| {
+            if self.screen.english {
+                english
+            } else {
+                japanese
+            }
+        };
+        v_flex()
+            .size_full()
+            .p(px(16.))
+            .gap(px(14.))
+            .bg(theme::main())
+            .text_color(theme::text())
+            .child(
+                div()
+                    .text_size(px(15.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(text("KinaMoci を解除しますか?", "Uninstall KinaMoci?")),
+            )
+            .child(
+                Checkbox::new("remove-data")
+                    .label(text(
+                        "学習の記録とユーザー辞書も消す",
+                        "Also delete the learning data and user dictionary",
+                    ))
+                    .checked(self.remove_data)
+                    .on_click(cx.listener(|view, checked: &bool, _, cx| {
+                        view.remove_data = *checked;
+                        cx.notify();
+                    })),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .text_size(px(12.))
+                    .text_color(theme::text_sub())
+                    .child(text(
+                        "設定は残ります。消した学習の記録とユーザー辞書は、元に戻せません。",
+                        "Your settings are kept. Deleted learning data and words cannot be restored.",
+                    )),
+            )
+            .child(
+                h_flex()
+                    .justify_end()
+                    .gap(px(8.))
+                    .child(
+                        Button::new("cancel")
+                            .label(text("やめる", "Cancel"))
+                            .on_click(|_, _, cx| cx.quit()),
+                    )
+                    .child(
+                        Button::new("uninstall")
+                            .primary()
+                            .label(text("解除する", "Uninstall"))
+                            .on_click(cx.listener(|view, _, _, cx| view.begin(cx))),
+                    ),
+            )
+    }
+}
+
 impl Render for UninstallView {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.pending.is_some() {
+            let screen = self.ask(cx);
+            self.flags.asked.store(true, Ordering::SeqCst);
+            return screen;
+        }
         let close = if self.screen.english {
             "Close"
         } else {
