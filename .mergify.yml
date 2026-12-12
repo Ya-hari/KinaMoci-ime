@@ -1,5 +1,5 @@
 # Mergify の設定。説明は docs/merge-queue.md。
-# 「ready」のラベルを付けた PR だけを、マージキューに入れる。
+# 「ready」のラベルを付けた PR だけを、マージキューに自動で入れる(merge_protections_settings.auto_merge_conditions)。
 # キューでは、main に載せ直して CI を回し、通ったら squash でマージする。
 # ぶつかったら、キューから外れる(Mergify が理由を PR に書く)。PR のブランチは、勝手に直さない。
 # release-please の PR(chore(main): release ...)は、ラベルがあっても入れない。リリースは手で押す。
@@ -10,38 +10,28 @@ merge_queue:
   # 入った・外れた・マージされた、などの結果を、PR に書く(外れた理由も、ここに出る)
   status_comments: outcomes
 
+# 自動でキューに入れる PR の条件。ここに合う PR だけが、自動で入る(入れない PR も、手で @mergifyio queue はできる)
+merge_protections_settings:
+  auto_merge_conditions:
+    - base = main
+    - label = ready
+    - '-title ~= ^chore\(main\): release'
+    - '-head ~= ^release-please--'
+
 queue_rules:
   - name: default
+    # キューに入れてよい PR の条件(PR の今の状態)
+    queue_conditions:
+      - base = main
+      - -draft
+      - -conflict
+      - check-success = ci-ok
+      - check-success = attribution
+      - '-title ~= ^chore\(main\): release'
+      - '-head ~= ^release-please--'
     # キューの中で、main に載せ直した状態の PR(Mergify が作る下書きの PR)で確かめる
     merge_conditions:
       - check-success = ci-ok
       - check-success = attribution
     merge_method: squash
     update_method: rebase
-
-pull_request_rules:
-  - name: ready のラベルの PR をキューに入れる(release-please の PR は除く)
-    conditions:
-      - base = main
-      - label = ready
-      - -draft
-      - -conflict
-      - '-title ~= ^chore\(main\): release'
-      - '-head ~= ^release-please--'
-      # 今の PR の最後のコミットでも、必須のチェックが通っていること
-      - check-success = ci-ok
-      - check-success = attribution
-    actions:
-      queue:
-        name: default
-
-  - name: ぶつかった PR を、知らせる(直さない)
-    conditions:
-      - base = main
-      - label = ready
-      - conflict
-    actions:
-      comment:
-        message: >-
-          main とぶつかっているので、キューに入りません(入っていた場合は、外れます)。
-          ブランチを main に載せ直して、競合を直してから、もう一度 push してください。Mergify は、PR のブランチを変えません。
