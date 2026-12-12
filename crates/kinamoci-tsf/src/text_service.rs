@@ -18,7 +18,8 @@ use std::sync::{Arc, OnceLock};
 
 use kinamoci_core::romaji::RomajiTable;
 use kinamoci_core::session::{Key, KeyEvent, Mode, Notice, Output, PreeditState};
-use windows::Win32::Foundation::{HWND, LPARAM, RECT, WPARAM};
+use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT, WPARAM};
+use windows::Win32::Graphics::Gdi::ClientToScreen;
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
 use windows::Win32::System::Variant::VARIANT;
 use windows::Win32::UI::TextServices::{
@@ -31,6 +32,7 @@ use windows::Win32::UI::TextServices::{
     TF_ANCHOR_START, TF_CONTEXT_EDIT_CONTEXT_FLAGS, TF_DEFAULT_SELECTION, TF_ES_ASYNCDONTCARE,
     TF_ES_READ, TF_ES_READWRITE, TF_ES_SYNC, TF_IAS_QUERYONLY, TF_SELECTION, TF_SELECTIONSTYLE,
 };
+use windows::Win32::UI::WindowsAndMessaging::{GUITHREADINFO, GetGUIThreadInfo, GetWindowRect};
 use windows::core::{BOOL, ComObject, GUID, IUnknownImpl, Interface, Ref, Result, implement};
 
 use kinamoci_core::app_modes;
@@ -207,26 +209,92 @@ struct Anchor {
     owner: Option<HWND>,
 }
 
-/// `range` の文字の、画面の上の位置。アプリが教えられないとき(レイアウトがまだ、など)は `None`。
+/// `range` の文字の、画面の上の位置。アプリが教えられないとき(レイアウトがまだ、など)は、
+/// システムのキャレット、それもなければ文書の窓の下のほうで代わりにする。
 fn text_position(context: &ITfContext, ec: u32, range: &ITfRange) -> Option<Anchor> {
     let view = call!(context.GetActiveView()).ok()?;
+    let owner = call!(view.GetWnd()).ok().filter(|hwnd| !hwnd.is_invalid());
     let mut rect = RECT::default();
     let mut clipped = BOOL::default();
-    call!(view.GetTextExt(ec, range, &mut rect, &mut clipped)).ok()?;
+    let asked = call!(view.GetTextExt(ec, range, &mut rect, &mut clipped));
     // 位置を知らないアプリは、全部 0 を返すことがある
-    if rect == RECT::default() {
+    if asked.is_ok() && rect != RECT::default() {
+        return Some(Anchor {
+            rect: Rect {
+                left: rect.left,
+                top: rect.top,
+                right: rect.right,
+                bottom: rect.bottom,
+            },
+            owner,
+        });
+    }
+    let fallback = fallback_rect(owner);
+    log_anchor_failure(&asked, fallback.is_some());
+    fallback.map(|rect| Anchor { rect, owner })
+}
+
+/// `GetTextExt` が使えないアプリ(Electron の一部など)での、代わりの位置。
+/// 1. システムのキャレット(`GetGUIThreadInfo`)。アプリが置いていれば、いちばん正確
+/// 2. 文書の窓の左下の近く(入力欄は、たいてい下にある)
+fn fallback_rect(owner: Option<HWND>) -> Option<Rect> {
+    let mut info = GUITHREADINFO {
+        cbSize: std::mem::size_of::<GUITHREADINFO>() as u32,
+        ..GUITHREADINFO::default()
+    };
+    // SAFETY: `info` は、`cbSize` を入れた、有効な構造体。0 は、いまの前面のスレッド
+    if unsafe { GetGUIThreadInfo(0, &mut info) }.is_ok() && !info.hwndCaret.is_invalid() {
+        let caret = info.rcCaret;
+        let mut top_left = POINT {
+            x: caret.left,
+            y: caret.top,
+        };
+        let mut bottom_right = POINT {
+            x: caret.right,
+            y: caret.bottom,
+        };
+        // SAFETY: 窓のハンドルは、いま OS が返したもの。座標は、画面の座標に直すだけ
+        let mapped = unsafe {
+            ClientToScreen(info.hwndCaret, &mut top_left).as_bool()
+                && ClientToScreen(info.hwndCaret, &mut bottom_right).as_bool()
+        };
+        if mapped && bottom_right.y > top_left.y {
+            return Some(Rect {
+                left: top_left.x,
+                top: top_left.y,
+                right: bottom_right.x,
+                bottom: bottom_right.y,
+            });
+        }
+    }
+    let window = owner?;
+    let mut area = RECT::default();
+    // SAFETY: `area` は、書き込める有効な構造体
+    unsafe { GetWindowRect(window, &mut area) }.ok()?;
+    if area.right <= area.left || area.bottom <= area.top {
         return None;
     }
-    let owner = call!(view.GetWnd()).ok().filter(|hwnd| !hwnd.is_invalid());
-    Some(Anchor {
-        rect: Rect {
-            left: rect.left,
-            top: rect.top,
-            right: rect.right,
-            bottom: rect.bottom,
-        },
-        owner,
+    let height = 24;
+    let top = (area.bottom - 56).max(area.top);
+    Some(Rect {
+        left: area.left + 16,
+        top,
+        right: area.left + 17,
+        bottom: top + height,
     })
+}
+
+/// 位置が取れなかった理由を、1 つのアプリ(プロセス)につき 1 度だけ、ログに書く。
+fn log_anchor_failure(asked: &Result<()>, fallback_found: bool) {
+    static LOGGED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if LOGGED.swap(true, Ordering::Relaxed) {
+        return;
+    }
+    let reason = match asked {
+        Ok(()) => "the app returned an empty rectangle".to_string(),
+        Err(e) => format!("GetTextExt failed: {e}"),
+    };
+    log!("cannot read the text position ({reason}); fallback: {fallback_found}");
 }
 
 /// いまのカーソルの、画面の上の位置(読み取りだけ。文書は変えない)。アプリが教えられなければ `None`。
