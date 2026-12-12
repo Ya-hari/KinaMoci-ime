@@ -149,6 +149,8 @@ pub struct Conversion {
     pub space_width: SpaceWidth,
     /// 予測変換(入力中に、変換候補と、読みの続きの予測を出す)。既定はオン
     pub prediction: bool,
+    /// 打ち間違いを直して変換する(隣のキー・抜け・余計な 1 文字・入れ替えを直した読みも試す)。既定はオン
+    pub typo_absorption: bool,
 }
 
 impl Default for Conversion {
@@ -158,6 +160,7 @@ impl Default for Conversion {
             live_space: SpaceClause::default(),
             space_width: SpaceWidth::default(),
             prediction: true,
+            typo_absorption: true,
         }
     }
 }
@@ -376,6 +379,12 @@ impl Settings {
             &mut settings.conversion.prediction,
             &mut warnings,
         );
+        flag(
+            "conversion.typo_absorption",
+            &["conversion", "typo_absorption"],
+            &mut settings.conversion.typo_absorption,
+            &mut warnings,
+        );
         if let Some(value) = lookup(root, &["conversion", "space_width"]) {
             match SpaceWidth::deserialize(value) {
                 Ok(width) => settings.conversion.space_width = width,
@@ -477,6 +486,10 @@ impl Settings {
         let conversion = child_object(root, "conversion");
         conversion.insert("live".into(), json!(self.conversion.live));
         conversion.insert("prediction".into(), json!(self.conversion.prediction));
+        conversion.insert(
+            "typo_absorption".into(),
+            json!(self.conversion.typo_absorption),
+        );
         conversion.insert(
             "live_space".into(),
             serde_json::to_value(self.conversion.live_space).expect("文字列"),
@@ -875,6 +888,16 @@ mod tests {
             r#"{"format":"kinamoci-settings","version":1,"conversion":{"prediction":false}}"#,
         );
         assert!(!off.settings.conversion.prediction);
+        assert!(Settings::default().conversion.typo_absorption);
+        let off = load_json(
+            r#"{"format":"kinamoci-settings","version":1,"conversion":{"typo_absorption":false}}"#,
+        );
+        assert!(!off.settings.conversion.typo_absorption);
+        let bad = load_json(
+            r#"{"format":"kinamoci-settings","version":1,"conversion":{"typo_absorption":"no"}}"#,
+        );
+        assert!(bad.settings.conversion.typo_absorption);
+        assert_eq!(bad.warnings[0].key, "conversion.typo_absorption");
 
         let loaded = load_json(
             r#"{"format":"kinamoci-settings","version":1,"conversion":{"live":true,"live_space":"first"}}"#,
@@ -902,10 +925,17 @@ mod tests {
         settings.conversion.live = true;
         settings.conversion.live_space = SpaceClause::First;
         settings.conversion.prediction = true;
+        settings.conversion.typo_absorption = false;
         settings.apply_to(&mut raw);
         assert_eq!(
             raw["conversion"],
-            json!({ "live": true, "live_space": "first", "prediction": true, "later": 1 })
+            json!({
+                "live": true,
+                "live_space": "first",
+                "prediction": true,
+                "typo_absorption": false,
+                "later": 1
+            })
         );
     }
 }
