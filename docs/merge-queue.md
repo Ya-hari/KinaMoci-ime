@@ -6,7 +6,7 @@ PR のマージを、Mergify のマージキューに任せる設定です。設
 
 1. PR を作り、必須のチェック(`ci-ok` と `attribution`)が通るのを待つ
 2. 持ち主が、PR に **`ready`** のラベルを付ける(ラベルは、リポジトリに先に作っておく)
-3. Mergify が PR をキューに入れ、main に載せ直した状態(下書きの PR)で CI を回す。通ったら、squash でマージする
+3. Mergify が、自動で PR をキューに入れる(`merge_protections_settings.auto_merge_conditions`)。そして、main に載せ直した状態(下書きの PR)で CI を回す。通ったら、squash でマージする
 
 マージするのは、これまでどおり持ち主です(ラベルを付けるのが、マージの「はい」です)。
 
@@ -15,6 +15,8 @@ PR のマージを、Mergify のマージキューに任せる設定です。設
 - **ぶつかったら、キューから外れる。** 理由は、Mergify が PR に書く。PR のブランチは、勝手に直さない。自分で載せ直して push する
 - **release-please の PR(`chore(main): release ...`)は、ラベルがあっても入れない。** リリースは、持ち主が手で押す
 - キューは、1 つずつ確かめる
+- 自動で入れるのは `merge_protections_settings.auto_merge_conditions`、入れてよい PR の条件は `queue_rules` の `queue_conditions`。古い `pull_request_rules` の `queue` は、使わない(Mergify が廃止の予定)
+- 競合を知らせるコメントは、キューに入っているときだけ、Mergify が出す。入る前の競合は、条件に合わないので、入らないだけ
 
 ## 設定に必要なもの(リポジトリの設定)
 
