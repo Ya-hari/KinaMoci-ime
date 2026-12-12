@@ -22,6 +22,7 @@ mod predicting;
 mod testset;
 mod timing;
 mod typing;
+mod typo_noise;
 mod typos;
 
 use std::collections::{BTreeMap, HashMap};

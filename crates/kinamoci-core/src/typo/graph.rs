@@ -35,6 +35,8 @@ pub(super) struct Path {
     pub score: f64,
     /// 直した語(打ち間違いのコストが付いた語)を含むか
     pub edited: bool,
+    /// 直した語の、打った字の範囲(`start..end`、バイト)と、直した読み。前から順。
+    pub spans: Vec<(usize, usize, String)>,
 }
 
 /// 並びの点(小さいほど上)。言語モデルがなければ、コストだけ。
@@ -116,10 +118,15 @@ impl Graph {
             if node.start == 0 {
                 let mut segments = Vec::new();
                 let mut edited = false;
+                let mut spans = Vec::new();
                 let mut current = Some(index);
                 while let Some(i) = current {
                     let id = arena[i].0;
-                    edited |= self.nodes[id].penalty > 0;
+                    let node = &self.nodes[id];
+                    if node.penalty > 0 {
+                        edited = true;
+                        spans.push((node.start, node.end, self.readings[id].clone()));
+                    }
                     segments.push(self.segment(id));
                     current = arena[i].1;
                 }
@@ -132,6 +139,7 @@ impl Graph {
                         score: score(converter, &conversion),
                         conversion,
                         edited,
+                        spans,
                     });
                 }
                 continue;

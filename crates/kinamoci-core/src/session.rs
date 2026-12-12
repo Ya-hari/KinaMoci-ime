@@ -17,6 +17,7 @@ use crate::learning::{self, Committed, Learning, SharedLearning};
 use crate::live::{self, LiveClause, LiveConversion};
 use crate::predict;
 use crate::romaji::{Composer, RomajiTable};
+use crate::typo::TypoCorrector;
 use crate::{Conversion, Converter};
 
 /// 変換の候補として、変換器に求める件数(N-best)。
@@ -174,6 +175,18 @@ impl Output {
     }
 }
 
+/// 打ち間違いを直した語 1 つ分。`raw` の `start..end` を、`kana` に置き換えて読みにする。
+/// 画面に出す文字(打ったとおり)は変えない。変わるのは、変換に使う読みだけ。
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Fix {
+    start: usize,
+    end: usize,
+    kana: Vec<char>,
+}
+
+/// 打ち間違いを直すとき、末尾の何打を見るか。
+const TYPO_WINDOW: usize = 30;
+
 /// 入力中の読み。打ったローマ字を持っておき(Backspace で 1 文字戻すため)、かなにして見せる。
 ///
 /// Mozc(Google 日本語入力)の動きに揃えてある:
@@ -182,6 +195,10 @@ impl Output {
 struct InputBuffer {
     table: Arc<RomajiTable>,
     raw: Vec<char>,
+    /// 打ち間違いを直した語(前から順)。なければ、読みは打ったとおり
+    fix: Vec<Fix>,
+    /// `fix` を調べた時点の、保留中のローマ字を除いた長さ(同じなら、調べ直さない)
+    fix_settled: usize,
     /// 大文字を打った位置(`raw` の添え字)。そこから先は、英字のまま
     literal_from: Option<usize>,
     /// カーソルより右の文字(画面に出ているとおりの文字。もう、ローマ字にはしない)。
@@ -208,9 +225,94 @@ impl InputBuffer {
         InputBuffer {
             table,
             raw: Vec::new(),
+            fix: Vec::new(),
+            fix_settled: 0,
             literal_from: None,
             after: Vec::new(),
         }
+    }
+
+    fn clear_fix(&mut self) {
+        self.fix.clear();
+        self.fix_settled = 0;
+    }
+
+    /// 打ったローマ字の、直した語を置き換えたもの(読みに使う)。
+    fn effective(&self) -> Vec<char> {
+        let mut out = Vec::with_capacity(self.raw.len());
+        let mut at = 0;
+        for f in &self.fix {
+            out.extend(&self.raw[at..f.start]);
+            out.extend(&f.kana);
+            at = f.end;
+        }
+        out.extend(&self.raw[at..]);
+        out
+    }
+
+    /// 読みに使う、ローマ字にする部分と、英字のままの部分(直した語があれば、置き換えたあと)。
+    fn split_reading(&self) -> (Vec<char>, &[char]) {
+        if self.fix.is_empty() {
+            let (romaji, literal) = self.split();
+            (romaji.to_vec(), literal)
+        } else {
+            (self.effective(), &[])
+        }
+    }
+
+    /// 打ち間違いを直す: 末尾の `TYPO_WINDOW` 打ほどを見て、直した語を調べ直す。
+    /// 前の部分で直した語は、そのまま残す。カーソルが末尾でないときや、英字のままの部分があるときは、直さない。
+    fn apply_fix(&mut self, corrector: &TypoCorrector, converter: &Converter) {
+        if !self.after.is_empty() || self.literal_from.is_some() {
+            self.clear_fix();
+            return;
+        }
+        // clean[i]: 打った i 字までで、保留中のローマ字がない
+        let mut composer = Composer::new(Arc::clone(&self.table));
+        let mut clean = vec![true];
+        for &c in &self.raw {
+            composer.push(c);
+            clean.push(composer.pending().is_empty());
+        }
+        let settled = clean.iter().rposition(|&c| c).unwrap_or(0);
+        if settled == self.fix_settled {
+            return;
+        }
+        self.fix_settled = settled;
+        // 見るのは、かなになっていない(ASCII の)末尾の部分。区切りは、保留のない位置
+        let run_start = self.raw[..settled]
+            .iter()
+            .rposition(|c| !c.is_ascii())
+            .map_or(0, |i| i + 1);
+        let from = run_start.max(settled.saturating_sub(TYPO_WINDOW));
+        let Some(start) = (from..=settled).find(|&i| clean[i]) else {
+            return;
+        };
+        let mut fix: Vec<Fix> = self
+            .fix
+            .iter()
+            .filter(|f| f.end <= start)
+            .cloned()
+            .collect();
+        let typed: String = self.raw[start..settled].iter().collect();
+        if typed.len() >= 2
+            && let Some(correction) = corrector.correct(converter, &typed)
+        {
+            fix.extend(correction.spans.into_iter().map(|span| Fix {
+                start: start + span.start,
+                end: start + span.end,
+                kana: span.reading.chars().collect(),
+            }));
+        }
+        self.fix = fix;
+    }
+
+    /// 打ったとおりの読み(直した語を使わない)の、保留中のローマ字を除いた文字数。
+    fn typed_settled_count(&self) -> usize {
+        let (romaji, _) = self.split();
+        fullwidth_letters(&self.composer(romaji).kana())
+            .chars()
+            .count()
     }
 
     /// 読み(ひらがななど)から作る。変換から、入力に戻るときに使う。
@@ -251,6 +353,7 @@ impl InputBuffer {
 
     /// カーソルより左を、`chars` で作り直す。
     fn set_head(&mut self, chars: &[char]) {
+        self.clear_fix();
         self.raw.clear();
         self.literal_from = None;
         for &c in chars {
@@ -260,6 +363,7 @@ impl InputBuffer {
 
     /// カーソルの右の 1 文字を消す(末尾では何もしない)。
     fn delete_forward(&mut self) {
+        self.clear_fix();
         if !self.after.is_empty() {
             self.after.remove(0);
         }
@@ -302,6 +406,7 @@ impl InputBuffer {
     fn push(&mut self, c: char) {
         if self.literal_from.is_none() && c.is_ascii_uppercase() {
             self.literal_from = Some(self.raw.len());
+            self.clear_fix();
         }
         self.raw.push(c);
     }
@@ -324,10 +429,17 @@ impl InputBuffer {
                 let mut rest: Vec<char> = kana.chars().collect();
                 rest.pop();
                 self.raw = rest;
+                self.clear_fix();
                 return;
             }
         }
         self.raw.pop();
+        // 保留中のローマ字を戻しただけなら、直した語は、そのまま
+        let len = self.raw.len();
+        self.fix.retain(|f| f.end <= len);
+        if self.fix_settled > len {
+            self.fix_settled = 0;
+        }
         if self.literal_from.is_some_and(|from| from >= self.raw.len()) {
             self.literal_from = None;
         }
@@ -356,11 +468,11 @@ impl InputBuffer {
 
     /// 保留中のローマ字を除いた読み(ライブ変換で変換する部分)。カーソルが末尾のときに使う。
     fn settled_reading(&self) -> String {
-        let (romaji, literal) = self.split();
+        let (romaji, literal) = self.split_reading();
         if !literal.is_empty() {
             return self.reading();
         }
-        alnum::ascii_in_context(&fullwidth_letters(&self.composer(romaji).kana()))
+        alnum::ascii_in_context(&fullwidth_letters(&self.composer(&romaji).kana()))
     }
 
     /// 保留中のローマ字が `n` だけか(確定すると `ん` になる)。
@@ -371,7 +483,11 @@ impl InputBuffer {
 
     /// カーソルより左の読み。保留中のローマ字も確定させる。
     fn head_reading(&self) -> String {
-        let (romaji, literal) = self.split();
+        let (romaji, literal) = self.split_reading();
+        self.head_reading_of(&romaji, literal)
+    }
+
+    fn head_reading_of(&self, romaji: &[char], literal: &[char]) -> String {
         let mut composer = self.composer(romaji);
         composer.flush();
         let mut reading = fullwidth_letters(&composer.kana());
@@ -380,8 +496,17 @@ impl InputBuffer {
     }
 
     /// 確定する読み。保留中のローマ字も確定させる(`n` は `ん` になる。かなにならない英字は全角)。
+    /// 打ち間違いを直した語があれば、直した読み。
     fn reading(&self) -> String {
         let mut reading = self.head_reading();
+        reading.extend(&self.after);
+        alnum::ascii_in_context(&reading)
+    }
+
+    /// [`InputBuffer::reading`] の、打ったとおりの読み(直した語を使わない)。
+    fn reading_typed(&self) -> String {
+        let (romaji, literal) = self.split();
+        let mut reading = self.head_reading_of(romaji, literal);
         reading.extend(&self.after);
         alnum::ascii_in_context(&reading)
     }
@@ -566,6 +691,18 @@ fn with_shown(shown: &[LiveClause], rest: &str) -> String {
     let mut text: String = shown.iter().map(|c| c.surface.as_str()).collect();
     text.extend(rest.chars().skip(converted));
     text
+}
+
+/// 入力中の画面の文字列。ライブ変換で見せている文節のあとに、打ったままの残りをつなぐ。
+/// 打ち間違いを直した読みを変換しているときは、残りの位置を、打ったとおりの読みで数える。
+fn with_shown_buffer(shown: &[LiveClause], buffer: &InputBuffer) -> String {
+    let converted: usize = shown.iter().map(|c| c.reading.chars().count()).sum();
+    if !buffer.fix.is_empty() && converted == buffer.settled_reading().chars().count() {
+        let mut text: String = shown.iter().map(|c| c.surface.as_str()).collect();
+        text.extend(buffer.text().chars().skip(buffer.typed_settled_count()));
+        return text;
+    }
+    with_shown(shown, &buffer.text())
 }
 
 /// 長さを決めた 1 つの文節(その読みだけを変換した候補)。
@@ -898,6 +1035,14 @@ pub struct Session {
     no_learning: bool,
     /// Ctrl+F7 で出た、ユーザー辞書への登録の頼み。サーバーが `take_register` で受け取る
     register: Option<RegisterRequest>,
+    /// 打ち間違いを直して変換するか(設定の `conversion.typo_absorption`)
+    typo_absorption: bool,
+    /// 打ち間違いを直す部品(使うときに作る)
+    typo: Option<TypoCorrector>,
+    /// いまの変換は、打ち間違いを直した読みから作ったか(そうなら、覚えない)
+    corrected: bool,
+    /// 直した読みで変換に入ったときの、打ったとおりの読み(入力に戻るときに使う)
+    typed_reading: Option<String>,
 }
 
 /// ユーザー辞書への登録の頼み(Ctrl+F7)。
@@ -922,7 +1067,33 @@ impl Session {
             learning: None,
             no_learning: false,
             register: None,
+            typo_absorption: false,
+            typo: None,
+            corrected: false,
+            typed_reading: None,
         }
+    }
+
+    /// 打ち間違いを直して変換するか。
+    pub fn set_typo_absorption(&mut self, enabled: bool) {
+        self.typo_absorption = enabled;
+        if !enabled && let State::Input(buffer) = &mut self.state {
+            buffer.clear_fix();
+        }
+    }
+
+    /// 入力中の読みの打ち間違いを、直す(使う設定で、変換器があるときだけ)。
+    fn fix_typos(&mut self, engine: Option<&Converter>) {
+        let (Some(converter), true, State::Input(buffer)) =
+            (engine, self.typo_absorption, &mut self.state)
+        else {
+            return;
+        };
+        let table = &self.table;
+        let corrector = self
+            .typo
+            .get_or_insert_with(|| TypoCorrector::new(Arc::clone(table)));
+        buffer.apply_fix(corrector, converter);
     }
 
     /// 候補を一度に出す数(設定の `appearance.candidate_window.page_size`)。1〜9 に収める。
@@ -1028,7 +1199,7 @@ impl Session {
                 let selected = self.suggest.selected_text();
                 let text = match selected {
                     Some(text) => text.to_string(),
-                    None => with_shown(&self.live.shown, &buffer.text()),
+                    None => with_shown_buffer(&self.live.shown, buffer),
                 };
                 // 変換や予測を見せている間は、カーソルは末尾(←→ を押すと、かなに戻る)
                 let cursor = if selected.is_none() && self.live.shown.is_empty() {
@@ -1279,6 +1450,7 @@ impl Session {
                         self.state = State::Input(buffer);
                     }
                 }
+                self.fix_typos(engine);
                 if let State::Input(buffer) = &self.state {
                     self.live.after_typing(buffer, engine);
                     let history = self.learning.as_ref().filter(|_| !self.no_learning);
@@ -1390,7 +1562,12 @@ impl Session {
             Action::CommitSelected | Action::CommitSelectedSwallow => self.commit_now(),
             Action::BackToInput => {
                 if let State::Converting { clauses, .. } = &self.state {
-                    let reading: String = clauses.iter().map(|c| c.reading.as_str()).collect();
+                    // 打ち間違いを直して変換していたら、打ったとおりの読みに戻る(選び直せる)
+                    let reading: String = match self.typed_reading.take() {
+                        Some(typed) => typed,
+                        None => clauses.iter().map(|c| c.reading.as_str()).collect(),
+                    };
+                    self.corrected = false;
                     let buffer = InputBuffer::from_reading(Arc::clone(&self.table), &reading);
                     self.state = State::Input(buffer);
                 }
@@ -1422,9 +1599,11 @@ impl Session {
             return self.shown();
         };
         let reading = buffer.reading();
+        // 打ち間違いを直した読みで変換するとき: 打ったとおりの読み
+        let typed = (!buffer.fix.is_empty()).then(|| buffer.reading_typed());
         match engine {
             Some(converter) => {
-                let (clauses, focus) = if self.live.options.enabled {
+                let (mut clauses, focus) = if self.live.options.enabled {
                     // 固定した文節は、そのまま。ほかは、保留中のローマ字も確定させて、変換し直す
                     let shown = self.live.conversion.update(converter, &reading);
                     let guard = self.learning.as_ref().map(learning::read);
@@ -1443,6 +1622,16 @@ impl Session {
                         0,
                     )
                 };
+                // 打ったとおりの変換も、選び直せるように、候補に残す(文節が 1 つのとき)
+                if let (Some(typed), [clause]) = (&typed, clauses.as_mut_slice()) {
+                    for text in [converter.best(typed).text(), typed.clone()] {
+                        if !clause.candidates.contains(&text) {
+                            clause.candidates.push(text);
+                        }
+                    }
+                }
+                self.corrected = typed.is_some();
+                self.typed_reading = typed;
                 self.live.clear();
                 self.suggest.clear();
                 self.state = State::Converting { clauses, focus };
@@ -1454,7 +1643,7 @@ impl Session {
                 self.state = State::Direct;
                 Output {
                     consumed: true,
-                    committed: Some(reading),
+                    committed: Some(typed.unwrap_or(reading)),
                     preedit: None,
                     notice: Some(Notice::EngineNotReady),
                     mode: None,
@@ -1521,10 +1710,20 @@ impl Session {
                 .collect(),
             _ => Vec::new(),
         };
+        // 打ち間違いを直した読みの変換は、覚えない(間違った読みや、間違った直しを残さない)
+        let records = if self.corrected
+            || matches!(&self.state, State::Input(buffer) if !buffer.fix.is_empty())
+        {
+            Vec::new()
+        } else {
+            records
+        };
         let committed = match &self.state {
             State::Direct => None,
             State::Input(buffer) => Some(match self.suggest.selected_text() {
                 Some(text) => text.to_string(),
+                // 変換を見せていないときは、読みのまま(打ったとおり)確定する
+                None if self.live.shown.is_empty() => buffer.reading_typed(),
                 None => with_shown(&self.live.shown, &buffer.reading()),
             }),
             State::Converting { clauses, .. } => {
@@ -1532,6 +1731,8 @@ impl Session {
             }
         };
         self.state = State::Direct;
+        self.corrected = false;
+        self.typed_reading = None;
         self.live.clear();
         self.suggest.clear();
         self.record_learning(&records);
@@ -3232,5 +3433,142 @@ mod tests {
         type_str(&mut s, "tenn", Some(&engine));
         key(&mut s, Key::Left, Some(&engine));
         assert_eq!(s.suggestions(), None);
+    }
+
+    // 打ち間違いを直して変換する(`typo::TypoCorrector` を、入力中の読みにつなぐ)
+
+    /// 「きょうはいいてんき」の「て」を、隣のキーの w と打ち間違えた入力。
+    const TYPO: &str = "kyouhaiitwnki";
+    const FIXED: &str = "今日はいい天気";
+
+    fn typo_session(live: bool) -> Session {
+        let mut s = session();
+        s.set_typo_absorption(true);
+        if live {
+            s.set_live(LiveOptions {
+                enabled: true,
+                space: SpaceClause::Last,
+            });
+        }
+        s
+    }
+
+    #[test]
+    fn typo_absorption_is_off_by_default() {
+        let engine = mini();
+        let mut s = session();
+        type_str(&mut s, TYPO, Some(&engine));
+        let out = key(&mut s, Key::Space, Some(&engine));
+        assert_ne!(preedit_text(&out), FIXED);
+    }
+
+    #[test]
+    fn space_converts_the_fixed_reading_and_the_preedit_stays_as_typed() {
+        let engine = mini();
+        let mut off = session();
+        let mut on = typo_session(false);
+        let shown_off = type_str(&mut off, TYPO, Some(&engine));
+        let shown_on = type_str(&mut on, TYPO, Some(&engine));
+        // 入力中の表示は、打ったとおり(変わらない)
+        assert_eq!(preedit_text(&shown_on), preedit_text(&shown_off));
+        let out = key(&mut on, Key::Space, Some(&engine));
+        assert_eq!(preedit_text(&out), FIXED);
+        assert_eq!(
+            key(&mut on, Key::Enter, Some(&engine)).committed.as_deref(),
+            Some(FIXED)
+        );
+    }
+
+    #[test]
+    fn escape_returns_to_what_was_typed() {
+        let engine = mini();
+        let mut s = typo_session(false);
+        let typed_preedit = preedit_text(&type_str(&mut s, TYPO, Some(&engine)));
+        key(&mut s, Key::Space, Some(&engine));
+        // Esc で、打ったとおりの読みに戻る。もう一度 Space を押すと、打ったとおりの変換
+        let out = key(&mut s, Key::Escape, Some(&engine));
+        assert_eq!(preedit_text(&out), typed_preedit);
+        let out = key(&mut s, Key::Space, Some(&engine));
+        assert_ne!(preedit_text(&out), FIXED);
+    }
+
+    #[test]
+    fn the_as_typed_conversion_stays_in_the_candidates_of_a_single_clause() {
+        let engine = mini();
+        let mut s = typo_session(false);
+        // a → s、s → w と 2 か所打ち間違えた「がくせい」
+        let typed_preedit = preedit_text(&type_str(&mut s, "gskuwei", Some(&engine)));
+        let out = key(&mut s, Key::Space, Some(&engine));
+        assert_eq!(preedit_text(&out), "学生");
+        let (candidates, _) = s.candidates().unwrap();
+        assert!(
+            candidates.contains(&typed_preedit),
+            "{typed_preedit} {candidates:?}"
+        );
+    }
+
+    #[test]
+    fn live_conversion_shows_the_fixed_text_and_commits_it() {
+        let engine = mini();
+        let mut s = typo_session(true);
+        let out = type_str(&mut s, TYPO, Some(&engine));
+        assert_eq!(preedit_text(&out), FIXED);
+        // ローマ字が保留になっただけなら、変換した表示のあとに付く
+        let out = type_str(&mut s, "k", Some(&engine));
+        assert_eq!(preedit_text(&out), format!("{FIXED}ｋ"));
+        let out = key(&mut s, Key::Backspace, Some(&engine));
+        assert_eq!(preedit_text(&out), FIXED);
+        let out = key(&mut s, Key::Enter, Some(&engine));
+        assert_eq!(out.committed.as_deref(), Some(FIXED));
+    }
+
+    #[test]
+    fn a_fixed_word_stays_fixed_while_typing_goes_on() {
+        let engine = mini();
+        let mut s = typo_session(true);
+        type_str(&mut s, TYPO, Some(&engine));
+        let out = type_str(&mut s, "desune", Some(&engine));
+        assert_eq!(preedit_text(&out), "今日はいい天気ですね");
+    }
+
+    #[test]
+    fn typed_correctly_is_not_changed() {
+        let engine = mini();
+        let mut s = typo_session(true);
+        let out = type_str(&mut s, "kyouhaiitenkidesune", Some(&engine));
+        assert_eq!(preedit_text(&out), "今日はいい天気ですね");
+    }
+
+    #[test]
+    fn a_fixed_conversion_is_not_learned() {
+        let engine = mini();
+        let shared = shared_learning();
+        let mut s = typo_session(false);
+        s.set_learning(Some(Arc::clone(&shared)));
+        type_str(&mut s, TYPO, Some(&engine));
+        key(&mut s, Key::Space, Some(&engine));
+        key(&mut s, Key::Enter, Some(&engine));
+        assert!(learning::read(&shared).is_empty());
+        // 直さなかった変換は、いつもどおり覚える
+        type_str(&mut s, "kyou", Some(&engine));
+        key(&mut s, Key::Space, Some(&engine));
+        key(&mut s, Key::Space, Some(&engine));
+        key(&mut s, Key::Enter, Some(&engine));
+        assert!(!learning::read(&shared).is_empty());
+    }
+
+    #[test]
+    fn enter_without_conversion_commits_what_was_typed() {
+        let engine = mini();
+        let mut s = typo_session(false);
+        type_str(&mut s, TYPO, Some(&engine));
+        let shown = preedit_text(&s.send_key(&KeyEvent::char('k'), Some(&engine)));
+        key(&mut s, Key::Backspace, Some(&engine));
+        let out = key(&mut s, Key::Enter, Some(&engine));
+        // 直さない: 打ったとおりの読み
+        assert_eq!(
+            out.committed.as_deref().map(|c| c.to_string()),
+            Some(shown.trim_end_matches('ｋ').to_string())
+        );
     }
 }

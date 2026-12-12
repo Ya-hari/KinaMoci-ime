@@ -312,6 +312,7 @@ impl ImeConnection {
                     s.set_live(to_live_options(conversion));
                     s.set_space_width(to_space_width(conversion.space_width));
                     s.set_prediction(conversion.prediction);
+                    s.set_typo_absorption(conversion.typo_absorption);
                     // 学習: オンなら、共有の学習を渡す。パスワード欄などでは、覚えない
                     s.set_learning(state.learning_for_session());
                     s.set_no_learning(params.no_learning);

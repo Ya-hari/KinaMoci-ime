@@ -33,6 +33,23 @@ const MARGIN: usize = 2;
 /// これより長い入力は、扱わない(呼び出し側が、末尾に絞る)。
 const MAX_TYPED: usize = 100;
 
+/// 直した語 1 つ分: 打った字の範囲(`start..end`、バイト)と、直した読み(かな)。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TypedSpan {
+    pub start: usize,
+    pub end: usize,
+    pub reading: String,
+}
+
+/// 直した結果。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Correction {
+    /// 直した読みの変換(1 位)
+    pub conversion: Conversion,
+    /// 直した語。打った字のこの範囲を、この読みに置き換えれば、直した読みになる(ほかは、打ったまま)
+    pub spans: Vec<TypedSpan>,
+}
+
 /// 打ち間違いを直して変換する部品。ローマ字の表ごとに 1 つ作って、使い回す。
 pub struct TypoCorrector {
     table: Arc<RomajiTable>,
@@ -51,7 +68,7 @@ impl TypoCorrector {
     ///
     /// 直した並びのほうが良いときだけ `Some`。何もしないほうが良いときや、入力が ASCII でない・長すぎるときは `None`
     /// (呼び出し側は、いまの変換をそのまま使う)。
-    pub fn correct(&self, converter: &Converter, typed: &str) -> Option<Conversion> {
+    pub fn correct(&self, converter: &Converter, typed: &str) -> Option<Correction> {
         if typed.is_empty() || !typed.is_ascii() || typed.len() > MAX_TYPED {
             return None;
         }
@@ -69,7 +86,18 @@ impl TypoCorrector {
                 .into_iter()
                 .find(|p| p.edited && p.score < base_score)
             {
-                return Some(found.conversion);
+                return Some(Correction {
+                    conversion: found.conversion,
+                    spans: found
+                        .spans
+                        .into_iter()
+                        .map(|(start, end, reading)| TypedSpan {
+                            start,
+                            end,
+                            reading,
+                        })
+                        .collect(),
+                });
             }
         }
         None
@@ -122,7 +150,9 @@ mod tests {
     }
 
     fn text(converter: &Converter, typed: &str) -> Option<String> {
-        corrector().correct(converter, typed).map(|c| c.text())
+        corrector()
+            .correct(converter, typed)
+            .map(|c| c.conversion.text())
     }
 
     #[test]
@@ -179,6 +209,31 @@ mod tests {
     }
 
     #[test]
+    fn spans_replace_only_the_edited_words() {
+        let correction = corrector().correct(&mini(), "kyouhaiitwnki").unwrap();
+        // 直したのは「てんき」(typed の 7..13 の "itwnki" ではなく、語の範囲)だけ
+        assert_eq!(correction.spans.len(), 1);
+        let span = &correction.spans[0];
+        assert_eq!(span.reading, "てんき");
+        let mut typed = "kyouhaiitwnki".to_string();
+        typed.replace_range(span.start..span.end, &span.reading);
+        assert_eq!(typed, "kyouhaiiてんき");
+    }
+
+    #[test]
+    fn never_drops_a_whole_kana_such_as_ha() {
+        let c = mini();
+        // 「は」を ah と打った(入れ替え)。1 字の語は直さない。余計な字として a と h を消して、
+        // 「今日いい天気」のように、は を消した文にしてはいけない
+        assert_ne!(text(&c, "kyouahiitenki").as_deref(), Some("今日いい天気"));
+        // 助詞が正しく打ててあれば、ほかの打ち間違いを直しても、そのまま残る
+        assert_eq!(
+            text(&c, "kyouhaiitwnkidesune").as_deref(),
+            Some("今日はいい天気ですね")
+        );
+    }
+
+    #[test]
     fn does_not_touch_symbols_digits_or_non_ascii() {
         let c = mini();
         assert_eq!(text(&c, "kyou123"), None);
@@ -189,7 +244,8 @@ mod tests {
 
     #[test]
     fn result_segments_carry_their_readings() {
-        let conversion = corrector().correct(&mini(), "kyouhaiitwnki").unwrap();
+        let correction = corrector().correct(&mini(), "kyouhaiitwnki").unwrap();
+        let conversion = correction.conversion;
         let reading: String = conversion
             .segments
             .iter()
