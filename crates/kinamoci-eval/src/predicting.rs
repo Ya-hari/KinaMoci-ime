@@ -7,7 +7,7 @@
 use std::time::Instant;
 
 use kinamoci_core::Converter;
-use kinamoci_core::predict::{MIN_READING, predict};
+use kinamoci_core::predict::{MIN_READING, predict, predict_first};
 
 use crate::testset::Case;
 use crate::timing::percentile;
@@ -72,6 +72,40 @@ fn run(converter: &Converter, cases: &[Case], limit: usize, chain: f64) -> Count
     counts
 }
 
+/// 文節の最初の 1 文字を打ったことにして、出た予測に、その先の正しい語があるかを数える。
+/// (当たり, 調べた文節の数)を返す。
+fn first_characters(
+    converter: &Converter,
+    cases: &[Case],
+    limit: usize,
+    chain: f64,
+) -> (usize, usize) {
+    let (mut hit, mut total) = (0, 0);
+    for case in cases {
+        let best = converter.best(&case.reading);
+        let expected = best.text();
+        if !case.expected.contains(&expected) {
+            continue;
+        }
+        let (mut at, mut text_at) = (0, 0);
+        for segment in &best.segments {
+            let rest = &case.reading[at..];
+            if segment.reading.chars().count() >= 2
+                && let Some(first) = rest.chars().next()
+            {
+                total += 1;
+                let found = predict_first(converter, &rest[..first.len_utf8()], None, limit, chain);
+                hit += usize::from(found.iter().any(|p| {
+                    rest.starts_with(&p.reading) && expected[text_at..].starts_with(&p.word)
+                }));
+            }
+            at += segment.reading.len();
+            text_at += segment.surface.len();
+        }
+    }
+    (hit, total)
+}
+
 /// 測った結果の表を作る。
 pub fn report(converter: &Converter, cases: &[Case], limit: usize, chain: f64) -> String {
     converter.prepare_prediction();
@@ -79,6 +113,7 @@ pub fn report(converter: &Converter, cases: &[Case], limit: usize, chain: f64) -
     run(converter, cases, limit, chain);
     let mut counts = run(converter, cases, limit, chain);
     counts.millis.sort_by(f64::total_cmp);
+    let (first_hit, first_total) = first_characters(converter, cases, limit, chain);
     let ratio =
         |part: usize, whole: usize| format!("{:.1}%", part as f64 * 100.0 / whole.max(1) as f64);
     let millis = |q: f64| {
@@ -92,6 +127,7 @@ pub fn report(converter: &Converter, cases: &[Case], limit: usize, chain: f64) -
         "{} 問(うち、文全体の変換が正解の {} 問を使う)、予測は {limit} 件まで、つなげる確率 {chain}\n\
          予測が出た打鍵のうち、当たりがあったもの: {}/{}({})\n\
          予測を選んだ回数: {}、打たずに済んだかな: {}/{}({})\n\
+         文節の 1 文字目で当たりが出た: {first_hit}/{first_total}({})\n\
          予測の時間(ms): p50 {:.1}、p95 {:.1}、p99 {:.1}、最大 {:.1}\n",
         cases.len(),
         counts.used,
@@ -102,6 +138,7 @@ pub fn report(converter: &Converter, cases: &[Case], limit: usize, chain: f64) -
         counts.saved,
         counts.kana,
         ratio(counts.saved, counts.kana),
+        ratio(first_hit, first_total),
         millis(0.50),
         millis(0.95),
         millis(0.99),

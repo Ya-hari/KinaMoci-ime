@@ -503,6 +503,11 @@ impl NgramModel {
         alpha3 + gamma3 * p2
     }
 
+    /// 語だけの確率(前の語を使わない)。よく使う語を選ぶのに使う。
+    pub fn unigram_prob(&self, id: u32) -> f64 {
+        self.unigram(id).0
+    }
+
     /// 語の ID の並び(文)の、確率の常用対数(`<s> <s>` で始め、`</s>` で終える)。
     /// 語彙にない語(`<unk>`)は、`<unk>` の確率を [`NgramModel::unk_types`] で割った確率にする。
     pub fn sentence_log10(&self, ids: &[u32]) -> f64 {

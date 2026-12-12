@@ -2,14 +2,49 @@
 //!
 //! 打った読みを変換して区切り、**末尾の 1〜3 語の始まり**のどこかから、語を 1 つ補う。
 //! 並べる順は、「そこまでの文」と「補う語」を合わせた、言語モデルの確率。
+//! 読みが 1 文字のときは、前の語とのつながりでは候補がばらけるので、覚えた語と、よく使う語を出す([`predict_first`])。
 //! 言語モデルがないときと、読みの索引([`Converter::prepare_prediction`])ができるまでは、予測は出ない。
+
+use std::collections::HashMap;
 
 use kinamoci_dict::ngram::{BOS, EOS, NgramModel, UNK};
 
+use crate::learning::Learning;
 use crate::{Converter, Segment};
 
-/// 予測を出すのに要る、読みの文字数。1 文字では、当たりが低く、引く語が多くて遅い。
+/// 読みを区切って続きを補うのに要る、末尾の文字数。1 文字だけの入力は、[`predict_first`] で扱う。
 pub const MIN_READING: usize = 2;
+
+/// 読みの最初の文字ごとに、よく使う語をこの数まで、先に選んでおく(打つたびに、何万語も調べないように)。
+const FIRST_WORDS: usize = 8;
+
+/// 1 文字の予測のうち、覚えた語はここまで(言語モデルの語を、全部は押し出さない)。
+const LEARNED: usize = 2;
+
+/// 読みの最初の文字 → よく使う語の ID(よく使う順)。
+pub(crate) type FirstWords = HashMap<char, Vec<u32>>;
+
+/// 読みが 2 文字以上の語を、語だけの確率の高い順に、最初の文字ごとに [`FIRST_WORDS`] 件ずつ選ぶ。
+fn first_words(model: &NgramModel) -> FirstWords {
+    let mut found: HashMap<char, Vec<(f64, u32)>> = HashMap::new();
+    for word in model.words_with_reading_prefix("") {
+        let mut chars = word.reading.chars();
+        let (Some(first), Some(_)) = (chars.next(), chars.next()) else {
+            continue;
+        };
+        let p = model.unigram_prob(word.id);
+        let list = found.entry(first).or_default();
+        let at = list.partition_point(|&(q, id)| q > p || (q == p && id < word.id));
+        if at < FIRST_WORDS {
+            list.insert(at, (p, word.id));
+            list.truncate(FIRST_WORDS);
+        }
+    }
+    found
+        .into_iter()
+        .map(|(first, list)| (first, list.into_iter().map(|(_, id)| id).collect()))
+        .collect()
+}
 
 /// 補う語の始まりを、末尾の何語まで戻って探すか。
 const STARTS: usize = 3;
@@ -70,14 +105,13 @@ impl Converter {
     pub fn prepare_prediction(&self) {
         if let Some((model, _)) = self.language_model.get() {
             model.prepare_reading_index();
+            self.first_words.get_or_init(|| first_words(model));
         }
     }
 
     /// 予測を出せるか(読みの索引ができているか)。
     pub fn prediction_ready(&self) -> bool {
-        self.language_model
-            .get()
-            .is_some_and(|(model, _)| model.reading_index_ready())
+        self.first_words.get().is_some()
     }
 
     /// 言語モデルが付いているか。
@@ -167,6 +201,56 @@ pub fn predict(converter: &Converter, reading: &str, limit: usize, chain: f64) -
     out
 }
 
+/// 読みが 1 文字(`reading`)のときの予測を、多くて `limit` 件返す。
+///
+/// 覚えた語(`learned`。回数の多い順に [`LEARNED`] 件まで)を先に、残りを、言語モデルのよく使う語にする。
+/// 言語モデルがないときと、索引ができるまでは、何も出さない。
+pub fn predict_first(
+    converter: &Converter,
+    reading: &str,
+    learned: Option<&Learning>,
+    limit: usize,
+    chain: f64,
+) -> Vec<Prediction> {
+    let (Some((model, _)), Some(table)) =
+        (converter.language_model.get(), converter.first_words.get())
+    else {
+        return Vec::new();
+    };
+    let mut chars = reading.chars();
+    let (Some(first), None) = (chars.next(), chars.next()) else {
+        return Vec::new();
+    };
+    let whole = |reading: &str, word: &str| Prediction {
+        reading: reading.to_string(),
+        start: 0,
+        head: String::new(),
+        word: word.to_string(),
+    };
+    let mut out: Vec<Prediction> = learned.map_or_else(Vec::new, |learned| {
+        learned
+            .words_starting_with(reading, LEARNED.min(limit))
+            .into_iter()
+            .map(|(reading, surface)| whole(reading, surface))
+            .collect()
+    });
+    for &id in table.get(&first).into_iter().flatten() {
+        if out.len() >= limit {
+            break;
+        }
+        let Some(word) = model.word(id) else {
+            continue;
+        };
+        if out.iter().any(|p| p.word == word.surface) {
+            continue;
+        }
+        let mut prediction = whole(word.reading, word.surface);
+        extend(model, (BOS, id), chain, &mut prediction);
+        out.push(prediction);
+    }
+    out
+}
+
 /// 次の語がほぼ決まるなら、つなげる。次の語は、2-gram でいちばん多いものを選んで、3-gram の確率で確かめる
 /// (後ろに続く語が何十万もある語があるので、全部の確率は計算しない)。
 fn extend(model: &NgramModel, mut last: (u32, u32), chain: f64, prediction: &mut Prediction) {
@@ -251,6 +335,34 @@ mod tests {
         let found = predict(&converter, "てん", 3, 0.5);
         assert_eq!(words(&found), ["天気予報", "天ぷら"]);
         assert_eq!(found[0].reading, "てんきよほう");
+    }
+
+    #[test]
+    fn one_character_shows_frequent_words() {
+        let converter = converter();
+        let found = predict_first(&converter, "て", None, 3, 1.0);
+        assert_eq!(words(&found), ["天気", "天ぷら"]);
+        assert_eq!(found[0].reading, "てんき");
+        assert!(predict_first(&converter, "てん", None, 3, 1.0).is_empty());
+        assert!(predict_first(&testutil::mini(), "て", None, 3, 1.0).is_empty());
+    }
+
+    #[test]
+    fn learned_words_come_first_for_one_character() {
+        let converter = converter();
+        let mut learned = Learning::new();
+        let used = |reading, surface| crate::learning::Committed {
+            reading,
+            surface,
+            chosen: false,
+        };
+        learned.record(None, &[used("てがみ", "手紙")], 1);
+        learned.record(None, &[used("てんぷら", "天ぷら")], 1);
+        learned.record(None, &[used("てんぷら", "天ぷら")], 2);
+        learned.record(None, &[used("てちょう", "手帳")], 3);
+        // 覚えた語は 2 件まで。同じ語は、2 度は出さない
+        let found = predict_first(&converter, "て", Some(&learned), 3, 1.0);
+        assert_eq!(words(&found), ["天ぷら", "手帳", "天気"]);
     }
 
     #[test]

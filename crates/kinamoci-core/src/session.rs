@@ -780,13 +780,21 @@ impl Suggest {
     }
 
     /// 打った・消したあとに、内容を作り直す。
-    fn update(&mut self, buffer: &InputBuffer, engine: Option<&Converter>, live: &Live) {
+    ///
+    /// `history` は、1 文字の予測に出す、覚えた語(学習しない場所では `None`)。
+    fn update(
+        &mut self,
+        buffer: &InputBuffer,
+        engine: Option<&Converter>,
+        live: &Live,
+        history: Option<&SharedLearning>,
+    ) {
         let Some(converter) = engine.filter(|_| self.enabled && buffer.after.is_empty()) else {
             self.clear();
             return;
         };
         let reading = buffer.settled_reading();
-        if reading.chars().count() < predict::MIN_READING {
+        if reading.is_empty() {
             self.clear();
             return;
         }
@@ -812,22 +820,34 @@ impl Suggest {
             fixed.iter().map(|c| c.surface.as_str()).collect()
         };
         let tail = &reading[done..];
-        let predictions: Vec<Predicted> =
+        // 打ち始めの 1 文字は、覚えた語とよく使う語。途中の 1 文字からは、出さない
+        let found = if reading.chars().count() == 1 {
+            let learned = history.map(learning::read);
+            predict::predict_first(
+                converter,
+                tail,
+                learned.as_deref(),
+                SUGGESTIONS,
+                predict::CHAIN,
+            )
+        } else {
             predict::predict(converter, tail, SUGGESTIONS, predict::CHAIN)
-                .into_iter()
-                .map(|p| {
-                    let start = done + p.start;
-                    // ライブ変換で見せている前の部分は、そのままにする
-                    let head = surfaces_until(&live.shown, start)
-                        .unwrap_or_else(|| format!("{fixed_text}{}", p.head));
-                    Predicted {
-                        head: head.chars().count(),
-                        head_reading: reading[..start].chars().count(),
-                        text: format!("{head}{}", p.word),
-                        word: p.word,
-                    }
-                })
-                .collect();
+        };
+        let predictions: Vec<Predicted> = found
+            .into_iter()
+            .map(|p| {
+                let start = done + p.start;
+                // ライブ変換で見せている前の部分は、そのままにする
+                let head = surfaces_until(&live.shown, start)
+                    .unwrap_or_else(|| format!("{fixed_text}{}", p.head));
+                Predicted {
+                    head: head.chars().count(),
+                    head_reading: reading[..start].chars().count(),
+                    text: format!("{head}{}", p.word),
+                    word: p.word,
+                }
+            })
+            .collect();
         let mut conversions: Vec<String> = Vec::new();
         if !live.options.enabled && !predictions.is_empty() {
             for conversion in converter.ranked(tail, NBEST) {
@@ -1261,7 +1281,8 @@ impl Session {
                 }
                 if let State::Input(buffer) = &self.state {
                     self.live.after_typing(buffer, engine);
-                    self.suggest.update(buffer, engine, &self.live);
+                    let history = self.learning.as_ref().filter(|_| !self.no_learning);
+                    self.suggest.update(buffer, engine, &self.live, history);
                 }
                 self.shown()
             }
@@ -1274,7 +1295,8 @@ impl Session {
                         self.suggest.clear();
                     } else {
                         self.live.after_backspace(buffer);
-                        self.suggest.update(buffer, engine, &self.live);
+                        let history = self.learning.as_ref().filter(|_| !self.no_learning);
+                        self.suggest.update(buffer, engine, &self.live, history);
                     }
                 }
                 self.shown()
@@ -1384,7 +1406,8 @@ impl Session {
                 let mut buffer = InputBuffer::new(Arc::clone(&self.table));
                 buffer.push(c);
                 self.live.after_typing(&buffer, engine);
-                self.suggest.update(&buffer, engine, &self.live);
+                let history = self.learning.as_ref().filter(|_| !self.no_learning);
+                self.suggest.update(&buffer, engine, &self.live, history);
                 self.state = State::Input(buffer);
                 let mut output = self.shown();
                 output.committed = committed;
@@ -3133,6 +3156,19 @@ mod tests {
         assert_eq!(&shown.items[shown.prediction_start..], ["天気", "天ぷら"]);
         assert_eq!(shown.selected, None);
         assert_eq!((shown.start, shown.len), (4, 2));
+    }
+
+    #[test]
+    fn predictions_start_at_the_first_character() {
+        let engine = predicting_engine();
+        for live in [false, true] {
+            let mut s = predicting_session(live);
+            type_str(&mut s, "te", Some(&engine));
+            let shown = s.suggestions().unwrap();
+            assert_eq!(&shown.items[shown.prediction_start..], ["天気", "天ぷら"]);
+            let first = preedit_text(&key(&mut s, Key::Tab, Some(&engine)));
+            assert_eq!(first, "天気");
+        }
     }
 
     #[test]
