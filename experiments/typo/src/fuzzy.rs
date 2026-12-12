@@ -15,12 +15,12 @@ use kinamoci_dict::trie::NodeId;
 use crate::graph::Graph;
 
 /// 直した語は、読み 2 文字以上で、同じ範囲ではコストの安いほうからこの数まで。
-const EDITED_PER_SPAN: usize = 8;
+const EDITED_PER_SPAN: usize = 30;
 
 /// キーボードで隣り合うキーか(QWERTY)。
 pub fn adjacent(a: u8, b: u8) -> bool {
     let pos = |c: u8| -> Option<(f32, f32)> {
-        ["1234567890-", "qwertyuiop", "asdfghjkl", "zxcvbnm"]
+        ["1234567890-^", "qwertyuiop", "asdfghjkl", "zxcvbnm"]
             .iter()
             .enumerate()
             .find_map(|(row, keys)| {
@@ -37,31 +37,82 @@ pub fn adjacent(a: u8, b: u8) -> bool {
     }
 }
 
-#[derive(Clone)]
+/// 同じ段で 1 つ飛ばしたキー(g と j など)。
+fn skipped(a: u8, b: u8) -> bool {
+    ["qwertyuiop", "asdfghjkl", "zxcvbnm"].iter().any(|row| {
+        match (
+            row.bytes().position(|k| k == a),
+            row.bytes().position(|k| k == b),
+        ) {
+            (Some(x), Some(y)) => x.abs_diff(y) == 2,
+            _ => false,
+        }
+    })
+}
+
+/// 濁音と清音の取り違え(t と d など)。
+fn voicing_partner(a: u8, b: u8) -> bool {
+    matches!(
+        (a, b),
+        (b't', b'd')
+            | (b'd', b't')
+            | (b'k', b'g')
+            | (b'g', b'k')
+            | (b's', b'z')
+            | (b'z', b's')
+            | (b'b', b'p')
+            | (b'p', b'b')
+    )
+}
+
+#[derive(Clone, Copy)]
 struct Step {
     next: usize,
     /// 次の拍の先頭に戻す 1 文字(拍の境目の入れ替え)
     carry: Option<u8>,
-    kana: String,
+    /// `Fuzzy::kanas` の番号
+    kana: u16,
     edit: bool,
 }
 
+const MAX_DICTS: usize = 4;
+type Tries = [Option<NodeId>; MAX_DICTS];
+
 pub struct Fuzzy {
-    rules: Vec<(Vec<u8>, String, usize)>,
+    /// (打つキー, かなの番号, 残るキーの数)
+    rules: Vec<(Vec<u8>, u16, usize)>,
+    /// (かな, 辞書の符号)。最後の 1 つは「ん」。
+    kanas: Vec<(String, Vec<u8>)>,
+    voicing: bool,
+    skip: bool,
 }
 
 impl Fuzzy {
     pub fn new(table: &RomajiTable) -> Fuzzy {
-        let mut rules: Vec<_> = table
+        let mut raw: Vec<_> = table
             .rules()
             .filter(|(i, r)| i.is_ascii() && r.output.chars().all(|c| kana::code_of(c).is_some()))
             .map(|(i, r)| (i.as_bytes().to_vec(), r.output.clone(), r.rest.len()))
             .collect();
-        rules.sort();
-        Fuzzy { rules }
+        raw.sort();
+        let mut kanas = Vec::new();
+        let mut rules = Vec::new();
+        for (input, output, rest) in raw {
+            let codes = output.chars().filter_map(kana::code_of).collect();
+            rules.push((input, kanas.len() as u16, rest));
+            kanas.push((output, codes));
+        }
+        kanas.push(("ん".to_string(), vec![kana::code_of('ん').expect("ん")]));
+        Fuzzy {
+            rules,
+            kanas,
+            voicing: crate::graph::knob("TYPO_VOICING", 0) != 0,
+            skip: crate::graph::knob("TYPO_SKIP", 0) != 0,
+        }
     }
 
-    fn steps(&self, typed: &[u8], at: usize, carry: Option<u8>) -> Vec<Step> {
+    fn steps(&self, typed: &[u8], at: usize, carry: Option<u8>, allow: &[bool]) -> Vec<Step> {
+        let n_kana = (self.kanas.len() - 1) as u16;
         let mut s: Vec<u8> = carry.into_iter().collect();
         s.extend_from_slice(&typed[at..]);
         // `s` の中の長さを、`typed` の位置にする
@@ -70,17 +121,17 @@ impl Fuzzy {
         if s.is_empty() {
             return out;
         }
-        let step = |n: usize, kana: &str, edit: bool| Step {
+        let step = |n: usize, kana: u16, edit: bool| Step {
             next: to(n),
             carry: None,
-            kana: kana.to_string(),
+            kana,
             edit,
         };
         // 単独の n は「ん」
         if s[0] == b'n' && !s.get(1).is_some_and(|c| b"aiueony".contains(c)) {
-            out.push(step(1, "ん", false));
+            out.push(step(1, n_kana, false));
         }
-        for (r, kana, rest) in &self.rules {
+        for (r, kana, rest) in self.rules.iter().map(|(r, k, rest)| (r, *k, rest)) {
             let n = r.len();
             let used = n - rest;
             if s.starts_with(r) {
@@ -93,7 +144,11 @@ impl Fuzzy {
             // 隣のキー
             if s.len() >= n {
                 let diff: Vec<usize> = (0..n).filter(|&i| s[i] != r[i]).collect();
-                if diff.len() == 1 && adjacent(s[diff[0]], r[diff[0]]) {
+                if diff.len() == 1
+                    && (adjacent(s[diff[0]], r[diff[0]])
+                        || (self.voicing && voicing_partner(s[diff[0]], r[diff[0]]))
+                        || (self.skip && skipped(s[diff[0]], r[diff[0]])))
+                {
                     out.push(step(n, kana, true));
                 }
                 // 拍の中の入れ替え
@@ -107,11 +162,12 @@ impl Fuzzy {
             }
             // 抜け
             if n >= 2 {
-                if (0..n).any(|k| {
-                    let mut less = r.clone();
-                    less.remove(k);
-                    s.starts_with(&less)
-                }) {
+                if s.len() + 1 >= n
+                    && (0..n).any(|k| {
+                        let m = n - 1;
+                        s.len() >= m && s[..k.min(m)] == r[..k.min(m)] && s[k..m] == r[k + 1..n]
+                    })
+                {
                     out.push(step(n - 1, kana, true));
                 }
             } else if carry.is_none() {
@@ -119,13 +175,7 @@ impl Fuzzy {
                 out.push(step(0, kana, true));
             }
             // 余計な 1 文字(拍の前か中)
-            if s.len() > n
-                && (0..n).any(|k| {
-                    let mut less = s[..=n].to_vec();
-                    less.remove(k);
-                    less == *r
-                })
-            {
+            if s.len() > n && (0..n).any(|k| s[..k] == r[..k] && s[k + 1..=n] == r[k..n]) {
                 out.push(step(n + 1, kana, true));
             }
             // 拍の境目の入れ替え(この拍の最後の字が、次の字と入れ替わった)
@@ -133,71 +183,112 @@ impl Fuzzy {
                 out.push(Step {
                     next: to(n + 1),
                     carry: Some(s[n - 1]),
-                    kana: kana.clone(),
+                    kana,
                     edit: true,
                 });
             }
         }
         // 直すのは、英字と「-」だけ(記号や数字は、打ったまま)
         out.retain(|s| {
-            !s.edit
-                || typed[at..s.next.max(at)]
+            !s.edit || {
+                let end = s.next.max(at + 1).min(typed.len());
+                typed[at..s.next.max(at)]
                     .iter()
-                    .all(|c| c.is_ascii_lowercase() || *c == b'-')
+                    .all(|c| c.is_ascii_lowercase() || *c == b'-' || *c == b'^')
+                    && allow[at..end].iter().any(|&a| a)
+            }
         });
         out
     }
 
     /// 打ったローマ字 `typed` のラティス。直した語には `penalty` を足す。
-    pub fn graph(&self, converter: &Converter, typed: &str, penalty: i16) -> Graph {
+    pub fn graph(
+        &self,
+        converter: &Converter,
+        typed: &str,
+        penalty: i16,
+        allow: &[bool],
+        max_edits: u8,
+    ) -> Graph {
         let typed = typed.as_bytes();
         let len = typed.len();
-        let mut cache: HashMap<(usize, Option<u8>), Vec<Step>> = HashMap::new();
+        // 拍の候補(どの位置からでも同じ)。番号で引く
+        let mut store: Vec<Vec<Step>> = Vec::new();
+        let mut cache: HashMap<(usize, Option<u8>), usize> = HashMap::new();
         let mut reach = vec![false; len + 1];
         reach[0] = true;
-        // (始まり, 終わり, 辞書, 語のまとまり) → (直したか, 読み)
-        let mut words: HashMap<(usize, usize, usize, u32), (bool, String)> = HashMap::new();
+        // (始まり, 終わり, 辞書, 語のまとまり) → (直した数, 読み)
+        let mut words: HashMap<(usize, usize, usize, u32), (u8, String)> = HashMap::new();
         let mut unknown: HashMap<(usize, usize, String), ()> = HashMap::new();
         let dictionaries = converter.dictionaries();
+        assert!(dictionaries.len() <= MAX_DICTS);
+        let cap = crate::graph::knob("TYPO_CAP", 150);
+        // 読みは、たどった拍の連なりから、語が見つかったときだけ組み立てる
+        let mut arena: Vec<(u32, u16)> = Vec::new();
+        let reading_of = |arena: &[(u32, u16)], mut at: u32| -> String {
+            let mut parts = Vec::new();
+            while at != u32::MAX {
+                let (parent, kana) = arena[at as usize];
+                parts.push(kana);
+                at = parent;
+            }
+            parts
+                .iter()
+                .rev()
+                .map(|&k| self.kanas[k as usize].0.as_str())
+                .collect()
+        };
         for start in 0..len {
             if !reach[start] {
                 continue;
             }
-            let roots: Vec<Option<NodeId>> =
-                dictionaries.iter().map(|d| Some(d.trie().root())).collect();
-            let mut stack = vec![(start, None::<u8>, false, String::new(), roots)];
+            let mut roots: Tries = [None; MAX_DICTS];
+            for (slot, d) in roots.iter_mut().zip(dictionaries) {
+                *slot = Some(d.trie().root());
+            }
+            arena.clear();
+            // (位置, 戻した 1 文字, 直した数, 読みの終わり(arena の番号), 辞書ごとのトライの位置)
+            let mut stack = vec![(start, None::<u8>, 0u8, u32::MAX, roots)];
             let mut seen = std::collections::HashSet::new();
-            while let Some((at, carry, edited, reading, tries)) = stack.pop() {
-                let steps = cache
-                    .entry((at, carry))
-                    .or_insert_with(|| self.steps(typed, at, carry))
-                    .clone();
+            while let Some((at, carry, edits, tail, tries)) = stack.pop() {
+                let index = *cache.entry((at, carry)).or_insert_with(|| {
+                    store.push(self.steps(typed, at, carry, allow));
+                    store.len() - 1
+                });
+                let empty = tail == u32::MAX;
                 // 語の末尾の余計な 1 文字
-                if !reading.is_empty()
-                    && !edited
+                if !empty
+                    && edits < max_edits
                     && carry.is_none()
                     && at < len
                     && typed[at].is_ascii_lowercase()
+                    && allow[at]
                 {
-                    for (d, node) in tries.iter().enumerate() {
+                    for (d, node) in tries.iter().enumerate().take(dictionaries.len()) {
                         if let Some(group) = node.and_then(|n| dictionaries[d].trie().value(n)) {
                             reach[at + 1] = true;
-                            words
-                                .entry((start, at + 1, d, group))
-                                .or_insert((true, reading.clone()));
+                            let better = words
+                                .get(&(start, at + 1, d, group))
+                                .is_none_or(|e| e.0 > edits + 1);
+                            if better {
+                                words.insert(
+                                    (start, at + 1, d, group),
+                                    (edits + 1, reading_of(&arena, tail)),
+                                );
+                            }
                         }
                     }
                 }
                 // 辞書にない 1 拍(そのまま打った場合だけ)
-                if reading.is_empty() {
+                if empty {
                     let mut exact = false;
-                    for s in steps
+                    for s in store[index]
                         .iter()
                         .filter(|s| !s.edit && s.carry.is_none() && s.next > at)
                     {
                         exact = true;
                         reach[s.next] = true;
-                        unknown.insert((start, s.next, s.kana.clone()), ());
+                        unknown.insert((start, s.next, self.kanas[s.kana as usize].0.clone()), ());
                     }
                     if !exact {
                         reach[start + 1] = true;
@@ -206,41 +297,53 @@ impl Fuzzy {
                         unknown.insert((start, start + 1, wide.to_string()), ());
                     }
                 }
-                for s in steps {
-                    if (s.edit && edited) || (s.next == at && reading.is_empty() && at != start) {
+                for k in 0..store[index].len() {
+                    let s = store[index][k];
+                    if s.edit && edits >= max_edits {
                         continue;
                     }
-                    let mut next = tries.clone();
-                    for c in s.kana.chars() {
-                        let code = kana::code_of(c);
-                        for (d, node) in next.iter_mut().enumerate() {
-                            *node = node
-                                .zip(code)
-                                .and_then(|(n, c)| dictionaries[d].trie().step(n, c));
+                    let mut next = tries;
+                    for &code in &self.kanas[s.kana as usize].1 {
+                        for (d, node) in next.iter_mut().enumerate().take(dictionaries.len()) {
+                            *node = node.and_then(|n| dictionaries[d].trie().step(n, code));
                         }
                     }
                     if next.iter().all(Option::is_none) {
                         continue;
                     }
-                    let reading = format!("{reading}{}", s.kana);
-                    let edited = edited || s.edit;
+                    let edits = edits + u8::from(s.edit);
+                    let key = (
+                        s.next,
+                        s.carry,
+                        edits,
+                        next.map(|n| n.map_or(u32::MAX, NodeId::as_u32)),
+                    );
+                    if edits > 0 && seen.len() >= cap {
+                        continue;
+                    }
+                    if !seen.insert(key) {
+                        continue;
+                    }
+                    arena.push((tail, s.kana));
+                    let tail = (arena.len() - 1) as u32;
                     if s.carry.is_none() && s.next > start {
-                        for (d, node) in next.iter().enumerate() {
+                        for (d, node) in next.iter().enumerate().take(dictionaries.len()) {
                             if let Some(group) = node.and_then(|n| dictionaries[d].trie().value(n))
                             {
                                 reach[s.next] = true;
-                                let entry = words
-                                    .entry((start, s.next, d, group))
-                                    .or_insert_with(|| (edited, reading.clone()));
-                                if entry.0 && !edited {
-                                    *entry = (false, reading.clone());
+                                let better = words
+                                    .get(&(start, s.next, d, group))
+                                    .is_none_or(|e| e.0 > edits);
+                                if better {
+                                    words.insert(
+                                        (start, s.next, d, group),
+                                        (edits, reading_of(&arena, tail)),
+                                    );
                                 }
                             }
                         }
                     }
-                    if seen.insert((s.next, s.carry, edited, reading.clone())) {
-                        stack.push((s.next, s.carry, edited, reading, next));
-                    }
+                    stack.push((s.next, s.carry, edits, tail, next));
                 }
             }
         }
@@ -263,8 +366,9 @@ impl Fuzzy {
         let mut words: Vec<_> = words.into_iter().collect();
         words.sort();
         let mut edited_nodes: HashMap<(usize, usize), Vec<(Node, String)>> = HashMap::new();
-        for ((start, end, d, group), (edited, reading)) in words {
-            if edited && reading.chars().count() < 2 {
+        for ((start, end, d, group), (edits, reading)) in words {
+            let edited = edits > 0;
+            if edited && reading.chars().count() < 1 + usize::from(edits) {
                 continue;
             }
             for entry in dictionaries[d].entries(group) {
@@ -275,7 +379,7 @@ impl Fuzzy {
                     left_id: entry.left_id,
                     right_id: entry.right_id,
                     cost: entry.cost,
-                    penalty: if edited { penalty } else { 0 },
+                    penalty: penalty.saturating_mul(i16::from(edits)),
                     origin: Origin::Dictionary {
                         dictionary: d,
                         source: entry.source,
@@ -296,7 +400,10 @@ impl Fuzzy {
         spans.sort_by_key(|s| s.0);
         for (_, mut list) in spans {
             list.sort_by_key(|(n, _)| n.cost);
-            for (node, reading) in list.into_iter().take(EDITED_PER_SPAN) {
+            for (node, reading) in list
+                .into_iter()
+                .take(crate::graph::knob("TYPO_PER_SPAN", EDITED_PER_SPAN))
+            {
                 graph.nodes.push(node);
                 graph.readings.push(reading);
             }

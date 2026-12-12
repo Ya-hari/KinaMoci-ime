@@ -11,11 +11,19 @@ use kinamoci_dict::ngram::NgramModel;
 /// 言語モデルの重み(製品と同じ)。
 const LM_WEIGHT: f64 = 0.5;
 /// 言語モデルで並べ替える候補の数(製品と同じ)。
-const CANDIDATES: usize = 50;
+const CANDIDATES: usize = 10;
 const MAX_EXPANSIONS: usize = 20_000;
+
+/// 実験用: 環境変数で上書きできる数。
+pub fn knob(name: &str, default: usize) -> usize {
+    std::env::var(name)
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(default)
+}
 /// 枝刈り: 1 つの位置で終わる状態は、安いほうからこの数まで。1 つの状態の「直前」も同じように絞る。
-const BEAM: usize = 150;
-const PREVS: usize = 20;
+const BEAM: usize = 15;
+const PREVS: usize = 5;
 
 pub struct Graph {
     pub len: usize,
@@ -69,6 +77,11 @@ impl Graph {
         prefix: &[u8],
         exact: bool,
     ) -> Vec<Path> {
+        let (beam, prevs_max, candidates) = (
+            knob("TYPO_BEAM", BEAM),
+            knob("TYPO_PREVS", PREVS),
+            knob("TYPO_CANDS", CANDIDATES),
+        );
         // 状態 = (節点, そこまでで制約に合った長さ)
         let mut starts: Vec<Vec<usize>> = vec![Vec::new(); self.len + 1];
         let mut ends: Vec<Vec<usize>> = vec![Vec::new(); self.len + 1];
@@ -81,7 +94,7 @@ impl Graph {
             let mut here: HashMap<(usize, usize), usize> = HashMap::new();
             let first_new = states.len();
             ends[pos].sort_unstable_by_key(|&s| (states[s].2, s));
-            ends[pos].truncate(BEAM);
+            ends[pos].truncate(beam);
             for &id in &starts[pos] {
                 let node = &self.nodes[id];
                 let word = node.total_cost();
@@ -118,7 +131,7 @@ impl Graph {
             for s in first_new..states.len() {
                 let id = states[s].0;
                 let mut prevs = std::mem::take(&mut states[s].3);
-                if prevs.len() > PREVS {
+                if prevs.len() > prevs_max {
                     prevs.sort_by_cached_key(|&p| {
                         let (pn, _, c, _) = &states[p];
                         (
@@ -126,7 +139,7 @@ impl Graph {
                             p,
                         )
                     });
-                    prevs.truncate(PREVS);
+                    prevs.truncate(prevs_max);
                 }
                 prevs.shrink_to_fit();
                 states[s].3 = prevs;
@@ -151,7 +164,7 @@ impl Graph {
         let mut expansions = 0;
         while let Some(Reverse((estimate, index))) = heap.pop() {
             expansions += 1;
-            if expansions > MAX_EXPANSIONS || found.len() == CANDIDATES {
+            if expansions > MAX_EXPANSIONS || found.len() == candidates {
                 break;
             }
             let (s, _, back) = arena[index];

@@ -81,6 +81,9 @@ struct Cli {
     /// 直した語に足すコスト
     #[arg(long, default_value_t = 6000)]
     penalty: i16,
+    /// 1 語で直してよい数
+    #[arg(long, default_value_t = 2)]
+    edits: u8,
     /// n 問ごとに 1 問を使う
     #[arg(long, default_value_t = 1)]
     every: usize,
@@ -90,6 +93,9 @@ struct Cli {
     /// 打鍵ごとの時間を測る問題の数
     #[arg(long, default_value_t = 0)]
     keystroke: usize,
+    /// 怪しい語の見つけ方を調べる(数だけ出す)
+    #[arg(long)]
+    analyze: bool,
 }
 
 struct Item {
@@ -154,6 +160,7 @@ struct Lab<'a> {
     fuzzy: fuzzy::Fuzzy,
     zenz: Option<zenz::Zenz<'a>>,
     penalty: i16,
+    max_edits: u8,
 }
 
 fn path_of(model: &NgramModel, c: &Conversion) -> Path {
@@ -210,29 +217,78 @@ impl Lab<'_> {
         }
     }
 
-    /// A: 直した並びが、いまの変換より点がよければ、それにする。
-    fn a(&self, typed: &str) -> (Graph, Path) {
-        let base = self.base(typed);
-        let t = Instant::now();
-        let graph = self.fuzzy.graph(&self.converter, typed, self.penalty);
-        let built = t.elapsed();
-        let model = self.converter.model().expect("lm");
-        let found = graph.search(&self.converter, model, b"", false);
-        if std::env::var_os("TYPO_PROFILE").is_some() {
-            eprintln!(
-                "len {} nodes {} build {:?} search {:?}",
-                typed.len(),
-                graph.nodes.len(),
-                built,
-                t.elapsed() - built
-            );
+    /// 打ったローマ字の位置のうち、直してよいところ。いまの変換で怪しい語の近く。
+    fn allowed(&self, typed: &str, conv: &Conversion) -> Vec<bool> {
+        let len = typed.len();
+        let gate = graph::knob("TYPO_GATE", 2000) as f64;
+        let margin = graph::knob("TYPO_MARGIN", 2);
+        if gate == 0.0 {
+            return vec![true; len];
         }
-        // 直していない並びは、いまの変換(本体)に任せる
-        let best = match found.into_iter().find(|p| p.edited) {
-            Some(p) if p.score < base.score => p,
-            _ => base,
-        };
-        (graph, best)
+        // 打った i 字までが、かな何字になるか
+        let mut counts = vec![0usize; len + 1];
+        for (i, count) in counts.iter_mut().enumerate().skip(1) {
+            *count = self
+                .kana(&String::from_utf8_lossy(&typed.as_bytes()[..i]))
+                .chars()
+                .count();
+        }
+        let mut allow = vec![false; len];
+        let mut done = 0usize;
+        for seg in &conv.segments {
+            let n = seg.reading.chars().count();
+            let (ks, ke) = (done, done + n);
+            done = ke;
+            let odd = seg.origin == kinamoci_core::lattice::Origin::Unknown
+                || seg.surface.chars().any(|c| c.is_ascii_alphabetic())
+                || f64::from(seg.word_cost) / n.max(1) as f64 > gate;
+            if !odd {
+                continue;
+            }
+            let lo = counts.iter().rposition(|&c| c <= ks).unwrap_or(0);
+            let hi = counts.iter().position(|&c| c >= ke).unwrap_or(len);
+            let lo = lo.saturating_sub(margin);
+            let hi = (hi + margin).min(len);
+            allow[lo..hi].iter_mut().for_each(|a| *a = true);
+        }
+        allow
+    }
+
+    /// A: 直した並びが、いまの変換より点がよければ、それにする。
+    /// まず 1 語 1 か所まで直して探し、よい並びが見つからなければ、2 か所まで広げる。
+    fn a(&self, typed: &str) -> (Graph, Path) {
+        let conv = self.converter.best(&self.kana(typed));
+        let base = path_of(self.converter.model().expect("lm"), &conv);
+        let allow = self.allowed(typed, &conv);
+        let model = self.converter.model().expect("lm");
+        let profile = std::env::var_os("TYPO_PROFILE").is_some();
+        let mut level = 1.min(self.max_edits);
+        loop {
+            let t = Instant::now();
+            let graph = self
+                .fuzzy
+                .graph(&self.converter, typed, self.penalty, &allow, level);
+            let built = t.elapsed().as_secs_f64() * 1000.0;
+            if !allow.iter().any(|&a| a) {
+                return (graph, base);
+            }
+            let t = Instant::now();
+            let found = graph.search(&self.converter, model, b"", false);
+            let searched = t.elapsed().as_secs_f64() * 1000.0;
+            if profile {
+                eprintln!(
+                    "len {} edits {level} nodes {} build {built:.1}ms search {searched:.1}ms",
+                    typed.len(),
+                    graph.nodes.len()
+                );
+            }
+            // 直していない並びは、いまの変換(本体)に任せる
+            match found.into_iter().find(|p| p.edited) {
+                Some(p) if p.score < base.score => return (graph, p),
+                _ if level >= self.max_edits => return (graph, base),
+                _ => level += 1,
+            }
+        }
     }
 
     /// B: 下書きを確かめて、外れたら出力の先頭を決めて探し直す。上限ごとの (結果, そこまでの時間 ms)。
@@ -303,7 +359,7 @@ impl Lab<'_> {
 struct Tally {
     n: usize,
     correct: usize,
-    by_kind: [(usize, usize); 4],
+    by_kind: [(usize, usize); 5],
     ms: Vec<f64>,
 }
 
@@ -385,6 +441,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             None => None,
         },
         penalty: cli.penalty,
+        max_edits: cli.edits,
     };
 
     let text = std::fs::read_to_string(&cli.input)?;
@@ -419,6 +476,34 @@ fn main() -> Result<(), Box<dyn Error>> {
         cli.threads
     );
 
+    if cli.analyze {
+        for (name, items) in [("正しく打った", &clean), ("打ち間違い", &dirty)] {
+            let mut feats: Vec<(f64, f64, bool)> = Vec::new();
+            for item in items {
+                let c = lab.converter.best(&lab.kana(&item.typed));
+                let mut per = 0.0f64;
+                let mut worst = 0.0f64;
+                let mut unknown = false;
+                for seg in &c.segments {
+                    let n = seg.reading.chars().count().max(1) as f64;
+                    per = per.max(f64::from(seg.word_cost) / n);
+                    worst = worst.max(f64::from(seg.word_cost));
+                    unknown |= seg.origin == kinamoci_core::lattice::Origin::Unknown
+                        || seg.surface.chars().any(|c| c.is_ascii_alphabetic());
+                }
+                feats.push((per, worst, unknown));
+            }
+            let n = feats.len() as f64;
+            let unk = feats.iter().filter(|f| f.2).count() as f64 * 100.0 / n;
+            print!("{name}: 未知語や英字あり {unk:.0}%");
+            for t in [2000.0, 3000.0, 4000.0, 5000.0, 6000.0, 8000.0] {
+                let a = feats.iter().filter(|f| f.0 > t).count() as f64 * 100.0 / n;
+                let b = feats.iter().filter(|f| f.1 > t).count() as f64 * 100.0 / n;
+                print!(" | 1字あたり>{t:.0}: {a:.0}% 語>{t:.0}: {b:.0}%");
+            }
+            println!();
+        }
+    }
     let own = match &cli.typos {
         Some(path) => read_typos(path)?,
         None => Vec::new(),
@@ -431,13 +516,133 @@ fn main() -> Result<(), Box<dyn Error>> {
         if items.is_empty() {
             continue;
         }
+        if name == "打ち間違い" && std::env::var_os("TYPO_DIAG2").is_some() {
+            // どこで外れたかの内訳(数だけ)。種類ごとに: 問数、許した位置あり、1 か所までで作れる、2 か所までで作れる、そのうち下書きより点がよい
+            let mut gated = [0usize; 5];
+            let mut finals = [0usize; 5];
+            for kind in 0..noise::KINDS.len() {
+                let mut count = [0usize; 5];
+                for item in items.iter().filter(|i| i.kind == Some(kind)) {
+                    let conv = lab.converter.best(&lab.kana(&item.typed));
+                    let allow = lab.allowed(&item.typed, &conv);
+                    let model = lab.converter.model().expect("lm");
+                    let base = path_of(model, &conv).score;
+                    count[0] += 1;
+                    if allow.iter().any(|&a| a) {
+                        count[1] += 1;
+                    }
+                    {
+                        let graph =
+                            lab.fuzzy
+                                .graph(&lab.converter, &item.typed, lab.penalty, &allow, 1);
+                        let ok = item.expected.iter().any(|e| {
+                            graph
+                                .search(&lab.converter, model, e.as_bytes(), true)
+                                .first()
+                                .is_some_and(|p| p.score < base)
+                        });
+                        gated[kind] += usize::from(ok);
+                        let (_, best) = lab.a(&item.typed);
+                        finals[kind] +=
+                            usize::from(item.expected.iter().any(|e| *e == best.text()));
+                    }
+                    for (slot, level) in [(2, 1u8), (3, 2u8)] {
+                        let graph = lab.fuzzy.graph(
+                            &lab.converter,
+                            &item.typed,
+                            lab.penalty,
+                            &vec![true; item.typed.len()],
+                            level,
+                        );
+                        let reach: Vec<f64> = item
+                            .expected
+                            .iter()
+                            .filter_map(|e| {
+                                graph
+                                    .search(&lab.converter, model, e.as_bytes(), true)
+                                    .first()
+                                    .map(|p| p.score - base)
+                            })
+                            .collect();
+                        if !reach.is_empty() {
+                            count[slot] += 1;
+                        }
+                        if level == 2 && reach.iter().any(|&g| g < 0.0) {
+                            count[4] += 1;
+                        }
+                    }
+                }
+                println!(
+                    "{}: {} 問、許した位置あり {}、1 か所までで作れる {}、2 か所までで作れる {}、そのうち下書きより点がよい {}、許した位置の中で作れて点がよい {}、実際に 1 位 {}",
+                    noise::KINDS[kind],
+                    count[0],
+                    count[1],
+                    count[2],
+                    count[3],
+                    count[4],
+                    gated[kind],
+                    finals[kind]
+                );
+            }
+        }
+        if name == "自分の打ち間違い" && std::env::var_os("TYPO_DIAG").is_some() {
+            // 中身は出さず、どこで外れたかだけを数で出す
+            for (i, item) in items.iter().enumerate() {
+                let conv = lab.converter.best(&lab.kana(&item.typed));
+                let allow = lab.allowed(&item.typed, &conv);
+                let graph = lab.fuzzy.graph(
+                    &lab.converter,
+                    &item.typed,
+                    lab.penalty,
+                    &allow,
+                    lab.max_edits,
+                );
+                let model = lab.converter.model().expect("lm");
+                let found = graph.search(&lab.converter, model, b"", false);
+                let base = path_of(model, &conv).score;
+                let rank = found
+                    .iter()
+                    .position(|p| item.expected.iter().any(|e| *e == p.text()));
+                let gap = rank.map(|r| found[r].score - base);
+                let reach: Vec<f64> = item
+                    .expected
+                    .iter()
+                    .filter_map(|e| {
+                        graph
+                            .search(&lab.converter, model, e.as_bytes(), true)
+                            .first()
+                            .map(|p| p.score - base)
+                    })
+                    .collect();
+                println!(
+                    "  正解がラティスで作れる: {} 点の差 {:?}",
+                    !reach.is_empty(),
+                    reach
+                );
+                println!(
+                    "自分 {i}: 打鍵 {} 許した位置 {}/{} 候補 {} 正解の順位 {:?} 下書きとの点の差 {:?}",
+                    item.typed.len(),
+                    allow.iter().filter(|&&a| a).count(),
+                    allow.len(),
+                    found.len(),
+                    rank,
+                    gap
+                );
+            }
+        }
         match cli.method {
             Method::Base | Method::A | Method::A2 => {
                 let mut tally = Tally::default();
                 for item in items {
-                    let start = Instant::now();
-                    let path = lab.run_a(cli.method, &item.typed);
-                    tally.add(item, &path.text(), start.elapsed().as_secs_f64() * 1000.0);
+                    // 他の仕事に割り込まれるので、何回かやって一番速いものを使う
+                    let mut best = f64::MAX;
+                    let mut path = None;
+                    for _ in 0..graph::knob("TYPO_REPEAT", 1) {
+                        let start = Instant::now();
+                        path = Some(lab.run_a(cli.method, &item.typed));
+                        best = best.min(start.elapsed().as_secs_f64() * 1000.0);
+                    }
+                    tally.add(item, &path.expect("repeat").text(), best);
                 }
                 tally.print(name);
             }
@@ -512,9 +717,13 @@ fn main() -> Result<(), Box<dyn Error>> {
             for end in 1..=item.typed.len() {
                 // 製品は前の部分を固定するので、末尾の 30 打だけを変換し直す
                 let typed = &item.typed[end.saturating_sub(30)..end];
-                let start = Instant::now();
-                lab.run_a(cli.method, typed);
-                ms.push(start.elapsed().as_secs_f64() * 1000.0);
+                let mut best = f64::MAX;
+                for _ in 0..graph::knob("TYPO_REPEAT", 1) {
+                    let start = Instant::now();
+                    lab.run_a(cli.method, typed);
+                    best = best.min(start.elapsed().as_secs_f64() * 1000.0);
+                }
+                ms.push(best);
             }
         }
         ms.sort_by(f64::total_cmp);
