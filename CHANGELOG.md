@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.3.1](https://github.com/Ya-hari/KinaMoci-ime/compare/v0.3.0...v0.3.1) (2026-12-12)
+
+
+### 修正
+
+* インストールの完了画面と手順で、開き直すと新しい版になることを案内する ([#128](https://github.com/Ya-hari/KinaMoci-ime/issues/128)) ([c54fe6b](https://github.com/Ya-hari/KinaMoci-ime/commit/c54fe6b708244378d3dd4d56e669ef7d69a1ba04))
+* カーソルの位置が取れないアプリ(Discord など)でも、候補ウィンドウを出す ([#138](https://github.com/Ya-hari/KinaMoci-ime/issues/138)) ([cd53cfe](https://github.com/Ya-hari/KinaMoci-ime/commit/cd53cfedbaff0775257d99570ca74f12ca604b74))
+* 英字の候補の右に、読みを出さない ([#130](https://github.com/Ya-hari/KinaMoci-ime/issues/130)) ([5946c8e](https://github.com/Ya-hari/KinaMoci-ime/commit/5946c8e2bfb3b533ecaa46c037f081a54bd66d31))
+* 英字の読みを登録しようとしたとき、できない理由を出す ([#129](https://github.com/Ya-hari/KinaMoci-ime/issues/129)) ([cf1bf45](https://github.com/Ya-hari/KinaMoci-ime/commit/cf1bf454a956baaed2b2cc5b29d2e9afdb242cf8))
+* 解除のときに、学習の記録とユーザー辞書も消せるようにする(-RemoveUserData) ([#133](https://github.com/Ya-hari/KinaMoci-ime/issues/133)) ([226e237](https://github.com/Ya-hari/KinaMoci-ime/commit/226e237dc962ce97f6527d315c2969f55ee9095c))
+* 解除の画面で、学習の記録とユーザー辞書も消すかを選べるようにする ([#135](https://github.com/Ya-hari/KinaMoci-ime/issues/135)) ([ee93955](https://github.com/Ya-hari/KinaMoci-ime/commit/ee93955cb4d36da4023b0794afa2700e50029e96))
+
 ## [0.3.0](https://github.com/Ya-hari/KinaMoci-ime/compare/v0.2.0...v0.3.0) (2026-12-11)
 
 
