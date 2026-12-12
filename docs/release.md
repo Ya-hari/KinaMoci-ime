@@ -10,12 +10,19 @@
 
 3 が失敗したら、GitHub の画面で「Re-run failed jobs」を押す。
 
-## 説明文に、関わった人を足す
+## 説明文の「この版に関わった人」
 
-説明文を書き直すときは、次の出力を、コード署名の方針のリンク(区切り線)の前に足す。前のタグからその版までにマージされた PR の作者を並べる(ボットは外し、初めての人は「はじめての方」に分ける)。GitHub には何も書き込まない。
+リリースができると、Release ワークフローの「この版に関わった人を足す」の手順が、説明文に「この版に関わった人」の節を足す。前のタグからその版までにマージされた PR の作者を並べる(ボットは外し、初めての人は「はじめての方」に分ける)。節は、コード署名の方針のリンク(区切り線)の前に入る。
+
+- 作るのは `scripts/release/contributors.sh <タグ>`、説明文に差し込むのは `scripts/release/insert-contributors.sh`。どちらも、GitHub には何も書き込まない(書き込むのはワークフローの手順だけ)
+- 節がすでにあれば、何もしない。何度回しても同じ
+- 調べられなくても、リリースは止まらない(警告が出る)。そのときは、手で足す
+- **説明文を書き直して差し替えるときも、この節は消さない。** 今の説明文を読み込んで、必要なところだけ直す。書き直した文に節がなくなったときは、次で足し直す
 
 ```bash
-scripts/release/contributors.sh v0.3.1        # 前の版は自動で選ぶ。2 つ目の引数で指定もできる
+scripts/release/contributors.sh v0.3.1 > contributors.md
+gh release view v0.3.1 --json body --jq .body > notes.md     # 書き直した文でもよい
+scripts/release/insert-contributors.sh notes.md contributors.md > notes-new.md
 ```
 
 言語モデル(`lm.kmlm`)は、ここでは作らない。モデル専用のリリース `lm-v1` から取得して、SHA-256 を照合してから入れる([corpus.md](corpus.md) の「配るモデル」。値は `release.yml` にもある)。
