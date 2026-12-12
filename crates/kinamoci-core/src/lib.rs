@@ -39,6 +39,7 @@ pub mod predict;
 pub mod rerank;
 pub mod romaji;
 pub mod session;
+pub mod typo;
 pub mod userdict;
 
 // `#[cfg(test)]` を付けたものは、テストのときだけコンパイルされる
