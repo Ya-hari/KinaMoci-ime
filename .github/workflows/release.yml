@@ -43,6 +43,7 @@ jobs:
       contents: write
       id-token: write
       attestations: write
+      pull-requests: read   # 関わった人を調べるため(PR の作者を読む)
     # RUSTFLAGS は設定しない。設定すると .cargo/config.toml が効かなくなり、C ランタイムが静的に取り込まれない。
     # 配るものなので、ビルドのキャッシュも使わない
     steps:
@@ -127,6 +128,26 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.release-please.outputs.tag_name }}
         run: gh release upload "$TAG" dist/*.zip dist/*-setup.exe dist/SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --clobber
+      # 前のタグからこの版までにマージされた PR の作者を、説明文に足す。説明は docs/release.md。
+      # 足せなくても、リリースは止めない(あとで手で足せる)
+      - name: リリースのページに、この版に関わった人を足す
+        if: needs.release-please.outputs.release_created == 'true'
+        continue-on-error: true
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.release-please.outputs.tag_name }}
+        run: |
+          if ! scripts/release/contributors.sh "$TAG" > contributors.md; then
+            echo "::warning::関わった人を調べられませんでした。説明文に、手で足してください(docs/release.md)"
+            exit 0
+          fi
+          gh release view "$TAG" --json body --jq .body > notes.md
+          scripts/release/insert-contributors.sh notes.md contributors.md > notes-new.md
+          if ! cmp -s notes.md notes-new.md; then
+            gh release edit "$TAG" --notes-file notes-new.md
+          fi
       # SignPath Foundation の条件で、ダウンロードするページに、コード署名の方針へのリンクを置く
       - name: リリースのページに、コード署名の方針へのリンクを足す
         if: needs.release-please.outputs.release_created == 'true'
