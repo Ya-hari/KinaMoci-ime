@@ -536,6 +536,18 @@ impl SettingsView {
                     }),
                 ),
             ),
+            group("打ち間違い"),
+            row(
+                "打ち間違いを直して変換する",
+                "打ち間違いと思われるところを直した変換を、候補の 1 番目に出す。打ったとおりの変換も、候補に残る",
+                controls::switch(
+                    "typo-absorption",
+                    c.typo_absorption,
+                    Self::tap(cx, |view, cx| {
+                        view.change_conversion(cx, |v| v.typo_absorption = !v.typo_absorption)
+                    }),
+                ),
+            ),
             controls::notice("ここから下の機能はまだ使えません。並べた項目と値は仮の表示です。"),
             group("候補の並べ方"),
             row(
