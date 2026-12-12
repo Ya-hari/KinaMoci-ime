@@ -10,7 +10,13 @@ $ErrorActionPreference = 'Stop'
 
 $script:failed = 0
 function Check([bool]$ok, [string]$label) {
-    if ($ok) { Write-Host "  OK  $label" } else { Write-Host "  NG  $label" -ForegroundColor Red; $script:failed++ }
+    if ($ok) { Write-Host "  OK  $label" }
+    else {
+        Write-Host "  NG  $label" -ForegroundColor Red; $script:failed++
+        # 直前の子プロセスの終了コードと出力を出す(CI で落ちたときに、原因が分かるように)
+        Write-Host "      (直前の子プロセスの終了コード: $script:lastCode)"
+        if ($script:output) { foreach ($l in ($script:output -split "`r?`n")) { Write-Host "      | $l" } }
+    }
 }
 
 $id = [guid]::NewGuid().ToString('N').Substring(0, 8)
@@ -82,6 +88,7 @@ function Invoke-Child([string[]]$childArgs, [string]$stdin = $null) {
     $ErrorActionPreference = 'Continue'
     try { $script:output = $stdin | & $powershell -NoProfile -ExecutionPolicy Bypass @childArgs 2>&1 | Out-String }
     finally { $ErrorActionPreference = $previous }
+    $script:lastCode = $LASTEXITCODE
     return $LASTEXITCODE
 }
 
