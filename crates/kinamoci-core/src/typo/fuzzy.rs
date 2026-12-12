@@ -20,6 +20,15 @@ const EDITED_PER_SPAN: usize = 30;
 /// 1 つの始まりから調べる、直した状態の数の上限(1 打鍵を 30 ms に収めるため。実験で決めた)。
 const STATE_CAP: usize = 150;
 
+/// 余計に打った 1 文字として、ありそうか: 前か後ろの字と同じか、そのキーの隣にある。
+/// (ありそうにない字は、消さない。「は」の `ah` のように、かなの 1 拍が丸ごと消えるのを防ぐ。)
+fn plausible_extra(c: u8, prev: Option<u8>, next: Option<u8>) -> bool {
+    [prev, next]
+        .into_iter()
+        .flatten()
+        .any(|x| x == c || adjacent(c, x))
+}
+
 /// キーボードで隣り合うキーか(QWERTY)。
 pub fn adjacent(a: u8, b: u8) -> bool {
     let pos = |c: u8| -> Option<(f32, f32)> {
@@ -134,12 +143,25 @@ impl Fuzzy {
                 {
                     out.push(step(n - 1, kana, true));
                 }
-            } else if carry.is_none() {
-                // 母音 1 打の抜け
+            } else if carry.is_none() && b"aiueo".contains(&r[0]) {
+                // 母音 1 打の抜け(1 打の記号は、抜けたことにしない)
                 out.push(step(0, kana, true));
             }
             // 余計な 1 文字(拍の前か中)
-            if s.len() > n && (0..n).any(|k| s[..k] == r[..k] && s[k + 1..=n] == r[k..n]) {
+            if s.len() > n
+                && (0..n).any(|k| {
+                    let prev = if k > 0 {
+                        Some(s[k - 1])
+                    } else if carry.is_none() && at > 0 {
+                        Some(typed[at - 1])
+                    } else {
+                        None
+                    };
+                    s[..k] == r[..k]
+                        && s[k + 1..=n] == r[k..n]
+                        && plausible_extra(s[k], prev, s.get(k + 1).copied())
+                })
+            {
                 out.push(step(n + 1, kana, true));
             }
             // 拍の境目の入れ替え(この拍の最後の字が、次の字と入れ替わった)
@@ -227,6 +249,11 @@ impl Fuzzy {
                     && at < len
                     && typed[at].is_ascii_lowercase()
                     && allow[at]
+                    && plausible_extra(
+                        typed[at],
+                        at.checked_sub(1).map(|i| typed[i]),
+                        typed.get(at + 1).copied(),
+                    )
                 {
                     for (d, node) in tries.iter().enumerate().take(dictionaries.len()) {
                         if let Some(group) = node.and_then(|n| dictionaries[d].trie().value(n)) {
