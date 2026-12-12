@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.4.0](https://github.com/Ya-hari/KinaMoci-ime/compare/v0.3.1...v0.4.0) (2026-12-12)
+
+
+### 追加
+
+* 予測変換を、1 文字目から出す ([#131](https://github.com/Ya-hari/KinaMoci-ime/issues/131)) ([8fd0d01](https://github.com/Ya-hari/KinaMoci-ime/commit/8fd0d01863a5437ef1d68e3128eefd9a4c74b853))
+* 打ち間違いを直して変換する部品(TypoCorrector)を足す(まだ変換にはつながない) ([#139](https://github.com/Ya-hari/KinaMoci-ime/issues/139)) ([a9f4d85](https://github.com/Ya-hari/KinaMoci-ime/commit/a9f4d8597a0b211df4f38dc463f68f2a1bc04943))
+
+
+### 修正
+
+* GetTextExt が全体の位置を答えないアプリでは、先頭・末尾の位置で代わりにする ([#140](https://github.com/Ya-hari/KinaMoci-ime/issues/140)) ([83ab211](https://github.com/Ya-hari/KinaMoci-ime/commit/83ab2119b86fd1ae501b6009ddec9f92484c8817))
+
 ## [0.3.1](https://github.com/Ya-hari/KinaMoci-ime/compare/v0.3.0...v0.3.1) (2026-12-12)
 
 
