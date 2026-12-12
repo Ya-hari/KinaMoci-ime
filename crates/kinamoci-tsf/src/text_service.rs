@@ -214,24 +214,69 @@ struct Anchor {
 fn text_position(context: &ITfContext, ec: u32, range: &ITfRange) -> Option<Anchor> {
     let view = call!(context.GetActiveView()).ok()?;
     let owner = call!(view.GetWnd()).ok().filter(|hwnd| !hwnd.is_invalid());
-    let mut rect = RECT::default();
-    let mut clipped = BOOL::default();
-    let asked = call!(view.GetTextExt(ec, range, &mut rect, &mut clipped));
-    // 位置を知らないアプリは、全部 0 を返すことがある
-    if asked.is_ok() && rect != RECT::default() {
-        return Some(Anchor {
-            rect: Rect {
-                left: rect.left,
-                top: rect.top,
-                right: rect.right,
-                bottom: rect.bottom,
-            },
-            owner,
-        });
+    let ask = |range: &ITfRange| -> Result<Rect> {
+        let mut rect = RECT::default();
+        let mut clipped = BOOL::default();
+        call!(view.GetTextExt(ec, range, &mut rect, &mut clipped))?;
+        // 位置を知らないアプリは、全部 0 を返すことがある
+        if rect == RECT::default() {
+            return Err(windows::core::Error::from(
+                windows::Win32::Foundation::E_FAIL,
+            ));
+        }
+        Ok(Rect {
+            left: rect.left,
+            top: rect.top,
+            right: rect.right,
+            bottom: rect.bottom,
+        })
+    };
+    let first = ask(range);
+    if let Ok(rect) = first {
+        return Some(Anchor { rect, owner });
+    }
+    // 範囲の全部の位置は分からなくても、一部(先頭の 1 文字、先頭、末尾)なら答えるアプリがある
+    let mut tried = vec![format!("whole: {}", describe(&first))];
+    for (name, start, end) in [
+        ("first", 0, 1),
+        ("start", 0, 0),
+        ("end", i32::MAX, i32::MAX),
+    ] {
+        let Some(part) = narrowed(ec, range, start, end) else {
+            continue;
+        };
+        let answer = ask(&part);
+        tried.push(format!("{name}: {}", describe(&answer)));
+        if let Ok(rect) = answer {
+            log_anchor_failure(&tried, true, true);
+            return Some(Anchor { rect, owner });
+        }
     }
     let fallback = fallback_rect(owner);
-    log_anchor_failure(&asked, fallback.is_some());
+    log_anchor_failure(&tried, false, fallback.is_some());
     fallback.map(|rect| Anchor { rect, owner })
+}
+
+fn describe(answer: &Result<Rect>) -> String {
+    match answer {
+        Ok(_) => "ok".to_string(),
+        Err(e) => format!("{:#010X}", e.code().0),
+    }
+}
+
+/// `range` の、`start` から `end`(`i32::MAX` は末尾)までの部分。空の範囲は、その位置に畳む。
+fn narrowed(ec: u32, range: &ITfRange, start: i32, end: i32) -> Option<ITfRange> {
+    let part = call!(range.Clone()).ok()?;
+    let mut moved = 0i32;
+    if start == i32::MAX {
+        call!(part.Collapse(ec, TF_ANCHOR_END)).ok()?;
+        return Some(part);
+    }
+    call!(part.Collapse(ec, TF_ANCHOR_START)).ok()?;
+    if end > 0 {
+        call!(part.ShiftEnd(ec, end, &mut moved, std::ptr::null())).ok()?;
+    }
+    Some(part)
 }
 
 /// `GetTextExt` が使えないアプリ(Electron の一部など)での、代わりの位置。
@@ -285,16 +330,32 @@ fn fallback_rect(owner: Option<HWND>) -> Option<Rect> {
 }
 
 /// 位置が取れなかった理由を、1 つのアプリ(プロセス)につき 1 度だけ、ログに書く。
-fn log_anchor_failure(asked: &Result<()>, fallback_found: bool) {
+/// 画面の位置の取り方ごとの結果と、OS のキャレットの状態も書く(原因を調べるため)。
+fn log_anchor_failure(tried: &[String], partial: bool, fallback_found: bool) {
     static LOGGED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     if LOGGED.swap(true, Ordering::Relaxed) {
         return;
     }
-    let reason = match asked {
-        Ok(()) => "the app returned an empty rectangle".to_string(),
-        Err(e) => format!("GetTextExt failed: {e}"),
+    let mut info = GUITHREADINFO {
+        cbSize: std::mem::size_of::<GUITHREADINFO>() as u32,
+        ..GUITHREADINFO::default()
     };
-    log!("cannot read the text position ({reason}); fallback: {fallback_found}");
+    // SAFETY: `info` は、`cbSize` を入れた、有効な構造体
+    let caret = match unsafe { GetGUIThreadInfo(0, &mut info) } {
+        Ok(()) => format!(
+            "hwndCaret={:?} rcCaret=({},{},{},{})",
+            info.hwndCaret.0,
+            info.rcCaret.left,
+            info.rcCaret.top,
+            info.rcCaret.right,
+            info.rcCaret.bottom
+        ),
+        Err(e) => format!("GetGUIThreadInfo failed: {e}"),
+    };
+    log!(
+        "cannot read the text position [{}]; part ok: {partial}; os caret: {caret}; fallback: {fallback_found}",
+        tried.join(", ")
+    );
 }
 
 /// いまのカーソルの、画面の上の位置(読み取りだけ。文書は変えない)。アプリが教えられなければ `None`。
