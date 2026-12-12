@@ -202,6 +202,7 @@ fn run(
     inputs: &[(String, usize)],
     live: bool,
     prediction: bool,
+    typo: bool,
     rounds: usize,
 ) -> Samples {
     let table = Arc::new(RomajiTable::builtin());
@@ -220,6 +221,7 @@ fn run(
                 ..LiveOptions::default()
             });
             session.set_prediction(prediction);
+            session.set_typo_absorption(typo);
             for (n, c) in romaji.chars().enumerate() {
                 let started = Instant::now();
                 session.send_key(&KeyEvent::new(Key::Char(c)), Some(converter));
@@ -289,7 +291,7 @@ pub fn report(converter: &Converter, cases: &[Case], rounds: usize) -> String {
     ));
     let mut best = String::new();
     for (label, live, prediction) in CONFIGS {
-        let s = run(converter, &inputs, live, prediction, rounds + 1);
+        let s = run(converter, &inputs, live, prediction, false, rounds + 1);
         out.push_str(&line(label, &s.all));
         best.push_str(&line(label, &s.best));
         if live && prediction {
@@ -299,6 +301,27 @@ pub fn report(converter: &Converter, cases: &[Case], rounds: usize) -> String {
             }
             out.push_str(&line("Space(変換)", &s.space));
         }
+    }
+    // 打ち間違いを直す(既定: ライブ変換・予測変換もオン)。正しく打つ場合と、打ち間違いを混ぜた場合
+    let mut rng = crate::typo_noise::Rng(0x9E37_79B9_7F4A_7C15);
+    let noisy: Vec<(String, usize)> = inputs
+        .iter()
+        .enumerate()
+        .map(|(i, (romaji, n))| {
+            let kind = i % crate::typo_noise::KINDS.len();
+            (crate::typo_noise::typo(&mut rng, romaji, kind), *n)
+        })
+        .collect();
+    out.push_str("\n打ち間違いを直す(ライブ変換・予測変換はオン)\n");
+    for (label, set, typo) in [
+        ("直さない・打ち間違い", &noisy, false),
+        ("直す・正しく打つ", &inputs, true),
+        ("直す・打ち間違い", &noisy, true),
+    ] {
+        let s = run(converter, set, true, true, typo, rounds + 1);
+        out.push_str(&line(label, &s.all));
+        out.push_str(&line(&format!("  Space({label})"), &s.space));
+        best.push_str(&line(&format!("{label}(最速)"), &s.best));
     }
     out.push_str(&format!(
         "\n打鍵ごとに、{rounds} 周の中でいちばん速い値(割り込みを除いた、計算そのものの時間)\n{best}"
