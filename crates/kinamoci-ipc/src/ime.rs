@@ -269,6 +269,10 @@ pub struct Output {
     /// DLL は、これがあれば、カーソルのそばに新しいモードを短く出す(色と大きさは、この値を使う)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mode_popup: Option<WindowLook>,
+    /// 打ち間違いを直した確定を記録したとき(設定 `typo_record.enabled` がオンのときだけ)、確定して入力中でなくなった
+    /// 答えに付く。DLL は、これがあるときだけ、確定の直後の Backspace を 1 回、サーバーに知らせる
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub watch_backspace: bool,
 }
 
 /// 要求(`method` と `params`)。
@@ -636,6 +640,7 @@ mod tests {
             mode: Some(Mode::Hiragana),
             candidates: None,
             mode_popup: None,
+            watch_backspace: false,
         };
         let value = serde_json::to_value(&output).unwrap();
         assert_eq!(
