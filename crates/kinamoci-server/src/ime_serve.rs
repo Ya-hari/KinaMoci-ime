@@ -186,6 +186,7 @@ fn to_wire(output: session::Output) -> ime::Output {
         mode: output.mode.map(to_wire_mode),
         candidates: None,
         mode_popup: None,
+        watch_backspace: false,
     }
 }
 

@@ -568,6 +568,7 @@ fn unknown_notices_are_dropped() {
         mode: None,
         candidates: None,
         mode_popup: None,
+        watch_backspace: false,
     });
     assert_eq!(out.notice, None);
     let out = from_ipc_output(ime::Output {
@@ -578,6 +579,7 @@ fn unknown_notices_are_dropped() {
         mode: None,
         candidates: None,
         mode_popup: None,
+        watch_backspace: false,
     });
     assert_eq!(out.notice, Some(Notice::EngineNotReady));
 }
@@ -1122,4 +1124,104 @@ fn a_mode_switch_without_a_server_shows_the_popup() {
         .take_mode_popup()
         .expect("一度も聞いていなければ、オン");
     assert_eq!(mode, Mode::Direct);
+}
+
+// ---- 確定の直後の Backspace(打ち間違いの記録)-----------------------------------------
+
+fn commit_out(watch: bool) -> Value {
+    let mut out = json!({"consumed": true, "committed": "確定", "preedit": null});
+    if watch {
+        out["watch_backspace"] = json!(true);
+    }
+    out
+}
+
+/// 確定の答えを 1 つ使って、確定した直後の状態にする。
+fn after_commit(world: &Shared, watch: bool) -> Backend<FakeConnector> {
+    let mut b = backend(world);
+    world.borrow_mut().outputs.push_back(commit_out(watch));
+    let out = b.send_key(&KeyEvent::new(Key::Enter));
+    assert_eq!(out.committed.as_deref(), Some("確定"));
+    b
+}
+
+fn backspaces_sent(world: &Shared) -> usize {
+    world
+        .borrow()
+        .send_params
+        .iter()
+        .filter(|p| p["key"]["kind"] == "backspace")
+        .count()
+}
+
+#[test]
+fn a_backspace_right_after_a_watched_commit_is_told_once() {
+    let world = new_world();
+    let mut b = after_commit(&world, true);
+    let backspace = KeyEvent::new(Key::Backspace);
+    assert!(!b.test_key(&backspace), "Backspace は、アプリに渡す");
+    assert_eq!(backspaces_sent(&world), 1);
+    // TestKeyDown が、もう一度呼ばれても、知らせは 1 回
+    assert!(!b.test_key(&backspace));
+    assert_eq!(backspaces_sent(&world), 1);
+}
+
+#[test]
+fn without_the_flag_nothing_is_told() {
+    let world = new_world();
+    let mut b = after_commit(&world, false);
+    assert!(!b.test_key(&KeyEvent::new(Key::Backspace)));
+    assert_eq!(backspaces_sent(&world), 0);
+}
+
+#[test]
+fn another_key_a_pause_or_modifiers_end_the_watch() {
+    let backspace = KeyEvent::new(Key::Backspace);
+    // 別のキーが先に来た
+    let world = new_world();
+    let mut b = after_commit(&world, true);
+    b.test_key(&KeyEvent::new(Key::Left));
+    b.test_key(&backspace);
+    assert_eq!(backspaces_sent(&world), 0);
+    // 10 秒より後
+    let world = new_world();
+    let mut b = after_commit(&world, true);
+    advance(&world, 11);
+    b.test_key(&backspace);
+    assert_eq!(backspaces_sent(&world), 0);
+    // 修飾キーつき
+    let world = new_world();
+    let mut b = after_commit(&world, true);
+    let ctrl = KeyEvent::with(
+        Key::Backspace,
+        Modifiers {
+            ctrl: true,
+            ..Modifiers::default()
+        },
+    );
+    b.test_key(&ctrl);
+    b.test_key(&backspace);
+    assert_eq!(backspaces_sent(&world), 0);
+    // reset(フォーカスが外れたなど)
+    let world = new_world();
+    let mut b = after_commit(&world, true);
+    b.reset();
+    b.test_key(&backspace);
+    assert_eq!(backspaces_sent(&world), 0);
+}
+
+#[test]
+fn a_watched_commit_that_keeps_composing_does_not_watch() {
+    let world = new_world();
+    let mut b = backend(&world);
+    world.borrow_mut().outputs.push_back(json!({
+        "consumed": true,
+        "committed": "確定",
+        "preedit": {"text": "あ", "cursor": 1, "state": "input"},
+        "watch_backspace": true
+    }));
+    b.send_key(&key('a'));
+    // 入力中の Backspace は、ふつうに、サーバーが受け取る(この旗とは関係ない)
+    advance(&world, 0);
+    assert!(b.watch_backspace.is_none());
 }
