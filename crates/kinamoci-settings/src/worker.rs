@@ -1,6 +1,6 @@
 //! 管理用パイプを話す専用のスレッド。**パイプの呼び出しは、画面のスレッドでは、しない**(`docs/ipc.md`)。
 //!
-//! - 画面からは、`Command` を送る(`Save`: 設定を書く、`SaveLearning`: 学習のオン・オフも書く、`ClearLearning`: 学習を全部消す、`Restart`: エンジンの再起動、`Quit`: 終わる)
+//! - 画面からは、`Command` を送る(`Save`: 設定を書く、`SaveLearning`: 学習のオン・オフも書く、`ClearLearning`: 学習を全部消す、`ClearTypoLog`: 打ち間違いの記録を全部消す、`Restart`: エンジンの再起動、`Quit`: 終わる)
 //! - 画面へは、`Event` を、`emit` で返す(画面のスレッドに渡すのは、呼ぶ側)
 //! - `Save` は、200 ミリ秒まとめる(続けて来たら、最後の 1 つだけ書く)。書いたあと、必ず `ReloadSettings` を送る(`docs/settings.md`)
 //! - `GetStatus` は、2 秒ごと。つながっていなければ、そのたびにつなぎ直す。サーバーが止まっていても、設定ファイルは書く
@@ -27,6 +27,8 @@ pub enum Command {
     SaveLearning(Settings),
     /// 学習(覚えた語とつながり)を、サーバーに全部忘れさせる
     ClearLearning,
+    /// 打ち間違いの記録を、サーバーに全部消させる
+    ClearTypoLog,
     /// エンジンを再起動する(`Shutdown`。次のキー入力で、DLL がサーバーを起動し直す)
     Restart,
     /// 溜まっている保存を済ませて、終わる
@@ -265,6 +267,27 @@ impl<T: Read + Write> Worker<T> {
         }
     }
 
+    fn clear_typo_log(&mut self) -> SaveOutcome {
+        let outcome = |note: String, failed| SaveOutcome {
+            note,
+            failed,
+            warnings: None,
+        };
+        let Some(client) = self.client() else {
+            return outcome(
+                "サーバーが停止中なので、打ち間違いの記録を消せませんでした".into(),
+                true,
+            );
+        };
+        match client.clear_typo_log() {
+            Ok(()) => outcome("打ち間違いの記録を消しました".into(), false),
+            Err(e) => {
+                self.note_error(&e);
+                outcome(format!("打ち間違いの記録を消せませんでした: {e}"), true)
+            }
+        }
+    }
+
     fn restart(&mut self) -> SaveOutcome {
         let Some(client) = self.client() else {
             return SaveOutcome {
@@ -328,6 +351,11 @@ impl<T: Read + Write> Worker<T> {
                 }
                 Ok(Command::ClearLearning) => {
                     let outcome = self.clear_learning();
+                    emit(Event::Saved(outcome));
+                    next_poll = Instant::now();
+                }
+                Ok(Command::ClearTypoLog) => {
+                    let outcome = self.clear_typo_log();
                     emit(Event::Saved(outcome));
                     next_poll = Instant::now();
                 }
@@ -474,6 +502,14 @@ mod tests {
             (&1.into(), &2.into())
         );
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn 停止中は打ち間違いの記録を消せないと返す() {
+        let mut worker = stopped_worker(temp_path("clear-typo"));
+        let outcome = worker.clear_typo_log();
+        assert!(outcome.failed);
+        assert!(outcome.note.contains("打ち間違いの記録"));
     }
 
     #[test]
