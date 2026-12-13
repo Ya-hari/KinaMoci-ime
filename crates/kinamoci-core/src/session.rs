@@ -1096,6 +1096,12 @@ impl Session {
         }
     }
 
+    /// 打ち間違いを直して確定した直後で、次のキーが Backspace なら記録するか。
+    /// そうなら、サーバーは、DLL に「次の Backspace を知らせて」と伝える(それ以外のときは、伝えない)。
+    pub fn watching_backspace(&self) -> bool {
+        self.after_fix.is_some() && matches!(self.state, State::Direct)
+    }
+
     /// 溜めた記録を受け取る(受け取ると、なくなる)。
     pub fn take_typo_events(&mut self) -> Vec<TypoEvent> {
         std::mem::take(&mut self.typo_events)
@@ -3796,7 +3802,9 @@ mod tests {
         let engine = mini();
         let mut s = recording_session(false);
         fixed_and_committed(&mut s, &engine);
+        assert!(s.watching_backspace());
         let out = key(&mut s, Key::Backspace, Some(&engine));
+        assert!(!s.watching_backspace());
         // 答えは今までどおり(アプリに渡す)
         assert!(!out.consumed);
         let events = s.take_typo_events();
@@ -3831,6 +3839,7 @@ mod tests {
         let mut s = recording_session(false);
         type_str(&mut s, "kyouhaiitenkidesune", Some(&engine));
         key(&mut s, Key::Enter, Some(&engine));
+        assert!(!s.watching_backspace());
         key(&mut s, Key::Backspace, Some(&engine));
         assert!(s.take_typo_events().is_empty());
     }
