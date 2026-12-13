@@ -98,6 +98,11 @@ fn dispatch(state: &ServerState, hello_done: &mut bool, message: &RequestMessage
             log!("learning cleared");
             reply(ResponseMessage::ok(id, json!({})))
         }
+        Request::ClearTypoLog => {
+            state.clear_typo_log();
+            log!("typo log cleared");
+            reply(ResponseMessage::ok(id, json!({})))
+        }
         Request::ListUserWords => reply(ResponseMessage::ok(
             id,
             serde_json::to_value(UserWordList {

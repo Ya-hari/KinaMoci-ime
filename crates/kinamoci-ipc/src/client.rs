@@ -218,6 +218,11 @@ impl<T: Read + Write> ControlClient<T> {
         self.call(&Request::ClearLearning).map(|_| ())
     }
 
+    /// 打ち間違いの記録を、全部消させる。
+    pub fn clear_typo_log(&mut self) -> Result<(), ClientError> {
+        self.call(&Request::ClearTypoLog).map(|_| ())
+    }
+
     /// ユーザー辞書の一覧(登録の古い順)。
     pub fn list_user_words(&mut self) -> Result<Vec<UserWordInfo>, ClientError> {
         let list: UserWordList = self.call_typed(&Request::ListUserWords)?;

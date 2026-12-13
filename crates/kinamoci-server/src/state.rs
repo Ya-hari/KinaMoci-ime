@@ -64,6 +64,8 @@ pub struct ServerState {
     learning_path: Mutex<Option<PathBuf>>,
     /// 最後に保存した(または読み込んだ)ときの学習の世代
     saved_generation: Mutex<u64>,
+    /// 打ち間違いの記録の保存先(`None` なら、保存しない)。追記と削除が重ならないよう、ロックしたまま書く
+    typo_log_path: Mutex<Option<PathBuf>>,
     /// ユーザー辞書(全部の Session と、変換器で共有する)
     user_dictionary: SharedUserDictionary,
     /// ユーザー辞書の保存先(`None` なら、保存しない)
@@ -127,6 +129,7 @@ impl ServerState {
             learning: Arc::new(RwLock::new(Learning::new())),
             learning_path: Mutex::new(None),
             saved_generation: Mutex::new(0),
+            typo_log_path: Mutex::new(None),
             user_dictionary: Arc::new(RwLock::new(UserDictionary::new())),
             user_dictionary_path: Mutex::new(None),
         }
@@ -326,6 +329,51 @@ impl ServerState {
     pub fn clear_learning(&self) {
         learning::write(&self.learning).clear();
         self.save_learning();
+    }
+
+    /// 打ち間違いの記録の保存先を決める(`None` のままなら、記録しない)。
+    pub fn set_typo_log_path(&self, path: PathBuf) {
+        *self.typo_log_path.lock().unwrap_or_else(|e| e.into_inner()) = Some(path);
+    }
+
+    /// 打ち間違いを記録する設定か(`typo_record.enabled`。既定はオフ)。
+    pub fn typo_record_enabled(&self) -> bool {
+        self.inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .loaded
+            .settings
+            .typo_record
+            .enabled
+    }
+
+    /// 打ち間違いの記録を、ファイルに足す。設定がオフのとき・保存先がないときは、何もしない。
+    pub fn record_typo_events(&self, events: &[kinamoci_core::typo_event::TypoEvent]) {
+        if events.is_empty() || !self.typo_record_enabled() {
+            return;
+        }
+        let guard = self.typo_log_path.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(path) = guard.as_ref() else {
+            return;
+        };
+        let date = kinamoci_ipc::timefmt::format_utc_rfc3339(
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_secs()),
+        );
+        if let Err(e) = crate::typo_store::append(path, &date[..10], events) {
+            crate::log!("typo log: cannot write ({e})");
+        }
+    }
+
+    /// 打ち間違いの記録を、全部消す。
+    pub fn clear_typo_log(&self) {
+        let guard = self.typo_log_path.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(path) = guard.as_ref()
+            && let Err(e) = crate::typo_store::clear(path)
+        {
+            crate::log!("typo log: cannot delete ({e})");
+        }
     }
 
     /// 学習の世代(変わったかの見張り用)。

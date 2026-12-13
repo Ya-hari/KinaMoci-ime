@@ -313,6 +313,8 @@ impl ImeConnection {
                     s.set_space_width(to_space_width(conversion.space_width));
                     s.set_prediction(conversion.prediction);
                     s.set_typo_absorption(conversion.typo_absorption);
+                    // 打ち間違いの記録: 設定がオンのときだけ。パスワード欄などでは、Session が溜めない
+                    s.set_typo_record(state.typo_record_enabled());
                     // 学習: オンなら、共有の学習を渡す。パスワード欄などでは、覚えない
                     s.set_learning(state.learning_for_session());
                     s.set_no_learning(params.no_learning);
@@ -324,6 +326,7 @@ impl ImeConnection {
                     let out = s.send_key(&to_core_event(&params), engine.as_deref());
                     let toggled = params.key == ime::Key::ToggleMode && out.consumed;
                     let register = s.take_register();
+                    state.record_typo_events(&s.take_typo_events());
                     let mut wire = reply_of(s, out, &look);
                     if let Some(request) = register {
                         wire.notice = handle_register(state, &request);
@@ -344,7 +347,9 @@ impl ImeConnection {
             },
             Request::Commit(SessionParams { session }) => match self.sessions.get_mut(&session) {
                 Some(s) => {
+                    s.set_typo_record(state.typo_record_enabled());
                     let out = s.commit();
+                    state.record_typo_events(&s.take_typo_events());
                     ok(id, &reply_of(s, out, &state.window_look()))
                 }
                 None => unknown_session(id, session),

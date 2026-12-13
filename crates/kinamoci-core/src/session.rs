@@ -18,6 +18,7 @@ use crate::live::{self, LiveClause, LiveConversion};
 use crate::predict;
 use crate::romaji::{Composer, RomajiTable};
 use crate::typo::TypoCorrector;
+use crate::typo_event::{self, TypoEvent, TypoEventKind};
 use crate::{Conversion, Converter};
 
 /// 変換の候補として、変換器に求める件数(N-best)。
@@ -1043,6 +1044,12 @@ pub struct Session {
     corrected: bool,
     /// 直した読みで変換に入ったときの、打ったとおりの読み(入力に戻るときに使う)
     typed_reading: Option<String>,
+    /// 直した読みで変換に入ったときの、打ったローマ字(打ち間違いの記録に使う)
+    typed_raw: Option<String>,
+    /// 打ち間違いを記録するか(設定の `typo_record.enabled`)
+    typo_record: bool,
+    /// 溜めた記録。サーバーが、キーごとに `take_typo_events` で取り出す
+    typo_events: Vec<TypoEvent>,
 }
 
 /// ユーザー辞書への登録の頼み(Ctrl+F7)。
@@ -1071,7 +1078,46 @@ impl Session {
             typo: None,
             corrected: false,
             typed_reading: None,
+            typed_raw: None,
+            typo_record: false,
+            typo_events: Vec::new(),
         }
+    }
+
+    /// 打ち間違いの記録を溜めるか(既定はオフ)。オフにすると、溜めたものも捨てる。
+    pub fn set_typo_record(&mut self, enabled: bool) {
+        self.typo_record = enabled;
+        if !enabled {
+            self.typo_events.clear();
+        }
+    }
+
+    /// 溜めた記録を受け取る(受け取ると、なくなる)。
+    pub fn take_typo_events(&mut self) -> Vec<TypoEvent> {
+        std::mem::take(&mut self.typo_events)
+    }
+
+    /// 記録を 1 件溜める。オフのとき、覚えない場所(パスワードの欄など)のとき、記録してはいけない入力のときは、何もしない。
+    fn record_typo_event(
+        &mut self,
+        kind: TypoEventKind,
+        typed: &str,
+        reading: &str,
+        surface: &str,
+    ) {
+        if !self.typo_record
+            || self.no_learning
+            || self.typo_events.len() >= typo_event::MAX_PENDING
+            || !typo_event::recordable(typed, reading, surface)
+        {
+            return;
+        }
+        self.typo_events.push(TypoEvent {
+            kind,
+            typed: typed.to_string(),
+            reading: reading.to_string(),
+            surface: surface.to_string(),
+        });
     }
 
     /// 打ち間違いを直して変換するか。
@@ -1562,12 +1608,23 @@ impl Session {
             Action::CommitSelected | Action::CommitSelectedSwallow => self.commit_now(),
             Action::BackToInput => {
                 if let State::Converting { clauses, .. } = &self.state {
+                    // 直した変換を、打ったとおりに戻した: 記録する(直しが外れだった印)
+                    if self.corrected {
+                        let typed = self.typed_raw.clone().unwrap_or_default();
+                        let reading: String = clauses.iter().map(|c| c.reading.as_str()).collect();
+                        let surface: String = clauses.iter().map(Clause::surface).collect();
+                        self.record_typo_event(TypoEventKind::Reverted, &typed, &reading, &surface);
+                    }
+                    let State::Converting { clauses, .. } = &self.state else {
+                        unreachable!("上で確かめた")
+                    };
                     // 打ち間違いを直して変換していたら、打ったとおりの読みに戻る(選び直せる)
                     let reading: String = match self.typed_reading.take() {
                         Some(typed) => typed,
                         None => clauses.iter().map(|c| c.reading.as_str()).collect(),
                     };
                     self.corrected = false;
+                    self.typed_raw = None;
                     let buffer = InputBuffer::from_reading(Arc::clone(&self.table), &reading);
                     self.state = State::Input(buffer);
                 }
@@ -1601,6 +1658,9 @@ impl Session {
         let reading = buffer.reading();
         // 打ち間違いを直した読みで変換するとき: 打ったとおりの読み
         let typed = (!buffer.fix.is_empty()).then(|| buffer.reading_typed());
+        let typed_raw: Option<String> = typed
+            .is_some()
+            .then(|| buffer.raw.iter().collect::<String>());
         match engine {
             Some(converter) => {
                 let (mut clauses, focus) = if self.live.options.enabled {
@@ -1632,6 +1692,7 @@ impl Session {
                 }
                 self.corrected = typed.is_some();
                 self.typed_reading = typed;
+                self.typed_raw = typed_raw;
                 self.live.clear();
                 self.suggest.clear();
                 self.state = State::Converting { clauses, focus };
@@ -1730,9 +1791,36 @@ impl Session {
                 Some(clauses.iter().map(Clause::surface).collect())
             }
         };
+        // 打ち間違いを直した読みで確定した: 記録する(打ったとおりの読みのまま確定したときは、直しを使っていない)
+        if let Some(text) = &committed {
+            let fixed = match &self.state {
+                State::Converting { clauses, .. } if self.corrected => Some((
+                    self.typed_raw.clone().unwrap_or_default(),
+                    clauses
+                        .iter()
+                        .map(|c| c.reading.as_str())
+                        .collect::<String>(),
+                )),
+                State::Input(buffer)
+                    if !buffer.fix.is_empty()
+                        && self.suggest.selected_text().is_none()
+                        && !self.live.shown.is_empty() =>
+                {
+                    Some((buffer.raw.iter().collect(), buffer.reading()))
+                }
+                _ => None,
+            };
+            if let Some((typed, reading)) = fixed {
+                // 打ったとおりのかなを選んで確定したなら、直しは外れ(直さなかったのと同じ)
+                if self.typed_reading.as_deref() != Some(text.as_str()) {
+                    self.record_typo_event(TypoEventKind::Fixed, &typed, &reading, text);
+                }
+            }
+        }
         self.state = State::Direct;
         self.corrected = false;
         self.typed_reading = None;
+        self.typed_raw = None;
         self.live.clear();
         self.suggest.clear();
         self.record_learning(&records);
@@ -1783,6 +1871,9 @@ impl Session {
     /// 確定せずに、状態を捨てる(アプリの側が、入力中の文字列を終わらせたとき)。
     pub fn reset(&mut self) {
         self.state = State::Direct;
+        self.corrected = false;
+        self.typed_reading = None;
+        self.typed_raw = None;
         self.live.clear();
         self.suggest.clear();
     }
@@ -3570,5 +3661,103 @@ mod tests {
             out.committed.as_deref().map(|c| c.to_string()),
             Some(shown.trim_end_matches('ｋ').to_string())
         );
+    }
+
+    // 打ち間違いの記録(設定 typo_record.enabled。既定はオフ)
+
+    fn recording_session(live: bool) -> Session {
+        let mut s = typo_session(live);
+        s.set_typo_record(true);
+        s
+    }
+
+    #[test]
+    fn nothing_is_recorded_unless_the_setting_is_on() {
+        let engine = mini();
+        let mut s = typo_session(false);
+        type_str(&mut s, TYPO, Some(&engine));
+        key(&mut s, Key::Space, Some(&engine));
+        key(&mut s, Key::Enter, Some(&engine));
+        assert!(s.take_typo_events().is_empty());
+    }
+
+    #[test]
+    fn a_committed_fix_is_recorded_with_typed_reading_and_text() {
+        let engine = mini();
+        let mut s = recording_session(false);
+        type_str(&mut s, TYPO, Some(&engine));
+        key(&mut s, Key::Space, Some(&engine));
+        key(&mut s, Key::Enter, Some(&engine));
+        let events = s.take_typo_events();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].kind, TypoEventKind::Fixed);
+        assert_eq!(events[0].typed, TYPO);
+        assert_eq!(events[0].surface, FIXED);
+        assert_eq!(events[0].reading, "きょうはいいてんき");
+        // 取り出すと、なくなる
+        assert!(s.take_typo_events().is_empty());
+    }
+
+    #[test]
+    fn a_fix_committed_from_live_conversion_is_recorded() {
+        let engine = mini();
+        let mut s = recording_session(true);
+        type_str(&mut s, TYPO, Some(&engine));
+        key(&mut s, Key::Enter, Some(&engine));
+        let events = s.take_typo_events();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].typed, TYPO);
+        assert_eq!(events[0].surface, FIXED);
+    }
+
+    #[test]
+    fn going_back_to_what_was_typed_is_recorded_once() {
+        let engine = mini();
+        let mut s = recording_session(false);
+        type_str(&mut s, TYPO, Some(&engine));
+        key(&mut s, Key::Space, Some(&engine));
+        key(&mut s, Key::Escape, Some(&engine));
+        let events = s.take_typo_events();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].kind, TypoEventKind::Reverted);
+        assert_eq!(events[0].typed, TYPO);
+        assert_eq!(events[0].surface, FIXED);
+        // 打ったとおりに戻したあとの確定は、直しを使っていないので、記録しない
+        key(&mut s, Key::Space, Some(&engine));
+        key(&mut s, Key::Enter, Some(&engine));
+        assert!(s.take_typo_events().is_empty());
+    }
+
+    #[test]
+    fn typing_correctly_records_nothing() {
+        let engine = mini();
+        let mut s = recording_session(true);
+        type_str(&mut s, "kyouhaiitenkidesune", Some(&engine));
+        key(&mut s, Key::Enter, Some(&engine));
+        assert!(s.take_typo_events().is_empty());
+    }
+
+    #[test]
+    fn nothing_is_recorded_where_nothing_is_learned() {
+        let engine = mini();
+        let mut s = recording_session(false);
+        s.set_no_learning(true);
+        type_str(&mut s, TYPO, Some(&engine));
+        key(&mut s, Key::Space, Some(&engine));
+        key(&mut s, Key::Escape, Some(&engine));
+        key(&mut s, Key::Space, Some(&engine));
+        key(&mut s, Key::Enter, Some(&engine));
+        assert!(s.take_typo_events().is_empty());
+    }
+
+    #[test]
+    fn turning_the_setting_off_drops_what_was_waiting() {
+        let engine = mini();
+        let mut s = recording_session(false);
+        type_str(&mut s, TYPO, Some(&engine));
+        key(&mut s, Key::Space, Some(&engine));
+        key(&mut s, Key::Enter, Some(&engine));
+        s.set_typo_record(false);
+        assert!(s.take_typo_events().is_empty());
     }
 }
