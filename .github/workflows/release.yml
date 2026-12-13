@@ -28,12 +28,28 @@ jobs:
       release_created: ${{ steps.release.outputs.release_created }}
       tag_name: ${{ steps.release.outputs.tag_name }}
       version: ${{ steps.release.outputs.version }}
+    env:
+      APP_ID: ${{ secrets.KINAMOCI_APP_ID }}
     steps:
+      # GitHub App「KinaMoci」の鍵で、トークンを作る。このトークンで作った PR は、CI が承認待ちにならない(docs/release.md)。
+      # 鍵がない・使えないときは、次の手順で、RELEASE_PLEASE_TOKEN、なければ GITHUB_TOKEN に戻る
+      - name: GitHub App のトークンを作る
+        id: app
+        if: ${{ env.APP_ID != '' }}
+        continue-on-error: true
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          app-id: ${{ secrets.KINAMOCI_APP_ID }}
+          private-key: ${{ secrets.KINAMOCI_APP_PRIVATE_KEY }}
+      - name: App のトークンを作れなかったので、今のトークンで続ける
+        if: ${{ steps.app.outcome == 'failure' }}
+        run: echo "::warning::GitHub App のトークンを作れませんでした(鍵が違う・App が入っていない、など)。GITHUB_TOKEN で続けます。リリース PR の CI は、承認待ちになります"
       - uses: googleapis/release-please-action@45996ed1f6d02564a971a2fa1b5860e934307cf7 # v5.0.0
         id: release
         with:
-          # 既定のトークンで作った PR の CI は承認待ちになる。個人のトークンがあれば、そのまま動く(docs/release.md)
-          token: ${{ secrets.RELEASE_PLEASE_TOKEN || github.token }}
+          # App のトークン → RELEASE_PLEASE_TOKEN → GITHUB_TOKEN の順に使う。
+          # GITHUB_TOKEN で作った PR の CI は承認待ちになる(docs/release.md)
+          token: ${{ steps.app.outputs.token || secrets.RELEASE_PLEASE_TOKEN || github.token }}
 
   package:
     needs: release-please
