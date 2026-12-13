@@ -24,7 +24,18 @@ jobs:
     permissions:
       contents: read
       pull-requests: write
+    env:
+      APP_ID: ${{ secrets.KINAMOCI_APP_ID }}
     steps:
+      # GitHub App「KinaMoci」の鍵があれば、そのトークンで本文を書く。なければ、GITHUB_TOKEN(docs/release.md)
+      - name: GitHub App のトークンを作る
+        id: app
+        if: ${{ env.APP_ID != '' }}
+        continue-on-error: true
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          app-id: ${{ secrets.KINAMOCI_APP_ID }}
+          private-key: ${{ secrets.KINAMOCI_APP_PRIVATE_KEY }}
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: main
@@ -32,7 +43,7 @@ jobs:
       - name: リリース PR を探す
         id: find
         env:
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ steps.app.outputs.token || github.token }}
           GH_REPO: ${{ github.repository }}
           INPUT_PR: ${{ inputs.pr }}
         run: |
@@ -56,7 +67,7 @@ jobs:
       - name: 説明文を作って、リリース PR の本文に書く
         if: steps.find.outputs.pr != ''
         env:
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ steps.app.outputs.token || github.token }}
           GH_REPO: ${{ github.repository }}
           PR: ${{ steps.find.outputs.pr }}
           VERSION: ${{ steps.find.outputs.version }}
