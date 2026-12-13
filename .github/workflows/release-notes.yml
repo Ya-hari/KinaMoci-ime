@@ -1,0 +1,83 @@
+# リリース PR の本文に、リリースの説明文の下書きを書き込む。説明は docs/release.md。
+# いまは、手で実行するだけ(workflow_dispatch)。試して問題がなければ、main への push でも動かす。
+# 元になるものは docs/release-notes/。GitHub への書き込みは、リリース PR の本文だけ。
+name: Release notes draft
+
+on:
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: 'リリース PR の番号(省くと、release-please のブランチの PR)'
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-notes
+  cancel-in-progress: false
+
+jobs:
+  draft:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write
+    env:
+      APP_ID: ${{ secrets.KINAMOCI_APP_ID }}
+    steps:
+      # GitHub App「KinaMoci」の鍵があれば、そのトークンで本文を書く。なければ、GITHUB_TOKEN(docs/release.md)
+      - name: GitHub App のトークンを作る
+        id: app
+        if: ${{ env.APP_ID != '' }}
+        continue-on-error: true
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          app-id: ${{ secrets.KINAMOCI_APP_ID }}
+          private-key: ${{ secrets.KINAMOCI_APP_PRIVATE_KEY }}
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          persist-credentials: false
+      - name: リリース PR を探す
+        id: find
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token || github.token }}
+          GH_REPO: ${{ github.repository }}
+          INPUT_PR: ${{ inputs.pr }}
+        run: |
+          pr="$INPUT_PR"
+          if [ -z "$pr" ]; then
+            pr=$(gh pr list --head release-please--branches--main --state open --json number --jq '.[0].number // empty')
+          fi
+          if ! [[ "$pr" =~ ^[0-9]+$ ]]; then
+            echo "::notice::開いているリリース PR がありません。何もしません"
+            echo "pr=" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          title=$(gh pr view "$pr" --json title --jq .title)
+          version=$(sed -nE 's/^chore\(main\): release ([0-9]+\.[0-9]+\.[0-9]+)$/\1/p' <<<"$title")
+          if [ -z "$version" ]; then
+            echo "::error::#$pr の題から、版を読めません: $title"
+            exit 1
+          fi
+          echo "pr=$pr" >> "$GITHUB_OUTPUT"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - name: 説明文を作って、リリース PR の本文に書く
+        if: steps.find.outputs.pr != ''
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token || github.token }}
+          GH_REPO: ${{ github.repository }}
+          PR: ${{ steps.find.outputs.pr }}
+          VERSION: ${{ steps.find.outputs.version }}
+        run: |
+          scripts/release/build-notes.sh "$VERSION" > "$RUNNER_TEMP/notes.md"
+          gh pr view "$PR" --json body --jq .body > "$RUNNER_TEMP/body.md"
+          scripts/release/put-notes.sh "$RUNNER_TEMP/body.md" "$RUNNER_TEMP/notes.md" > "$RUNNER_TEMP/body-new.md"
+          if cmp -s "$RUNNER_TEMP/body.md" "$RUNNER_TEMP/body-new.md"; then
+            echo "本文は変わりません"
+          else
+            gh pr edit "$PR" --body-file "$RUNNER_TEMP/body-new.md"
+            echo "#$PR の本文に、$VERSION の説明文の下書きを書きました"
+          fi
