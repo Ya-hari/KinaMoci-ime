@@ -1,7 +1,7 @@
 //! 解除の画面。上に今の段階、進み具合、下に記録の欄。中身は `uninstall::Screen`。
 //!
-//! 最初に「解除する・やめる」と「学習の記録とユーザー辞書も消す」を聞く。解除(スクリプト)は別のスレッドで動かし、
-//! 「解除する」を押したら始める。画面を作れないときは、聞かずに解除する(学習の記録とユーザー辞書は残す)。
+//! 最初に「解除する・やめる」と「学習の記録・打ち間違いの記録・ユーザー辞書も消す」を聞く。解除(スクリプト)は別のスレッドで動かし、
+//! 「解除する」を押したら始める。画面を作れないときは、聞かずに解除する(学習の記録・打ち間違いの記録・ユーザー辞書は残す)。
 //! 始めたあとで画面が落ちても、解除は最後まで行って、結果をメッセージで出す。
 
 use std::cell::RefCell;
@@ -67,7 +67,7 @@ pub fn run(root: PathBuf, english: bool) -> i32 {
         },
         // 聞く画面が出たのに始めていない = やめた。何も変更しない
         None if flags.asked.load(Ordering::SeqCst) => return 0,
-        // 画面が出せなかったので、聞かずに解除する(学習の記録とユーザー辞書は残す)
+        // 画面が出せなかったので、聞かずに解除する(学習の記録・打ち間違いの記録・ユーザー辞書は残す)
         None => uninstall::uninstall(&root, english, false, |_| {}),
     };
     let received = flags.received.load(Ordering::SeqCst);
@@ -171,7 +171,7 @@ struct UninstallView {
     flags: Arc<Flags>,
     /// 始める前だけ、ある
     pending: Option<Pending>,
-    /// 学習の記録とユーザー辞書も消す(既定はオフ)
+    /// 学習の記録・打ち間違いの記録・ユーザー辞書も消す(既定はオフ)
     remove_data: bool,
     scroll: ScrollHandle,
 }
@@ -269,8 +269,8 @@ impl UninstallView {
             .child(
                 Checkbox::new("remove-data")
                     .label(text(
-                        "学習の記録とユーザー辞書も消す",
-                        "Also delete the learning data and user dictionary",
+                        "学習の記録・打ち間違いの記録・ユーザー辞書も消す",
+                        "Also delete the learning data, typo log and user dictionary",
                     ))
                     .checked(self.remove_data)
                     .on_click(cx.listener(|view, checked: &bool, _, cx| {
@@ -284,8 +284,8 @@ impl UninstallView {
                     .text_size(px(12.))
                     .text_color(theme::text_sub())
                     .child(text(
-                        "設定は残ります。消した学習の記録とユーザー辞書は、元に戻せません。",
-                        "Your settings are kept. Deleted learning data and words cannot be restored.",
+                        "設定は残ります。消した記録とユーザー辞書は、元に戻せません。",
+                        "Your settings are kept. Deleted records and words cannot be restored.",
                     )),
             )
             .child(
