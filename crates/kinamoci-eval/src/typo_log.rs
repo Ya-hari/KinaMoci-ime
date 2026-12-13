@@ -3,7 +3,7 @@
 //!
 //! 記録にある「表記」は、IME が出したもので、**本当に打ちたかった文ではない**。そこで、書き出した行は「見直す材料」にする:
 //! - `fixed`(直して確定した): ふつうの行にする。タグは `from-log,fixed`、メモは「要確認」と日付
-//! - `reverted`(直したのを、打ったとおりに戻した): **コメントの行**(`#? ` で始まる)にする。直しが外れだったので、
+//! - `reverted`(直したのを、打ったとおりに戻した)と `backspaced`(確定の直後に Backspace で消した): **コメントの行**(`#? ` で始まる)にする。直しが外れだったので、
 //!   読みと正解は、本人が書く。IME の直しは、メモに残す。書いたら、行頭の `#? ` を消す
 //! - 同じ打ち間違い(`typed` と表記が同じ)は、1 行にまとめる
 //!
@@ -73,7 +73,7 @@ pub fn export(log: &str) -> Result<Export, Box<dyn Error>> {
             skipped += 1;
             continue;
         };
-        if !matches!(r.kind, "fixed" | "reverted") {
+        if !matches!(r.kind, "fixed" | "reverted" | "backspaced") {
             skipped += 1;
             continue;
         }
@@ -88,8 +88,8 @@ pub fn export(log: &str) -> Result<Export, Box<dyn Error>> {
             ));
         } else {
             reverted.push(format!(
-                "#? {}\t\t\tfrom-log,reverted\t要確認 {} IMEの直し: {} → {}(読みと正解を書いて、行頭の「#? 」を消す)",
-                r.typed, r.date, r.reading, r.surface
+                "#? {}\t\t\tfrom-log,{}\t要確認 {} IMEの直し: {} → {}(読みと正解を書いて、行頭の「#? 」を消す)",
+                r.typed, r.kind, r.date, r.reading, r.surface
             ));
         }
     }
@@ -116,12 +116,14 @@ mod tests {
 2026-12-13\tfixed\tkyouhaiitwnki\tきょうはいいてんき\t今日はいい天気\n\
 2026-12-14\tfixed\tkyouhaiitwnki\tきょうはいいてんき\t今日はいい天気\n\
 2026-12-14\treverted\tgskuwei\tがくせい\t学生\n\
+2026-12-15\tbackspaced\tgakuwsi\tがくうぃ\tがくうぃ\n\
 broken line\n";
 
     #[test]
     fn fixed_rows_become_test_cases_and_reverted_ones_wait_for_review() {
         let e = export(LOG).unwrap();
-        assert_eq!((e.records, e.rows, e.to_review, e.skipped), (3, 1, 1, 1));
+        assert_eq!((e.records, e.rows, e.to_review, e.skipped), (4, 1, 2, 1));
+        assert!(e.text.contains("from-log,backspaced"));
         // 書き出したものは、そのまま打ち間違いのテストセットとして読める(見直し待ちの行は、コメントなので読まれない)
         let cases = typos::parse(&e.text, "x").unwrap();
         assert_eq!(cases.len(), 1);
@@ -149,7 +151,7 @@ broken line\n";
             })
             .collect::<Vec<_>>()
             .join("\n");
-        assert_eq!(typos::parse(&edited, "x").unwrap().len(), 2);
+        assert_eq!(typos::parse(&edited, "x").unwrap().len(), 3);
     }
 
     #[test]
