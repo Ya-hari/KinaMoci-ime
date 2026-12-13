@@ -51,6 +51,17 @@ jobs:
           # GITHUB_TOKEN で作った PR の CI は承認待ちになる(docs/release.md)
           token: ${{ steps.app.outputs.token || secrets.RELEASE_PLEASE_TOKEN || github.token }}
 
+  # リリース PR の本文に、リリースの説明文の下書きを書く(release-please が本文を作り直すので、そのたびに)。
+  # リリースができたときは、何もしない
+  notes:
+    needs: release-please
+    if: ${{ needs.release-please.result == 'success' && needs.release-please.outputs.release_created != 'true' }}
+    permissions:
+      contents: read
+      pull-requests: write
+    uses: ./.github/workflows/release-notes.yml
+    secrets: inherit
+
   package:
     needs: release-please
     if: ${{ !cancelled() && (github.event_name == 'workflow_dispatch' || needs.release-please.outputs.release_created == 'true') }}
@@ -144,6 +155,29 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.release-please.outputs.tag_name }}
         run: gh release upload "$TAG" dist/*.zip dist/*-setup.exe dist/SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --clobber
+      # マージしたリリース PR の本文にある、説明文の下書き(持ち主が読んで、マージしたもの)を、リリースの説明文にする。
+      # 下書きがなければ(印がない)、release-please の説明文のまま、次の手順で関わった人を足す。説明は docs/release.md
+      - name: リリースの説明文を、リリース PR の下書きにする
+        if: needs.release-please.outputs.release_created == 'true'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.release-please.outputs.tag_name }}
+        run: |
+          sha=$(git rev-parse HEAD)
+          pr=$(gh api "repos/$GITHUB_REPOSITORY/commits/$sha/pulls" --jq '[.[] | select(.head.ref == "release-please--branches--main")][0].number // empty')
+          if [ -z "$pr" ]; then
+            echo "::warning::このリリースのリリース PR が見つかりません。説明文は release-please のままです"
+            exit 0
+          fi
+          gh pr view "$pr" --json body --jq .body > pr-body.md
+          if ! scripts/release/take-notes.sh pr-body.md > draft.md || [ ! -s draft.md ]; then
+            echo "::warning::#$pr の本文に、説明文の下書きがありません。説明文は release-please のままです"
+            exit 0
+          fi
+          gh release edit "$TAG" --notes-file draft.md
+          echo "#$pr の下書きを、$TAG の説明文にしました"
       # 前のタグからこの版までにマージされた PR の作者を、説明文に足す。説明は docs/release.md。
       # 足せなくても、リリースは止めない(あとで手で足せる)
       - name: リリースのページに、この版に関わった人を足す
@@ -178,6 +212,31 @@ jobs:
             printf '\n---\n\n[Code signing policy(コード署名の方針)](%s)\n' "$url" >> notes.md
             gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --notes-file notes.md
           fi
+      # 公開したものを取り直して、確かめる。1 つでも合わなければ、ワークフローが赤になる
+      - name: 公開したファイルのハッシュと来歴、説明文の節を確かめる
+        if: needs.release-please.outputs.release_created == 'true'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.release-please.outputs.tag_name }}
+        run: |
+          set -euo pipefail
+          mkdir -p verify
+          gh release download "$TAG" --dir verify --clobber
+          cd verify
+          ls -l
+          tr -d '\r' < SHA256SUMS.txt | sha256sum -c -
+          for f in *.zip *-setup.exe; do
+            gh attestation verify "$f" --repo "$GITHUB_REPOSITORY"
+          done
+          cd ..
+          body=$(gh release view "$TAG" --json body --jq .body)
+          [ "$(gh release view "$TAG" --json isDraft --jq .isDraft)" = false ] || { echo "::error::下書きのままです"; exit 1; }
+          for need in '## 入れ方' 'Code signing policy'; do
+            grep -qF "$need" <<<"$body" || { echo "::error::説明文に「$need」がありません"; exit 1; }
+          done
+          echo "ハッシュ・来歴・説明文の節: OK"
       - name: 作ったものを残す(手で実行したとき)
         if: github.event_name == 'workflow_dispatch'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
