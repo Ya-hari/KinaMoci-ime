@@ -1,8 +1,8 @@
 //! 「アプリと機能」の「アンインストール」から呼ばれる、解除のモード(`--uninstall`)。設定画面の代わりに、段階・進み具合・記録の欄の
 //! 小さい画面(`uninstall_window.rs`)を出す。ここは、画面の部品に依存しない処理。
 //!
-//! 画面は、始める前に「解除する・やめる」と「学習の記録とユーザー辞書も消す」(既定はオフ)を聞く。画面を作れなければ、
-//! 聞かずに解除して、学習の記録とユーザー辞書は残す。
+//! 画面は、始める前に「解除する・やめる」と「学習の記録・打ち間違いの記録・ユーザー辞書も消す」(既定はオフ)を聞く。画面を作れなければ、
+//! 聞かずに解除して、学習の記録・打ち間違いの記録・ユーザー辞書は残す。
 //!
 //! 流れ:
 //! 1. インストール先の exe(`--uninstall --lang ja|en`)は、自分を一時フォルダにコピーして起動し、すぐ終わる。
@@ -102,7 +102,7 @@ pub fn run(request: &Request) -> i32 {
 }
 
 /// 解除して、結果の文を返す。`on_line` には、スクリプトの出力が 1 行ずつ届く。
-/// `remove_data` なら、学習の記録とユーザー辞書も消す。
+/// `remove_data` なら、学習の記録・打ち間違いの記録・ユーザー辞書も消す。
 pub fn uninstall(
     root: &Path,
     english: bool,
@@ -233,8 +233,8 @@ fn log_text(report: &str, english: bool) -> Option<String> {
             "Removed from Installed apps",
         ),
         "data-removed" => (
-            "学習の記録とユーザー辞書を消しました",
-            "Deleted the learning data and user dictionary",
+            "学習の記録・打ち間違いの記録・ユーザー辞書を消しました",
+            "Deleted the learning data, typo log and user dictionary",
         ),
         "selected-ok" => (
             "確認: 選択中の入力方式は使えます",
@@ -615,10 +615,10 @@ fn warning_text(code: &str, english: bool) -> Option<&'static str> {
             "The KinaMoci server could not be stopped. End kinamoci-server in Task Manager."
         }
         ("datakept", false) => {
-            "学習の記録かユーザー辞書を消せませんでした。%LOCALAPPDATA%\\KinaMoci\\learning フォルダと %APPDATA%\\KinaMoci\\user-dictionary.tsv を、手で消してください。"
+            "学習の記録・打ち間違いの記録・ユーザー辞書のどれかを消せませんでした。%LOCALAPPDATA%\\KinaMoci\\learning フォルダと %LOCALAPPDATA%\\KinaMoci\\typo-log フォルダと %APPDATA%\\KinaMoci\\user-dictionary.tsv を、手で消してください。"
         }
         ("datakept", true) => {
-            "The learning data or user dictionary could not be deleted. Delete the %LOCALAPPDATA%\\KinaMoci\\learning folder and %APPDATA%\\KinaMoci\\user-dictionary.tsv yourself."
+            "The learning data, typo log or user dictionary could not be deleted. Delete the %LOCALAPPDATA%\\KinaMoci\\learning folder, the %LOCALAPPDATA%\\KinaMoci\\typo-log folder and %APPDATA%\\KinaMoci\\user-dictionary.tsv yourself."
         }
         ("task", false) => {
             "ログオンのときの起動のタスクを消せませんでした。タスクスケジューラの KinaMoci フォルダから消してください。"

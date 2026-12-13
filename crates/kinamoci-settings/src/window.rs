@@ -103,6 +103,8 @@ struct SettingsView {
     font_bounds: Rc<Cell<Bounds<Pixels>>>,
     /// 学習を消すボタンを押して、確認を出しているか
     confirm_clear: bool,
+    /// 打ち間違いの記録を消すボタンを押して、確認を出しているか
+    confirm_clear_typo: bool,
     user_words: Entity<UserWordsPage>,
     /// 色の一式に反映した、(ダークか、アクセントの色)
     applied: Option<(bool, String)>,
@@ -158,6 +160,7 @@ impl SettingsView {
             font_bounds: Rc::default(),
             applied: None,
             confirm_clear: false,
+            confirm_clear_typo: false,
             status,
             note: String::new(),
             note_failed: false,
@@ -502,6 +505,51 @@ impl SettingsView {
                     .flatten(),
             )
         };
+        let c_typo_record = self.settings.typo_record.enabled;
+        // サーバーが止まっているときは、消せない
+        let can_clear_typo = self.status.engine_kind != 0;
+        let clear_typo = if self.confirm_clear_typo {
+            h_flex()
+                .gap(px(8.))
+                .child(controls::button(
+                    "typo-log-cancel",
+                    "やめる",
+                    false,
+                    Self::tap(cx, |view, cx| {
+                        view.confirm_clear_typo = false;
+                        cx.notify();
+                    }),
+                ))
+                .child(controls::button(
+                    "typo-log-confirm",
+                    "全部消す",
+                    true,
+                    can_clear_typo
+                        .then(|| {
+                            Self::tap(cx, |view, cx| {
+                                view.confirm_clear_typo = false;
+                                let _ = view.commands.send(Command::ClearTypoLog);
+                                cx.notify();
+                            })
+                        })
+                        .flatten(),
+                ))
+                .into_any_element()
+        } else {
+            controls::button(
+                "typo-log-clear",
+                "消去…",
+                false,
+                can_clear_typo
+                    .then(|| {
+                        Self::tap(cx, |view, cx| {
+                            view.confirm_clear_typo = true;
+                            cx.notify();
+                        })
+                    })
+                    .flatten(),
+            )
+        };
         vec![
             group("ライブ変換"),
             row(
@@ -547,6 +595,27 @@ impl SettingsView {
                         view.change_conversion(cx, |v| v.typo_absorption = !v.typo_absorption)
                     }),
                 ),
+            ),
+            row(
+                "打ち間違いの記録",
+                "テストセットを集めるための記録。この PC の中にだけ残ります。外には送りません。パスワード欄では記録しません",
+                controls::switch(
+                    "typo-record",
+                    c_typo_record,
+                    Self::tap(cx, |view, cx| {
+                        view.settings.typo_record.enabled = !view.settings.typo_record.enabled;
+                        view.commit(cx);
+                    }),
+                ),
+            ),
+            row(
+                "打ち間違いの記録を全部消す",
+                if self.confirm_clear_typo {
+                    "記録がすべて消えます。元には戻せません"
+                } else {
+                    "オフにしても、溜まった記録は消えません"
+                },
+                clear_typo,
             ),
             controls::notice("ここから下の機能はまだ使えません。並べた項目と値は仮の表示です。"),
             group("候補の並べ方"),
@@ -964,6 +1033,15 @@ impl SettingsView {
             .child(s.engine_text.clone())
             .when(!dictionaries.is_empty(), |bar| {
                 bar.child("·").child(format!("辞書: {dictionaries}"))
+            })
+            .when(self.settings.typo_record.enabled, |bar| {
+                bar.child("·").child(
+                    h_flex()
+                        .gap(px(6.))
+                        .text_color(theme::caution())
+                        .child(div().size(px(6.)).rounded(px(3.)).bg(theme::caution()))
+                        .child("打ち間違いを記録中"),
+                )
             })
             .child(div().flex_1())
             .child(
