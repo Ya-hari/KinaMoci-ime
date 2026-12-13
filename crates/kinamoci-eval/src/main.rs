@@ -9,6 +9,7 @@
 //! kinamoci-eval work/eval-private --lm work/lm/wiki.kmlm --lm-search --timing   # 入力ごとの変換時間(1 スレッド。文字は出さない)
 //! kinamoci-eval --oov work/corpus/wiki/aligned/oov-*.tsv  # コーパス全体の、辞書にない語を種類と字種で数える
 //! kinamoci-eval work/eval-private --lm work/lm/L4.kmlm --lm-weight 0.5 --learn   # 学習の効果と害(数字だけを出す)
+//! kinamoci-eval --export-typo-log typo-log.tsv --typo-out work/eval-private/typos/from-log.tsv   # 打ち間違いの記録から、テストセットの材料を書き出す
 //! ```
 //!
 //! テストセットの形式と指標は data/eval/README.md にある。
@@ -22,6 +23,7 @@ mod predicting;
 mod testset;
 mod timing;
 mod typing;
+mod typo_log;
 mod typo_noise;
 mod typos;
 
@@ -145,6 +147,15 @@ struct Cli {
     /// 位置引数のテストセットは、読まない。数だけを出し、打った文字や表記は出さない
     #[arg(long, value_name = "FILE")]
     typos: Option<PathBuf>,
+
+    /// 打ち間違いの記録(`%LOCALAPPDATA%\KinaMoci\typo-log\typo-log.tsv`。`docs/typo-record.md`)から、
+    /// 打ち間違いのテストセットの材料を `--typo-out` に書き出す。数だけを出し、打った文字や表記は出さない
+    #[arg(long, value_name = "FILE", requires = "typo_out")]
+    export_typo_log: Option<PathBuf>,
+
+    /// `--export-typo-log` の書き出し先。`eval-private` の下の、まだないファイルだけ(上書きしない)
+    #[arg(long, value_name = "FILE", requires = "export_typo_log")]
+    typo_out: Option<PathBuf>,
 
     /// 読みを 1 文字ずつ打ったことにして、ライブ変換の固定(長い入力の前の文節を固定する)を測る。
     /// 正解率の表は出さない。読みや表記も出さない
@@ -316,6 +327,9 @@ impl DataInfo {
 
 fn main() -> Result<(), Box<dyn Error>> {
     let cli = Cli::parse();
+    if let (Some(log), Some(out)) = (&cli.export_typo_log, &cli.typo_out) {
+        return run_export_typo_log(log, out);
+    }
     if !cli.oov.is_empty() {
         return run_oov(&cli);
     }
@@ -606,6 +620,38 @@ fn main() -> Result<(), Box<dyn Error>> {
         std::fs::write(path, serde_json::to_string_pretty(&report)? + "\n")?;
         println!("\n結果を {} に書きました", path.display());
     }
+    Ok(())
+}
+
+/// 打ち間違いの記録から、テストセットの材料を書き出す(数だけを出す)。
+fn run_export_typo_log(log: &Path, out: &Path) -> Result<(), Box<dyn Error>> {
+    // 自分の打った文字が入るので、リポジトリの管理下に書かないように、`eval-private` の下だけにする
+    if !out.components().any(|c| c.as_os_str() == "eval-private") {
+        return Err("書き出し先は、`work/eval-private/` の下(例: work/eval-private/typos/from-log.tsv)にしてください".into());
+    }
+    if out.exists() {
+        return Err(format!(
+            "{} がもうあります。上書きしません(別の名前にしてください)",
+            out.display()
+        )
+        .into());
+    }
+    let text =
+        std::fs::read_to_string(log).map_err(|e| format!("{} を読めません: {e}", log.display()))?;
+    let export = typo_log::export(&text)?;
+    if let Some(dir) = out.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    std::fs::write(out, &export.text)
+        .map_err(|e| format!("{} に書けません: {e}", out.display()))?;
+    println!(
+        "記録 {} 件 → テストの行 {}、見直してから使う行 {}(読めなかった行 {})",
+        export.records, export.rows, export.to_review, export.skipped
+    );
+    println!("書き出し先: {}", testset::display_path(out));
+    println!(
+        "見直す: `要確認` の行は、正解(expected)が IME の出した表記です。打ちたかった文と違えば、直してください"
+    );
     Ok(())
 }
 
