@@ -178,12 +178,19 @@ impl Default for Learning {
     }
 }
 
+/// 打ち間違いの記録(テストセットを作る材料。この PC の中にだけ残る。既定はオフ)。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TypoRecord {
+    pub enabled: bool,
+}
+
 /// 設定(version 1)。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Settings {
     pub appearance: Appearance,
     pub conversion: Conversion,
     pub learning: Learning,
+    pub typo_record: TypoRecord,
     /// 利用者の、アプリごとの最初の入力モード。組み込みの一覧より先に見る
     pub app_modes: Vec<AppModeRule>,
     /// どの一覧にも合わないアプリの、最初の入力モード
@@ -395,6 +402,12 @@ impl Settings {
             }
         }
         flag(
+            "typo_record.enabled",
+            &["typo_record", "enabled"],
+            &mut settings.typo_record.enabled,
+            &mut warnings,
+        );
+        flag(
             "learning.enabled",
             &["learning", "enabled"],
             &mut settings.learning.enabled,
@@ -494,6 +507,7 @@ impl Settings {
             "live_space".into(),
             serde_json::to_value(self.conversion.live_space).expect("文字列"),
         );
+        child_object(root, "typo_record").insert("enabled".into(), json!(self.typo_record.enabled));
     }
 }
 
@@ -916,6 +930,30 @@ mod tests {
         assert_eq!(loaded.settings.conversion, Conversion::default());
         let keys: Vec<&str> = loaded.warnings.iter().map(|w| w.key.as_str()).collect();
         assert_eq!(keys, ["conversion.live", "conversion.live_space"]);
+    }
+
+    #[test]
+    fn typo_record_is_off_by_default_and_round_trips() {
+        assert!(!Settings::default().typo_record.enabled);
+        let on = load_json(
+            r#"{"format":"kinamoci-settings","version":1,"typo_record":{"enabled":true}}"#,
+        );
+        assert!(on.settings.typo_record.enabled);
+        assert_eq!(
+            Settings::from_value(&on.settings.to_value()).settings,
+            on.settings
+        );
+        let bad = load_json(
+            r#"{"format":"kinamoci-settings","version":1,"typo_record":{"enabled":"yes"}}"#,
+        );
+        assert!(!bad.settings.typo_record.enabled);
+        assert_eq!(bad.warnings[0].key, "typo_record.enabled");
+        // 保存しても、ほかのキーは残る
+        let mut raw = json!({ "typo_record": { "later": 1 } });
+        let mut settings = Settings::default();
+        settings.typo_record.enabled = true;
+        settings.apply_to(&mut raw);
+        assert_eq!(raw["typo_record"], json!({ "enabled": true, "later": 1 }));
     }
 
     #[test]

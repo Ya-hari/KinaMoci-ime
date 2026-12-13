@@ -111,6 +111,12 @@ fn main() {
         state.load_learning(path);
         state.start_learning_saver();
     }
+    if let Some(path) = value_of("--typo-log")
+        .map(std::path::PathBuf::from)
+        .or_else(kinamoci_server::typo_store::default_path)
+    {
+        state.set_typo_log_path(path);
+    }
     for warning in &state.status().settings.warnings {
         log!("settings: {} {}", warning.key, warning.message);
     }

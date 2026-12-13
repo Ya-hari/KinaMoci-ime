@@ -17,6 +17,7 @@ pub mod register_window;
 pub mod resident;
 pub mod serve;
 pub mod state;
+pub mod typo_store;
 pub mod userdict_store;
 
 #[cfg(windows)]
