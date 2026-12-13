@@ -169,6 +169,8 @@ pub enum Request {
     ReloadSettings,
     /// 学習を、全部忘れる
     ClearLearning,
+    /// 打ち間違いの記録を、全部消す
+    ClearTypoLog,
     /// ユーザー辞書の一覧(登録の古い順)
     ListUserWords,
     /// ユーザー辞書に足す(同じ読みと表記があれば、品詞とメモを直して、いちばん新しい扱いにする)
@@ -280,6 +282,7 @@ impl Request {
             Request::GetEffectiveSettings => "GetEffectiveSettings",
             Request::ReloadSettings => "ReloadSettings",
             Request::ClearLearning => "ClearLearning",
+            Request::ClearTypoLog => "ClearTypoLog",
             Request::ListUserWords => "ListUserWords",
             Request::AddUserWords(_) => "AddUserWords",
             Request::UpdateUserWord(_) => "UpdateUserWord",
@@ -319,6 +322,7 @@ impl Request {
             "GetEffectiveSettings" => Ok(Request::GetEffectiveSettings),
             "ReloadSettings" => Ok(Request::ReloadSettings),
             "ClearLearning" => Ok(Request::ClearLearning),
+            "ClearTypoLog" => Ok(Request::ClearTypoLog),
             "ListUserWords" => Ok(Request::ListUserWords),
             "AddUserWords" => params_of(message).map(Request::AddUserWords),
             "UpdateUserWord" => params_of(message).map(Request::UpdateUserWord),
@@ -348,6 +352,7 @@ mod tests {
             Request::GetEffectiveSettings,
             Request::ReloadSettings,
             Request::ClearLearning,
+            Request::ClearTypoLog,
             Request::ListUserWords,
             Request::AddUserWords(AddUserWordsParams {
                 words: vec![UserWordInfo {

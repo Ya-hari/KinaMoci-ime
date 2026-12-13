@@ -70,6 +70,20 @@
 - 保存先は `%LOCALAPPDATA%\KinaMoci\learning\learning.tsv`(中身と考え方は [learning.md](learning.md))
 - 設定画面に編集の項目ができるまで、**保存の処理(`apply_to`)は、`learning` を書き換えない**(手で書いた内容を消さないため)
 
+### 打ち間違いの記録
+
+```json
+{ "typo_record": { "enabled": false } }
+```
+
+| キー | 型・値 | 既定値 |
+|---|---|---|
+| `typo_record.enabled` | 真偽。打ち間違いを直したときの出来事を、この PC の中に記録する(テストセットを作る材料。[typo-record.md](typo-record.md)) | `false` |
+
+- 既定はオフ。オンにしたときだけ記録する。パスワードなど、学習しない欄では、オンでも記録しない
+- 保存先は `%LOCALAPPDATA%\KinaMoci\typo-log\typo-log.tsv`。外には送らない
+- 設定画面から、全部消せる(サーバーの `ClearTypoLog`)
+
 ### 変換
 
 ```json
