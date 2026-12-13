@@ -156,12 +156,13 @@ function Stop-KinaMociServer([string]$ctl, [int]$waitMs = 5000) {
 }
 
 # 登録されている DLL の隣にある、サーバー・ctl の場所(なければ $null)。
-# 学習の記録とユーザー辞書を消す(解除で、利用者が選んだときだけ呼ぶ)。いまの利用者の分の、決まった名前のファイルだけ。
+# 学習の記録・打ち間違いの記録(typo-log)・ユーザー辞書を消す(解除で、利用者が選んだときだけ呼ぶ)。いまの利用者の分の、決まった名前のファイルだけ。
 # 設定とログは残す。消せなかったファイルを返す
 function Remove-UserData {
     $files = @()
     foreach ($suffix in '', '.tmp', '.broken') {
         if ($env:LOCALAPPDATA) { $files += Join-Path $env:LOCALAPPDATA "KinaMoci\learning\learning.tsv$suffix" }
+        if ($env:LOCALAPPDATA) { $files += Join-Path $env:LOCALAPPDATA "KinaMoci\typo-log\typo-log.tsv$suffix" }
         if ($env:APPDATA) { $files += Join-Path $env:APPDATA "KinaMoci\user-dictionary.tsv$suffix" }
     }
     $left = @()

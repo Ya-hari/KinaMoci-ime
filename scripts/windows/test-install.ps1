@@ -286,8 +286,8 @@ try {
     }
     if ($script:failed) { Write-Host $details }
 
-    Write-Host '== 学習の記録とユーザー辞書も消す(-RemoveUserData)'
-    $data = @('Local\KinaMoci\learning\learning.tsv', 'Local\KinaMoci\learning\learning.tsv.broken', 'Roaming\KinaMoci\user-dictionary.tsv', 'Roaming\KinaMoci\user-dictionary.tsv.tmp') | ForEach-Object { Join-Path $tmp $_ }
+    Write-Host '== 学習の記録・打ち間違いの記録・ユーザー辞書も消す(-RemoveUserData)'
+    $data = @('Local\KinaMoci\learning\learning.tsv', 'Local\KinaMoci\learning\learning.tsv.broken', 'Local\KinaMoci\typo-log\typo-log.tsv', 'Local\KinaMoci\typo-log\typo-log.tsv.tmp', 'Local\KinaMoci\typo-log\typo-log.tsv.broken', 'Roaming\KinaMoci\user-dictionary.tsv', 'Roaming\KinaMoci\user-dictionary.tsv.tmp') | ForEach-Object { Join-Path $tmp $_ }
     $others = @('Roaming\KinaMoci\settings.json', 'Local\KinaMoci\log\server.log') | ForEach-Object { Join-Path $tmp $_ }
     function New-FakeData { foreach ($f in $data + $others) { New-Item -ItemType Directory -Force (Split-Path -Parent $f) | Out-Null; Set-Content -LiteralPath $f -Value 'x' } }
     function Get-Existing([string[]]$files) { return @($files | Where-Object { Test-Path -LiteralPath $_ }).Count }
@@ -314,7 +314,7 @@ try {
     $env:KINAMOCI_TEST_UNELEVATED = '1'
     $code = Uninstall-FromEntry @('-Report', '-RemoveUserData')
     Check (($code -eq 0) -and ((Get-Outcome) -eq '') -and ((Get-Details) -match 'LOG data-removed')) "消した($code): $(Get-Outcome)"
-    Check ((Get-Existing $data) -eq 0) '学習の記録とユーザー辞書が消えた'
+    Check ((Get-Existing $data) -eq 0) '学習の記録・打ち間違いの記録・ユーザー辞書が消えた'
     Check ((Get-Existing $others) -eq $others.Count) '設定とログは残る'
     New-FakeData
     $env:KINAMOCI_TEST_UNELEVATED = $null
