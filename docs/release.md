@@ -39,11 +39,16 @@ scripts/release/insert-contributors.sh notes.md contributors.md > notes-new.md
 
 既定のトークン(`GITHUB_TOKEN`)で作った PR の CI は、承認待ちになる。PR の画面の「Approve workflows to run」を押すと動く(release-please が PR を更新するたび)。マージには `ci-ok` と `attribution` の成功が要るので、押さないとマージできない。
 
-押すのをやめたいときは、fine-grained の個人アクセストークンを作り、シークレット `RELEASE_PLEASE_TOKEN` に入れる(ワークフローは、あれば使う)。
+押さずに済むように、**GitHub App「KinaMoci」の鍵**で、トークンを作る(`actions/create-github-app-token`)。ワークフローは、次の順に使う。
 
-- Repository access: このリポジトリだけ
-- Permissions: Contents・Pull requests・Issues を Read and write
-- 有効期限が切れると、release-please が失敗するので、作り直す
+1. GitHub App のトークン(シークレット `KINAMOCI_APP_ID` と `KINAMOCI_APP_PRIVATE_KEY`)
+2. 個人アクセストークン(シークレット `RELEASE_PLEASE_TOKEN`。あれば)
+3. `GITHUB_TOKEN`(上の 2 つがないとき。CI は承認待ちになる)
+
+- App の権限: Contents・Pull requests・Issues を Read and write。入れる先は、このリポジトリだけ
+- 鍵を作れなかったときは、ワークフローが警告を出して、次のトークンに戻る(リリースは止まらない)
+- 鍵を作り直したときは、`KINAMOCI_APP_PRIVATE_KEY` を入れ直す
+- `RELEASE_PLEASE_TOKEN`(fine-grained の個人アクセストークン)は、App が使えないときの予備。有効期限が切れると使えない
 
 ## 試す
 
