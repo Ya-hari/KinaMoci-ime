@@ -125,7 +125,12 @@ pub struct Backend<C: Connector> {
     popup_look: Option<ime::WindowLook>,
     /// いまのキーでモードが切り替わり、まだ知らせを出していない
     popup_due: bool,
+    /// 打ち間違いを直した確定のあと、次のキーを待っている(確定した時刻)。次のキーが Backspace なら、1 回だけサーバーに知らせる
+    watch_backspace: Option<Instant>,
 }
+
+/// 確定のあとの Backspace を、サーバーに知らせる、確定からの時間の限り(場所を変えたあとの Backspace を、拾わない)。
+const WATCH_BACKSPACE_FOR: Duration = Duration::from_secs(10);
 
 impl<C: Connector> Backend<C> {
     /// `app` は、アプリの名前(`exe:code` のような「種類:値」)。
@@ -155,6 +160,7 @@ impl<C: Connector> Backend<C> {
             no_learning: false,
             popup_look: Some(ime::WindowLook::default()),
             popup_due: false,
+            watch_backspace: None,
         };
         backend.mode = backend.builtin_initial_mode();
         backend.local = backend.fresh_local();
@@ -188,6 +194,7 @@ impl<C: Connector> Backend<C> {
         self.pending = None;
         self.typed = None;
         self.restored = false;
+        self.watch_backspace = None;
         self.failures = 0;
         self.timeouts = 0;
         self.absences = 0;
@@ -262,6 +269,10 @@ impl<C: Connector> Backend<C> {
     ///
     /// 入力中でなく、入力を始めるキーでもないときは、サーバーに聞かない(打鍵のたびの通信を、避ける)。
     pub fn test_key(&mut self, event: &KeyEvent) -> bool {
+        if self.watch_backspace.is_some() && !self.is_composing() && self.tell_backspace(event) {
+            // Backspace は、アプリに渡す(IME は、受け取らない)
+            return false;
+        }
         if self.pending.is_some() {
             // 逃げ道に落ちたあとの、確定していない文字を、次のキーで確定する
             return true;
@@ -297,6 +308,34 @@ impl<C: Connector> Backend<C> {
                 self.pending.is_some() || self.local.test_key(event)
             }
         }
+    }
+
+    /// 打ち間違いを直した確定の直後なら、次のキーを見る。修飾キーなしの Backspace なら、サーバーに 1 回だけ知らせて、
+    /// `true`(知らせた)を返す。どのキーでも、見張りはここで終わる(複数回呼ばれても、知らせるのは 1 回)。
+    fn tell_backspace(&mut self, event: &KeyEvent) -> bool {
+        let Some(committed_at) = self.watch_backspace.take() else {
+            return false;
+        };
+        let m = event.modifiers;
+        let plain = event.key == Key::Backspace && !(m.ctrl || m.alt || m.shift);
+        if !plain
+            || self.connector.now().saturating_duration_since(committed_at) > WATCH_BACKSPACE_FOR
+        {
+            return false;
+        }
+        let Some(remote) = self.remote.as_mut() else {
+            return false;
+        };
+        // 答え(受け取らない)は使わない。記録するのは、サーバー
+        if let Err(e) = remote.client.send_key_in(
+            remote.session,
+            to_ipc_key(event.key),
+            to_ipc_mods(event),
+            self.no_learning,
+        ) {
+            self.fail_over(&e, false);
+        }
+        true
     }
 
     /// 次のキーから、学習しない場所(パスワード欄など)にいるかを決める。
@@ -341,11 +380,14 @@ impl<C: Connector> Backend<C> {
                 }
                 let composing = self.is_composing();
                 let restarted = out.committed.is_some();
+                let watch = out.watch_backspace && restarted && out.preedit.is_none();
                 let out = self.apply_remote(out);
                 self.record(event, composing, restarted);
+                self.watch_backspace = watch.then(|| self.connector.now());
                 out
             }
             Err(e) => {
+                self.watch_backspace = None;
                 self.fail_over(&e, is_retypable(event));
                 match self.pending.take() {
                     Some(text) => self.flush_pending(text, event),
@@ -360,6 +402,7 @@ impl<C: Connector> Backend<C> {
 
     /// 入力中の文字を、いま画面に出ているとおりに確定する(フォーカスが移るときなど)。
     pub fn commit(&mut self) -> Output {
+        self.watch_backspace = None;
         if let Some(text) = self.pending.take() {
             self.shown = None;
             self.candidates = None;
@@ -391,6 +434,7 @@ impl<C: Connector> Backend<C> {
 
     /// 入力中の状態を、確定せずに捨てる(アプリが、入力中の文字を、すでに終わらせたとき)。
     pub fn reset(&mut self) {
+        self.watch_backspace = None;
         self.shown = None;
         self.candidates = None;
         self.pending = None;
