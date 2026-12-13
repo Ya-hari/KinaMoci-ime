@@ -1050,6 +1050,8 @@ pub struct Session {
     typo_record: bool,
     /// 溜めた記録。サーバーが、キーごとに `take_typo_events` で取り出す
     typo_events: Vec<TypoEvent>,
+    /// 打ち間違いを直して確定した直後の、記録の元(次のキーが Backspace なら、記録する。どのキーでも、なくなる)
+    after_fix: Option<TypoEvent>,
 }
 
 /// ユーザー辞書への登録の頼み(Ctrl+F7)。
@@ -1081,6 +1083,7 @@ impl Session {
             typed_raw: None,
             typo_record: false,
             typo_events: Vec::new(),
+            after_fix: None,
         }
     }
 
@@ -1089,7 +1092,14 @@ impl Session {
         self.typo_record = enabled;
         if !enabled {
             self.typo_events.clear();
+            self.after_fix = None;
         }
+    }
+
+    /// 打ち間違いを直して確定した直後で、次のキーが Backspace なら記録するか。
+    /// そうなら、サーバーは、DLL に「次の Backspace を知らせて」と伝える(それ以外のときは、伝えない)。
+    pub fn watching_backspace(&self) -> bool {
+        self.after_fix.is_some() && matches!(self.state, State::Direct)
     }
 
     /// 溜めた記録を受け取る(受け取ると、なくなる)。
@@ -1104,20 +1114,22 @@ impl Session {
         typed: &str,
         reading: &str,
         surface: &str,
-    ) {
+    ) -> Option<TypoEvent> {
         if !self.typo_record
             || self.no_learning
             || self.typo_events.len() >= typo_event::MAX_PENDING
             || !typo_event::recordable(typed, reading, surface)
         {
-            return;
+            return None;
         }
-        self.typo_events.push(TypoEvent {
+        let event = TypoEvent {
             kind,
             typed: typed.to_string(),
             reading: reading.to_string(),
             surface: surface.to_string(),
-        });
+        };
+        self.typo_events.push(event.clone());
+        Some(event)
     }
 
     /// 打ち間違いを直して変換するか。
@@ -1429,6 +1441,20 @@ impl Session {
     }
 
     fn process_key(&mut self, event: &KeyEvent, engine: Option<&Converter>) -> Output {
+        // 打ち間違いを直して確定した直後の Backspace を、記録する(入力中でないときだけ。どのキーでも、元はなくなる)
+        if let Some(fixed) = self.after_fix.take()
+            && event.key == Key::Backspace
+            && !event.modifiers.ctrl
+            && !event.modifiers.alt
+            && matches!(self.state, State::Direct)
+        {
+            self.record_typo_event(
+                TypoEventKind::Backspaced,
+                &fixed.typed,
+                &fixed.reading,
+                &fixed.surface,
+            );
+        }
         let action = self.action(event);
         match action {
             Action::ToggleMode => {
@@ -1792,6 +1818,7 @@ impl Session {
             }
         };
         // 打ち間違いを直した読みで確定した: 記録する(打ったとおりの読みのまま確定したときは、直しを使っていない)
+        self.after_fix = None;
         if let Some(text) = &committed {
             let fixed = match &self.state {
                 State::Converting { clauses, .. } if self.corrected => Some((
@@ -1813,7 +1840,8 @@ impl Session {
             if let Some((typed, reading)) = fixed {
                 // 打ったとおりのかなを選んで確定したなら、直しは外れ(直さなかったのと同じ)
                 if self.typed_reading.as_deref() != Some(text.as_str()) {
-                    self.record_typo_event(TypoEventKind::Fixed, &typed, &reading, text);
+                    self.after_fix =
+                        self.record_typo_event(TypoEventKind::Fixed, &typed, &reading, text);
                 }
             }
         }
@@ -1870,6 +1898,7 @@ impl Session {
 
     /// 確定せずに、状態を捨てる(アプリの側が、入力中の文字列を終わらせたとき)。
     pub fn reset(&mut self) {
+        self.after_fix = None;
         self.state = State::Direct;
         self.corrected = false;
         self.typed_reading = None;
@@ -3758,6 +3787,76 @@ mod tests {
         key(&mut s, Key::Space, Some(&engine));
         key(&mut s, Key::Enter, Some(&engine));
         s.set_typo_record(false);
+        assert!(s.take_typo_events().is_empty());
+    }
+
+    fn fixed_and_committed(s: &mut Session, engine: &Converter) {
+        type_str(s, TYPO, Some(engine));
+        key(s, Key::Space, Some(engine));
+        key(s, Key::Enter, Some(engine));
+        assert_eq!(s.take_typo_events().len(), 1);
+    }
+
+    #[test]
+    fn backspace_right_after_a_fix_is_recorded_once() {
+        let engine = mini();
+        let mut s = recording_session(false);
+        fixed_and_committed(&mut s, &engine);
+        assert!(s.watching_backspace());
+        let out = key(&mut s, Key::Backspace, Some(&engine));
+        assert!(!s.watching_backspace());
+        // 答えは今までどおり(アプリに渡す)
+        assert!(!out.consumed);
+        let events = s.take_typo_events();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].kind, TypoEventKind::Backspaced);
+        assert_eq!(events[0].typed, TYPO);
+        assert_eq!(events[0].surface, FIXED);
+        // もう一度の Backspace は、記録しない
+        key(&mut s, Key::Backspace, Some(&engine));
+        assert!(s.take_typo_events().is_empty());
+    }
+
+    #[test]
+    fn any_other_key_in_between_cancels_the_backspace_record() {
+        let engine = mini();
+        let mut s = recording_session(false);
+        fixed_and_committed(&mut s, &engine);
+        key(&mut s, Key::Left, Some(&engine));
+        key(&mut s, Key::Backspace, Some(&engine));
+        assert!(s.take_typo_events().is_empty());
+        // 次の入力を始めたあとの Backspace も、対象外
+        fixed_and_committed(&mut s, &engine);
+        type_str(&mut s, "a", Some(&engine));
+        key(&mut s, Key::Backspace, Some(&engine));
+        key(&mut s, Key::Backspace, Some(&engine));
+        assert!(s.take_typo_events().is_empty());
+    }
+
+    #[test]
+    fn backspace_after_an_ordinary_commit_is_not_recorded() {
+        let engine = mini();
+        let mut s = recording_session(false);
+        type_str(&mut s, "kyouhaiitenkidesune", Some(&engine));
+        key(&mut s, Key::Enter, Some(&engine));
+        assert!(!s.watching_backspace());
+        key(&mut s, Key::Backspace, Some(&engine));
+        assert!(s.take_typo_events().is_empty());
+    }
+
+    #[test]
+    fn backspace_is_not_recorded_where_nothing_is_learned_or_when_off() {
+        let engine = mini();
+        let mut s = recording_session(false);
+        fixed_and_committed(&mut s, &engine);
+        s.set_no_learning(true);
+        key(&mut s, Key::Backspace, Some(&engine));
+        assert!(s.take_typo_events().is_empty());
+        // 設定がオフになったら、元も捨てる
+        s.set_no_learning(false);
+        fixed_and_committed(&mut s, &engine);
+        s.set_typo_record(false);
+        key(&mut s, Key::Backspace, Some(&engine));
         assert!(s.take_typo_events().is_empty());
     }
 }

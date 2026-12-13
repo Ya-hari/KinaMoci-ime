@@ -10,6 +10,8 @@ pub enum TypoEventKind {
     Fixed,
     /// 直した変換を、Esc(か Backspace)で、打ったとおりに戻した
     Reverted,
+    /// 打ち間違いを直した確定の直後に、Backspace が押された(確定した文字を、消し始めた)
+    Backspaced,
 }
 
 impl TypoEventKind {
@@ -18,6 +20,7 @@ impl TypoEventKind {
         match self {
             TypoEventKind::Fixed => "fixed",
             TypoEventKind::Reverted => "reverted",
+            TypoEventKind::Backspaced => "backspaced",
         }
     }
 }
