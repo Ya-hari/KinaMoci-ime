@@ -11,7 +11,11 @@
 //! | 90〜183 | 半角の英数字と記号(`!` U+0021 〜 `~` U+007E) |
 //! | 184〜 | 和文の記号([`EXTRA`] の順) |
 //!
+//! 全角の英字(`Ａ`〜`Ｚ`・`ａ`〜`ｚ`)は、同じ半角の英字の符号にする(入力中の読みは、かなにならない英字を全角で持つため。
+//! 英単語の辞書は、この形の読みを見出しにする)。符号を読みに戻すと、半角になる。
+//!
 //! この割り当てを変えると、作った辞書が読めなくなる。変えるときは辞書形式のバージョンを上げること。
+//! (使える文字を増やすだけなら、作った辞書はそのまま読める。)
 
 const HIRAGANA_FIRST: char = 'ぁ';
 const HIRAGANA_BASE: u8 = 1;
@@ -39,6 +43,8 @@ pub fn code_of(c: char) -> Option<u8> {
         'ゝ' => Some(ITERATION),
         'ゞ' => Some(ITERATION_VOICED),
         '!'..='~' => Some((c as u32 - ASCII_FIRST as u32) as u8 + ASCII_BASE),
+        // 全角の英字は、半角の英字と同じ符号(U+FF21〜 は、半角の `A` U+0041〜 から 0xFEE0 離れている)
+        'Ａ'..='Ｚ' | 'ａ'..='ｚ' => code_of(char::from_u32(c as u32 - 0xFEE0)?),
         // `position` は条件に合う最初の要素の番号を `Option<usize>` で返す。
         // `map` は `Some` のときだけ中身を変換する(`None` はそのまま `None`)
         _ => EXTRA
@@ -131,6 +137,16 @@ mod tests {
         assert_eq!(char_of(0), None);
         assert_eq!(count, MAX_CODE as usize);
         assert_eq!(char_of(MAX_CODE + 1), None);
+    }
+
+    #[test]
+    fn fullwidth_letters_use_the_codes_of_halfwidth_letters() {
+        assert_eq!(encode("ぎｔｈｕｂ"), encode("ぎthub"));
+        assert_eq!(encode("ＡＢＣ"), encode("ABC"));
+        // 読みに戻すと、半角になる
+        assert_eq!(decode(&encode("ぎｔｈｕｂ").unwrap()).unwrap(), "ぎthub");
+        // 全角の数字や記号は、今までどおり使えない
+        assert_eq!(encode("１"), Err('１'));
     }
 
     #[test]

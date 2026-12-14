@@ -74,3 +74,16 @@ notices = ["NOTICE.txt"]
 #   同梱する文書(NOTICE.txt)は、取得するときに、readme からこの文を取り出して作る(scripts/fetch/zipcode.sh)
 # - 取り込むのは、住所の読みと表記(都道府県・市区町村・町域)。事業所の個別番号のデータ(jigyosyo)は使わない
 
+[sources.ejdict]
+name = "EJDict-hand(英和辞書。見出しの英単語だけを使う)"
+homepage = "https://github.com/kujirahand/EJDict"
+revision = "bea8345bd7c1d094bb60f71972d2ed145c96f29f"  # コミットの SHA(2026-12-10)。取得したファイルの sha256 は scripts/fetch/ejdict.sha256
+license = "CC0-1.0"
+attribution = """
+EJDict-hand(https://github.com/kujirahand/EJDict)。CC0 1.0 Universal(パブリックドメイン)。"""
+notices = ["NOTICE.txt"]
+# ライセンスの確認メモ(2026-12-14)
+# - リポジトリの LICENSE は CC0 1.0 Universal(GitHub の判定も cc0-1.0)。README に「パブリックドメイン(著作権なし)の英和辞書データ」とある
+# - CC0 は表示の義務がないが、出典として NOTICE.txt を、パックの META に入れる
+# - 使うのは見出しの英単語だけ(意味の文は使わない)。小文字の英字だけの語(3 字以上)を、日本語と英語の自動の見分けに使う
+# - 見出しの綴りと、いまのローマ字の表で作る読み(英字が全角で残る形)を、辞書のパックにする(kinamoci-dictool import-ejdict)
