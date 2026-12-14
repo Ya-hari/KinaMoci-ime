@@ -22,6 +22,7 @@ pub const CONNECTION_FILE: &str = "mozc.kmcon";
 pub const DICTIONARY_FILES: &[(&str, &str, &str)] = &[
     ("base-mozc.kmdic", "mozc", "Mozc"),
     ("sudachi.kmdic", "sudachi", "Sudachi(名詞)"),
+    ("zipcode.kmdic", "zipcode", "地名(郵便番号)"),
 ];
 
 /// 言語モデルのファイル名(なくてもよい)。
