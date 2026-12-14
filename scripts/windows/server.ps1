@@ -3,7 +3,7 @@
 #
 # 置き場所(docs\ime.md):
 #   %ProgramFiles%\KinaMoci\<ハッシュ>\kinamoci_tsf.dll・kinamoci-server.exe・kinamoci-ctl.exe   ← 作り直すたびに、別のフォルダ
-#   %ProgramFiles%\KinaMoci\data\base-mozc.kmdic・sudachi.kmdic・mozc.kmcon・lm.kmlm             ← 辞書と言語モデルは共通(約 260MB)
+#   %ProgramFiles%\KinaMoci\data\base-mozc.kmdic・sudachi.kmdic・zipcode.kmdic・mozc.kmcon・lm.kmlm            ← 辞書と言語モデルは共通(約 260MB)
 # サーバーは、自分の隣の ..\data を、辞書の場所として使う。
 #
 # 注意: このファイルは「BOM 付きの UTF-8」で保存すること(install.ps1 の説明を参照)。
@@ -11,7 +11,7 @@
 $RunKeyPath = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
 # 値の中に、`kinamoci-server` が入る(recover.ps1 の段 1 が、この名前で見つけて外す)
 $RunValueName = 'KinaMociServer'
-$DataFileNames = @('base-mozc.kmdic', 'sudachi.kmdic', 'mozc.kmcon', 'lm.kmlm')
+$DataFileNames = @('base-mozc.kmdic', 'sudachi.kmdic', 'zipcode.kmdic', 'mozc.kmcon', 'lm.kmlm')
 
 # 元になるファイルがそろっているか。足りなければ、説明つきの例外にする。
 function Assert-ServerSources([string]$serverExe, [string]$ctlExe, [string]$dataDir) {
