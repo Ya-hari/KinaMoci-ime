@@ -12,6 +12,7 @@
 //! kinamoci-dictool info build/base-mozc.kmdic
 //! kinamoci-dictool info build/mozc.kmcon
 //! kinamoci-dictool build-pack work/packs/x.tsv --source x --name x -o build/x.kmdic   # 元データごとのパック(docs/packs.md)
+//! kinamoci-dictool import-zipcode                                                        # 郵便番号データから地名の TSV(work/packs/zipcode.tsv)を作る
 //! kinamoci-dictool licenses build/*.kmdic build/mozc.kmcon                              # パックのライセンスの一覧
 //! ```
 //!
@@ -21,6 +22,7 @@ mod mozc;
 mod pack;
 mod sources;
 mod sudachi;
+mod zipcode;
 
 use std::error::Error;
 use std::path::{Path, PathBuf};
@@ -86,6 +88,21 @@ enum Command {
         #[arg(long)]
         connection: Option<PathBuf>,
     },
+    /// 日本郵便の郵便番号データ(utf_ken_all.csv)から、地名パックの TSV を作る(`build-pack` に渡す)
+    ImportZipcode {
+        /// scripts/fetch/zipcode.sh で取得した場所
+        #[arg(long, default_value = "work/sources/zipcode")]
+        source: PathBuf,
+        /// 基本の辞書(コストの中央値を出すのに使う)
+        #[arg(long, default_value = "build/base-mozc.kmdic")]
+        base: PathBuf,
+        /// 連接表(品詞の ID を引く)
+        #[arg(long, default_value = "build/mozc.kmcon")]
+        connection: PathBuf,
+        /// 出力する TSV
+        #[arg(short, long, default_value = "work/packs/zipcode.tsv")]
+        output: PathBuf,
+    },
     /// 元データごとのパックを、TSV(読み・左ID・右ID・コスト・表記)から作る。基本の辞書にある語は除き、META にライセンスを入れる
     BuildPack {
         /// 入力の TSV(`docs/packs.md`)
@@ -121,6 +138,10 @@ enum Command {
         // 負の数も渡せるように allow_hyphen_values を付ける
         #[arg(long, default_value_t = 0, allow_hyphen_values = true)]
         extra_cost: i16,
+        /// パックに書いた語を、入力と同じ TSV の形で、このファイルにも書く(コストは底上げする前の値)。
+        /// 基本の辞書にない語だけの小さな TSV を作って、リポジトリに入れるために使う
+        #[arg(long, value_name = "FILE")]
+        write_tsv: Option<PathBuf>,
     },
     /// 辞書・連接表・語のつながりの統計のライセンスの一覧を出す
     Licenses {
@@ -198,6 +219,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             bases,
             connection,
             extra_cost,
+            write_tsv,
         } => build_pack(&BuildPackArgs {
             input: &input,
             output: &output,
@@ -210,7 +232,20 @@ fn main() -> Result<(), Box<dyn Error>> {
             bases: &bases,
             connection: &connection,
             extra_cost,
+            write_tsv: write_tsv.as_deref(),
         }),
+        Command::ImportZipcode {
+            source,
+            base,
+            connection,
+            output,
+        } => {
+            let report = zipcode::import(&source, &base, &connection, &output)?;
+            println!("読んだ行   {}", report.rows);
+            println!("書いた語   {}(コスト {})", report.names, report.cost);
+            println!("{} に書きました", output.display());
+            Ok(())
+        }
         Command::Licenses {
             files,
             format,
@@ -341,6 +376,7 @@ struct BuildPackArgs<'a> {
     bases: &'a [PathBuf],
     connection: &'a Path,
     extra_cost: i16,
+    write_tsv: Option<&'a Path>,
 }
 
 fn build_pack(args: &BuildPackArgs) -> Result<(), Box<dyn Error>> {
@@ -386,6 +422,13 @@ fn build_pack(args: &BuildPackArgs) -> Result<(), Box<dyn Error>> {
     println!("基本の辞書にある語     {}", report.in_base);
     println!("パックの中で重なった語 {}", report.duplicates);
     println!("辞書に書いた語         {}", report.written);
+    if let Some(path) = args.write_tsv {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        std::fs::write(path, &report.written_tsv)?;
+        println!("書いた語の TSV         {}", path.display());
+    }
     println!(
         "{} に書きました({:.1} 秒。コストの底上げ {})",
         args.output.display(),
