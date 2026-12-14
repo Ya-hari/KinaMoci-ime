@@ -143,6 +143,8 @@ fn reply_of(session: &Session, output: session::Output, look: &ime::WindowLook) 
                     ..ime::Candidates::default()
                 }
             });
+    // 打ち間違いを直して確定した直後なら、DLL に「次の Backspace を知らせて」と伝える(記録のため。設定オフなどでは付かない)
+    wire.watch_backspace = session.watching_backspace();
     // 入力中は、予測の窓(あれば)
     if wire.candidates.is_none() {
         wire.candidates = session.suggestions().map(|s| ime::Candidates {
@@ -792,6 +794,52 @@ mod tests {
         let text = output(again.last().unwrap()).preedit.unwrap().text;
         let _ = std::fs::remove_dir_all(&dir);
         text
+    }
+
+    /// 打ち間違いを直して確定したときの、確定の答えの `watch_backspace`。
+    fn watch_after_a_fix(settings_json: &str, no_learning: bool) -> (Option<String>, bool) {
+        let dir = std::env::temp_dir().join(format!(
+            "kinamoci-server-watch-{}-{}-{}",
+            std::process::id(),
+            settings_json.len(),
+            no_learning
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("settings.json");
+        std::fs::write(&path, settings_json).unwrap();
+        let state = ServerState::new("9.9.9", Some(path));
+        state.set_engine(mini(), Vec::new());
+        let mut requests = vec![hello(), Request::CreateSession];
+        // 「きょうはいいてんき」の「て」を、隣のキーの w と打ち間違えた入力
+        for key in "kyouhaiitwnki"
+            .chars()
+            .map(|ch| Key::Char { ch })
+            .chain([Key::Space, Key::Enter])
+        {
+            requests.push(Request::SendKey(KeyParams {
+                session: 1,
+                key,
+                modifiers: Modifiers::default(),
+                no_learning,
+            }));
+        }
+        let responses = run(&state, &requests);
+        let last = output(responses.last().unwrap());
+        let _ = std::fs::remove_dir_all(&dir);
+        (last.committed, last.watch_backspace)
+    }
+
+    #[test]
+    fn watch_backspace_is_set_only_after_a_recorded_fix() {
+        let on = r#"{"format":"kinamoci-settings","version":1,"conversion":{"live":false},"typo_record":{"enabled":true}}"#;
+        let off = r#"{"format":"kinamoci-settings","version":1,"conversion":{"live":false}}"#;
+        let (committed, watch) = watch_after_a_fix(on, false);
+        assert_eq!(committed.as_deref(), Some("今日はいい天気"));
+        assert!(watch);
+        // 設定がオフ(既定)なら、付かない
+        assert!(!watch_after_a_fix(off, false).1);
+        // 学習を止める欄(パスワードなど)では、付かない
+        assert!(!watch_after_a_fix(on, true).1);
     }
 
     #[test]
