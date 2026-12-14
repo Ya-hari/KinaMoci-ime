@@ -196,6 +196,16 @@ impl Converter {
         })
     }
 
+    /// 英単語の辞書(辞書パックの名前が `english`)が、辞書の何番目か。なければ `None`。
+    /// 英単語の節点は、打ち間違いの吸収で「怪しい語」にせず、直した語としても作らない。
+    pub fn english_dictionary(&self) -> Option<usize> {
+        self.dictionaries.iter().position(|d| {
+            d.meta_json()
+                .replace(' ', "")
+                .contains(r#""name":"english""#)
+        })
+    }
+
     /// 辞書にない読みに使う品詞とコスト。
     pub(crate) fn unknown_word(&self) -> UnknownWord {
         self.unknown

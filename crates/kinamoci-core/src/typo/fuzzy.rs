@@ -349,9 +349,14 @@ impl Fuzzy {
         let mut words: Vec<_> = words.into_iter().collect();
         words.sort();
         let mut edited_nodes: HashMap<(usize, usize), Vec<(Node, String)>> = HashMap::new();
+        let english = converter.english_dictionary();
         for ((start, end, d, group), (edits, reading)) in words {
             let edited = edits > 0;
             if edited && reading.chars().count() < 1 + usize::from(edits) {
+                continue;
+            }
+            // 打ち間違いを直した語は、英単語にしない(英語の打ち間違いは直さない)
+            if edited && english == Some(d) {
                 continue;
             }
             for entry in dictionaries[d].entries(group) {
