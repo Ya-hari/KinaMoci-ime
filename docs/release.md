@@ -41,6 +41,8 @@ gh release view v0.3.1 --json body --jq .body > notes.md     # 書き直した�
 scripts/release/insert-contributors.sh notes.md contributors.md > notes-new.md
 ```
 
+地名パック(`zipcode.kmdic`)は、リリースのビルドで、リポジトリの `data/packs/zipcode.tsv` から作る(`kinamoci-dictool build-pack`。ネットワークは使わない。郵便番号データは毎月更新され、古い版は配られないので、リリースのたびには取り直さない)。TSV を作り直すのは、`scripts/fetch/zipcode.sh` と `import-zipcode` で、[packs.md](packs.md) を見る。基本の辞書にある語を除くので、`--base` には、`base-mozc.kmdic` と `sudachi.kmdic` の両方を渡す。
+
 言語モデル(`lm.kmlm`)は、ここでは作らない。モデル専用のリリース `lm-v1` から取得して、SHA-256 を照合してから入れる([corpus.md](corpus.md) の「配るモデル」。値は `release.yml` にもある)。
 
 版は、`Cargo.toml` の `workspace.package.version` と、`Cargo.lock` の KinaMoci の crate を、release-please が書き換える。
