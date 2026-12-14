@@ -105,6 +105,12 @@ jobs:
           target/release/kinamoci-dictool.exe import-mozc
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           target/release/kinamoci-dictool.exe import-sudachi
+      # 地名パック(zipcode.kmdic)は、リポジトリの TSV から作る(ネットワークなし。郵便番号データは毎月更新され、古い版は配られないため)。
+      # 基本の辞書にある語を除くので、--base に 2 つとも渡す(docs/packs.md)
+      - name: 地名パックを作る
+        run: |
+          target/release/kinamoci-dictool.exe build-pack data/packs/zipcode.tsv --source zipcode --name zipcode --description "日本郵便 郵便番号データ(地名)" --sources-dir data/packs --base build/base-mozc.kmdic --base build/sudachi.kmdic --connection build/mozc.kmcon -o build/zipcode.kmdic
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: 言語モデルを取得して、照合する
         shell: bash
         env:
