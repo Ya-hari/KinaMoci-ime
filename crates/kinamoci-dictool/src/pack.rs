@@ -50,6 +50,8 @@ pub struct Report {
     pub duplicates: usize,
     /// 書いた語
     pub written: usize,
+    /// 書いた語を、入力と同じ TSV の形にしたもの(コストは、底上げする前の値)。基本の辞書にない語だけの、小さな TSV を、リポジトリに入れるために使う
+    pub written_tsv: String,
 }
 
 /// TSV を読む。`origin` は、エラーの表示に使うファイル名。
@@ -165,7 +167,14 @@ pub fn build(
 
     let mut builder = DictionaryBuilder::new(pos_system_id);
     builder.set_meta_json(meta_json);
-    for ((reading, _), (entry, _)) in sorted {
+    for ((reading, _), (entry, cost)) in sorted {
+        report.written_tsv.push_str(&format!(
+            "{reading}\t{}\t{}\t{}\t{}\n",
+            entry.left_id,
+            entry.right_id,
+            cost - i32::from(options.extra_cost),
+            entry.surface
+        ));
         builder.add(&reading, entry)?;
     }
     report.written = builder.len();
@@ -275,15 +284,19 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            report,
-            Report {
-                read: 5,
-                unencodable: 1,
-                in_base: 1,
-                duplicates: 1,
-                written: 2
-            }
+            (
+                report.read,
+                report.unencodable,
+                report.in_base,
+                report.duplicates,
+                report.written
+            ),
+            (5, 1, 1, 1, 2)
         );
+        // 書いた語の TSV は、底上げする前のコストで出る(入力と同じ形で、読み直せる)
+        let again = parse_tsv(&report.written_tsv, "written").unwrap();
+        assert_eq!(again.len(), 2);
+        assert!(again.iter().any(|e| e.surface == "凶" && e.cost == 3500));
         let pack = Dictionary::open(&output).unwrap();
         assert_eq!(pack.pos_system_id(), 7);
         let hit = pack.lookup("きょう");
