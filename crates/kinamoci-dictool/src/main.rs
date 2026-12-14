@@ -138,6 +138,10 @@ enum Command {
         // 負の数も渡せるように allow_hyphen_values を付ける
         #[arg(long, default_value_t = 0, allow_hyphen_values = true)]
         extra_cost: i16,
+        /// パックに書いた語を、入力と同じ TSV の形で、このファイルにも書く(コストは底上げする前の値)。
+        /// 基本の辞書にない語だけの小さな TSV を作って、リポジトリに入れるために使う
+        #[arg(long, value_name = "FILE")]
+        write_tsv: Option<PathBuf>,
     },
     /// 辞書・連接表・語のつながりの統計のライセンスの一覧を出す
     Licenses {
@@ -215,6 +219,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             bases,
             connection,
             extra_cost,
+            write_tsv,
         } => build_pack(&BuildPackArgs {
             input: &input,
             output: &output,
@@ -227,6 +232,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             bases: &bases,
             connection: &connection,
             extra_cost,
+            write_tsv: write_tsv.as_deref(),
         }),
         Command::ImportZipcode {
             source,
@@ -370,6 +376,7 @@ struct BuildPackArgs<'a> {
     bases: &'a [PathBuf],
     connection: &'a Path,
     extra_cost: i16,
+    write_tsv: Option<&'a Path>,
 }
 
 fn build_pack(args: &BuildPackArgs) -> Result<(), Box<dyn Error>> {
@@ -415,6 +422,13 @@ fn build_pack(args: &BuildPackArgs) -> Result<(), Box<dyn Error>> {
     println!("基本の辞書にある語     {}", report.in_base);
     println!("パックの中で重なった語 {}", report.duplicates);
     println!("辞書に書いた語         {}", report.written);
+    if let Some(path) = args.write_tsv {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        std::fs::write(path, &report.written_tsv)?;
+        println!("書いた語の TSV         {}", path.display());
+    }
     println!(
         "{} に書きました({:.1} 秒。コストの底上げ {})",
         args.output.display(),

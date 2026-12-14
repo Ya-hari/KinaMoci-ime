@@ -146,6 +146,8 @@ scripts/corpus/oov-report.sh          # VM で。work/oov-report-<名前>.txt �
 - 測った結果: `my.tsv`・`data/eval`・wiki の dev・test(各 2000 文)・辞書に偏らない評価セットのどれも、**足す前と数字がまったく同じ**(底上げ 0 と 2000 で確認)。穴がある問題の数も変わらない
 - **(2026-11-30 の判断)採用は見送る(効果なし)。** 変換(`import-zipcode`)と取得スクリプトは残す。基本の辞書が変わったとき(Mozc の更新・Sudachi を使わなくなったときなど)に、もう一度測れる
 - **(2026-12-14)持ち主の決定で、0.5.0 に入れる。** サーバーは `zipcode.kmdic` があれば読む(`engine.rs` の `DICTIONARY_FILES`)。新しい語は 298 語・32 KB のパックで、効果は小さい(下の数字)
+- **作り方(リリースのビルド)**: 郵便番号データは毎月変わり、古い版は配られない。そこで、パックに入る 298 語の TSV を `data/packs/zipcode.tsv` に入れた(ネットワークは使わない)。NOTICE は `data/packs/zipcode/NOTICE.txt`。パックは `kinamoci-dictool build-pack data/packs/zipcode.tsv --source zipcode --name zipcode --sources-dir data/packs -o build/zipcode.kmdic`。取得した元データから、同じバイト列のパックができることを確かめた
+- **作り直し**: `scripts/fetch/zipcode.sh` → `kinamoci-dictool import-zipcode` → `build-pack work/packs/zipcode.tsv ... --write-tsv data/packs/zipcode.tsv`(基本の辞書にない語だけが、書き出される)。基本の辞書が変わったときや、新しい版を使うときに行う
 - 測り直し(2026-12-14。Mozc + Sudachi + 言語モデル L4 の重み 0.5。パックなしと比べた): `my.tsv`(146 問)の 1 位 75.3% → 75.3%、`data/eval`(112 問)の 1 位 57.1% → 57.1%。**どちらも同じ**。パックの大きさは 32,807 バイト(mmap)で、メモリの増え方は、ファイルの大きさ以下(実機のサーバーでは未測定)
 - **わかったこと:** 辞書に偏らない評価セットの穴(「表記が足りない / 漢字を含む」)は、地名の語ではなく、**漢字 1 字の読みの足りなさ**が大半。上位は、`じ → 寺`・`ぐう → 宮`・`すー → 数`・`とう → 倒`・`の → 乃` など。熟語の中で読みが変わる形(連濁・音読み)の、1 字の語が足りない。次の JMdict(と、漢字の読みの一覧)で、埋まるかを測る
 

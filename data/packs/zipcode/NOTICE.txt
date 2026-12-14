@@ -1,0 +1,5 @@
+日本郵便株式会社 郵便番号データ(UTF-8 版 全国一括)
+入手先: https://www.post.japanpost.jp/service/search/zipcode/download/utf-zip.html
+ライセンスの説明: https://www.post.japanpost.jp/service/search/zipcode/download/readme.html (「使用・再配布・移植・改良について」)
+
+郵便番号データに限っては日本郵便株式会社は著作権を主張しません。自由に配布していただいて結構です。
