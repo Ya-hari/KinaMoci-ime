@@ -31,6 +31,8 @@ pub struct ConversionView {
     pub prediction: bool,
     /// 打ち間違いを直して変換する
     pub typo_absorption: bool,
+    /// 日本語と英語を自動で見分ける
+    pub english_detect: bool,
 }
 
 pub fn conversion_view_of(settings: &Settings) -> ConversionView {
@@ -39,6 +41,7 @@ pub fn conversion_view_of(settings: &Settings) -> ConversionView {
         live: c.live,
         prediction: c.prediction,
         typo_absorption: c.typo_absorption,
+        english_detect: c.english_detect,
         live_space: match c.live_space {
             SpaceClause::Last => 0,
             SpaceClause::First => 1,
@@ -51,6 +54,7 @@ pub fn apply_conversion(settings: &mut Settings, view: ConversionView) {
     settings.conversion.live = view.live;
     settings.conversion.prediction = view.prediction;
     settings.conversion.typo_absorption = view.typo_absorption;
+    settings.conversion.english_detect = view.english_detect;
     settings.conversion.live_space = if view.live_space == 1 {
         SpaceClause::First
     } else {
@@ -150,7 +154,8 @@ mod tests {
                 live: true,
                 live_space: 0,
                 prediction: true,
-                typo_absorption: true
+                typo_absorption: true,
+                english_detect: true
             }
         );
         let view = ConversionView {
@@ -158,6 +163,7 @@ mod tests {
             live_space: 1,
             prediction: true,
             typo_absorption: false,
+            english_detect: false,
         };
         apply_conversion(&mut settings, view);
         assert_eq!(settings.conversion.live_space, SpaceClause::First);
