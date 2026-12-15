@@ -85,5 +85,17 @@ notices = ["NOTICE.txt"]
 # ライセンスの確認メモ(2026-12-14)
 # - リポジトリの LICENSE は CC0 1.0 Universal(GitHub の判定も cc0-1.0)。README に「パブリックドメイン(著作権なし)の英和辞書データ」とある
 # - CC0 は表示の義務がないが、出典として NOTICE.txt を、パックの META に入れる
-# - 使うのは見出しの英単語だけ(意味の文は使わない)。小文字の英字だけの語(3 字以上)を、日本語と英語の自動の見分けに使う
+# - 使うのは見出しの英単語だけ(意味の文は、活用形を作るために品詞の印 《名》《他》 などを見るだけで、辞書には入れない)。小文字の英字だけの語(3 字以上)を、日本語と英語の自動の見分けに使う
 # - 見出しの綴りと、いまのローマ字の表で作る読み(英字が全角で残る形)を、辞書のパックにする(kinamoci-dictool import-ejdict)
+
+[sources.kinamoci-terms]
+name = "KinaMoci の技術用語の一覧(自作)"
+homepage = "https://github.com/Ya-hari/KinaMoci-ime"
+revision = "data/english/terms.txt"  # リポジトリの中のファイル。版は、リポジトリのコミット
+license = "MIT OR Apache-2.0"
+attribution = """
+KinaMoci の作者が書いた、技術用語・サービス名の一覧(data/english/terms.txt)。"""
+notices = []
+# メモ(2026-12-15)
+# - 作者が自分で書いた語の一覧。ほかの一覧から写していない。ライセンスは、コードと同じ
+# - 英単語の辞書パック(english.kmdic)に、EJDict-hand と一緒に入れる(import-ejdict --terms)
