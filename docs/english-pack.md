@@ -8,25 +8,31 @@
 - 読みは、入力と同じ `Session` に 1 字ずつ打って作る(入力の作り方とずれない)。**末尾の `n` は `ん` にする**(確定のとき、保留中の `n` は `ん` になるので、確定のときの読みに合わせる。`abdomen` → `あｂどめん`)
 - 取り込む見出し: 小文字の英字だけの語(3 字以上)。カンマで区切った異表記は、別の見出し。大文字を含む語・句・略語・アポストロフィや数字を含む語は入れない
 - **全部かなとして読めてしまう綴り(`name` → `なめ`、末尾の `n` を `ん` にすると読める `abandon` → `あばんどん` も)は入れない。** 日本語のままにして、候補に出すだけ(計画の B 段)
+- **活用した形**を、規則で足す: 名詞は複数形(`s`・`es`・`ies`)、動詞は `s`・`ed`・`ing`(`stopped` `running` のように子音を重ねる、`e` を落とす、`y` を `i` にする)。品詞は、意味の文の印(`《名》` `《C》` `《U》` は名詞、`《他》` `《自》` `《動》` は動詞)で見分ける。不規則な過去形が見出しにある動詞(`ran` が「runの過去」)には、`ed` を足さない。見出しにある形は、重ねて入れない。足した形のコストは、見出しより 500 高い
+- **自作の技術用語の一覧** `data/english/terms.txt`(`github` `rust` `git` `python` など。作者が書いた。MIT OR Apache-2.0、出典の ID は `kinamoci-terms`)。形は `語` か `語<TAB>印`(印は `n`・`v`・`nv`。活用形を作る)。EJDict-hand にある語は、重ねて入れない
 - 品詞は Mozc の「名詞,一般」。コストは長い語ほど低い(`max(3500, 9000 - 500 × 長さ)`。仮の値で、英語まじりの評価セットで決め直す)
 
-数(EJDict-hand、2026-12-14 に取得した版 `bea8345`。末尾の `n` を `ん` にしたあと):
+数(EJDict-hand、2026-12-14 に取得した版 `bea8345`。末尾の `n` を `ん` にし、活用形と自作の一覧を足したあと):
 
 | | 数 |
 |---|---|
 | 読んだ行 | 45,408 |
 | 取り込める形の見出し | 35,029 |
-| かなとして読めるので入れない | 4,466(12.7%) |
-| 読みに使えない文字がある | 43 |
-| **パックの語** | **30,520**(約 1.7 MB) |
+| かなとして読めるので入れない(見出し・活用形・一覧の全部で) | 4,486 |
+| 読みに使えない文字がある | 140 |
+| **パックの語** | **68,247**(約 3.6 MB) |
+| うち、規則で足した活用形 | 37,624 |
+| うち、自作の技術用語の一覧から | 145 |
+
+活用形と自作の一覧を足す前は 30,520 語(約 1.7 MB)。
 
 ## 作り方
 
 ```sh
 scripts/fetch/ejdict.sh                      # work/sources/ejdict に取得(版は sources.toml の revision。sha256 を確かめる)
-kinamoci-dictool import-ejdict               # work/packs/ejdict.tsv(読み・左ID・右ID・コスト・表記)
-kinamoci-dictool build-pack work/packs/ejdict.tsv --source ejdict --name english \
-  --description "EJDict-hand(CC0)の見出しの英単語" -o build/english.kmdic
+kinamoci-dictool import-ejdict               # work/packs/ejdict.tsv(読み・左ID・右ID・コスト・表記・出典)。data/english/terms.txt も読む
+kinamoci-dictool build-pack work/packs/ejdict.tsv --source ejdict --source kinamoci-terms --name english \
+  --description "EJDict-hand(CC0)の見出しの英単語と活用形、自作の技術用語" -o build/english.kmdic
 kinamoci-dictool licenses build/english.kmdic   # CC0-1.0 と NOTICE.txt が出る
 ```
 
