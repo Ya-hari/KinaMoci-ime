@@ -4,6 +4,7 @@
 # 形: 語<TAB>印<TAB>表記。語は小文字の英字だけで 3 字以上。印は、活用形を作るとき n(名詞: 複数形)・v(動詞: s・ed・ing)・nv
 # 表記は、大文字を含む書き方(サービス名など。Netflix)。小文字にすると語と同じにする。表記のある語は、同じ綴りの小文字の語より上に出る
 # かなとして読めてしまう語(全部かなになる綴り)は、書いても入らない(日本語のまま)
+# 印 k: 打ったキーで引く語。全部かなとして読める綴りでも、その綴りを打ったときだけ英語にする(youtube)。かなにすると普通の日本語になる語には付けない
 #
 # 道具・言語
 github
@@ -165,7 +166,7 @@ hdd	n
 ram
 # サービス・製品(表記は、そのサービスの書き方)
 google		Google
-youtube		YouTube
+youtube	k	YouTube
 twitter		Twitter
 facebook		Facebook
 instagram		Instagram
@@ -174,27 +175,27 @@ spotify		Spotify
 discord		Discord
 slack		Slack
 zoom		Zoom
-notion		Notion
+notion	k	Notion
 figma		Figma
 chrome		Chrome
 firefox		Firefox
 safari		Safari
-amazon		Amazon
-openai		OpenAI
+amazon	k	Amazon
+openai	k	OpenAI
 chatgpt		ChatGPT
 claude		Claude
-gemini		Gemini
+gemini	k	Gemini
 copilot		Copilot
 iphone	n	iPhone
 ipad	n	iPad
 macbook	n	MacBook
-linkedin		LinkedIn
+linkedin	k	LinkedIn
 reddit		Reddit
 twitch		Twitch
 tiktok		TikTok
-hulu		Hulu
+hulu	k	Hulu
 disney		Disney
-nintendo		Nintendo
+nintendo	k	Nintendo
 playstation		PlayStation
 xbox		Xbox
 dropbox		Dropbox

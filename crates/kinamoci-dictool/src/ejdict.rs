@@ -83,6 +83,8 @@ pub struct Report {
     pub forms: usize,
     /// 書いた語のうち、自作の技術用語の一覧から(その活用形も含む)
     pub terms: usize,
+    /// 書いた語のうち、打ったキーで引く語(一覧の印 `k`)
+    pub keyed: usize,
 }
 
 /// 語の品詞(活用形を作るため)。
@@ -225,6 +227,19 @@ pub struct Term {
     pub kind: Kind,
     /// 表記(`Netflix` のように、大文字を含むとき)。なければ、打つ綴りのまま
     pub surface: Option<String>,
+    /// 打ったキーで引く語(印 `k`)。全部かなとして読める綴りでも、その綴りを打ったときだけ英語にする(`youtube`)
+    pub keyed: bool,
+}
+
+/// 打ったキーで引く語の、コスト(かなの読みの語より上に出す)。
+pub const KEYED_TERM_COST: i16 = 1500;
+
+/// 打ったキーで引く語の見出し: 綴りを全角の英字にしたもの(`ｙｏｕｔｕｂｅ`)。打って出る読みとは、ぶつからない
+/// (変換器は、打ったキーの並びで、この見出しを引く。`kinamoci_core::romaji_word`)。
+pub fn keyed_reading(word: &str) -> String {
+    word.chars()
+        .map(|c| char::from_u32(c as u32 + 0xFEE0).unwrap_or(c))
+        .collect()
 }
 
 /// 表記のある語(サービス名など)の、コストの割り引き(同じ綴りの、小文字の語より上に出す)。
@@ -247,7 +262,9 @@ pub fn parse_terms(text: &str) -> Result<Vec<Term>, String> {
                 i + 1
             ));
         }
-        let kind = Kind::of_tag(cols.next().unwrap_or(""));
+        let tag = cols.next().unwrap_or("");
+        let kind = Kind::of_tag(tag);
+        let keyed = tag.contains('k');
         let surface = cols.next().filter(|s| !s.is_empty()).map(str::to_string);
         if let Some(surface) = &surface
             && surface.to_ascii_lowercase() != word
@@ -261,6 +278,7 @@ pub fn parse_terms(text: &str) -> Result<Vec<Term>, String> {
             word: word.to_string(),
             kind,
             surface,
+            keyed,
         });
     }
     Ok(out)
@@ -390,12 +408,17 @@ pub fn import(
             }
         }
     }
+    // 打ったキーで引く語(見出しは全角の英字の綴り。表記, 綴り)
+    let mut keyed: Vec<(String, String)> = Vec::new();
     if let Some(path) = terms {
         let text = std::fs::read_to_string(path)
             .map_err(|e| format!("{} を読めません: {e}", path.display()))?;
         let list = parse_terms(&text).map_err(|e| format!("{}: {e}", path.display()))?;
         for term in list {
             let word = term.word;
+            if term.keyed {
+                keyed.push((term.surface.clone().unwrap_or(word.clone()), word.clone()));
+            }
             if term.kind.verb {
                 verbs.insert(word.clone());
             }
@@ -441,6 +464,15 @@ pub fn import(
             Err(Skip::Readable) => report.readable += 1,
             Err(Skip::Unencodable) => report.unencodable += 1,
         }
+    }
+    for (surface, word) in &keyed {
+        let reading = keyed_reading(word);
+        out.push_str(&format!(
+            "{reading}\t{pos}\t{pos}\t{KEYED_TERM_COST}\t{surface}\t{TERMS_SOURCE}\n"
+        ));
+        report.written += 1;
+        report.terms += 1;
+        report.keyed += 1;
     }
     if let Some(dir) = output.parent() {
         std::fs::create_dir_all(dir)?;
