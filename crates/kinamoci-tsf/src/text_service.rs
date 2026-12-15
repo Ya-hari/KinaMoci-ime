@@ -25,12 +25,14 @@ use windows::Win32::System::Variant::VARIANT;
 use windows::Win32::UI::TextServices::{
     CLSID_TF_CategoryMgr, GUID_PROP_ATTRIBUTE, IEnumTfDisplayAttributeInfo, ITfCategoryMgr,
     ITfComposition, ITfCompositionSink, ITfCompositionSink_Impl, ITfContext, ITfContextComposition,
-    ITfDisplayAttributeInfo, ITfDisplayAttributeProvider, ITfDisplayAttributeProvider_Impl,
-    ITfEditSession, ITfEditSession_Impl, ITfInsertAtSelection, ITfKeyEventSink,
-    ITfKeyEventSink_Impl, ITfKeystrokeMgr, ITfRange, ITfTextInputProcessor_Impl,
-    ITfTextInputProcessorEx, ITfTextInputProcessorEx_Impl, ITfThreadMgr, TF_AE_NONE, TF_ANCHOR_END,
+    ITfContextView, ITfDisplayAttributeInfo, ITfDisplayAttributeProvider,
+    ITfDisplayAttributeProvider_Impl, ITfEditSession, ITfEditSession_Impl, ITfInsertAtSelection,
+    ITfKeyEventSink, ITfKeyEventSink_Impl, ITfKeystrokeMgr, ITfRange, ITfSource,
+    ITfTextInputProcessor_Impl, ITfTextInputProcessorEx, ITfTextInputProcessorEx_Impl,
+    ITfTextLayoutSink, ITfTextLayoutSink_Impl, ITfThreadMgr, TF_AE_NONE, TF_ANCHOR_END,
     TF_ANCHOR_START, TF_CONTEXT_EDIT_CONTEXT_FLAGS, TF_DEFAULT_SELECTION, TF_ES_ASYNCDONTCARE,
     TF_ES_READ, TF_ES_READWRITE, TF_ES_SYNC, TF_IAS_QUERYONLY, TF_SELECTION, TF_SELECTIONSTYLE,
+    TfLayoutCode,
 };
 use windows::Win32::UI::WindowsAndMessaging::{GUITHREADINFO, GetGUIThreadInfo, GetWindowRect};
 use windows::core::{BOOL, ComObject, GUID, IUnknownImpl, Interface, Ref, Result, implement};
@@ -207,6 +209,8 @@ struct Anchor {
     rect: Rect,
     /// 文書を表示している窓(窓の持ち主にする)
     owner: Option<HWND>,
+    /// アプリが答えた、文字の位置か(`false` は、代わりの位置。レイアウトが決まったら、読み直す)
+    exact: bool,
 }
 
 /// `range` の文字の、画面の上の位置。アプリが教えられないとき(レイアウトがまだ、など)は、
@@ -233,7 +237,11 @@ fn text_position(context: &ITfContext, ec: u32, range: &ITfRange) -> Option<Anch
     };
     let first = ask(range);
     if let Ok(rect) = first {
-        return Some(Anchor { rect, owner });
+        return Some(Anchor {
+            rect,
+            owner,
+            exact: true,
+        });
     }
     // 範囲の全部の位置は分からなくても、一部(先頭の 1 文字、先頭、末尾)なら答えるアプリがある
     let mut tried = vec![format!("whole: {}", describe(&first))];
@@ -249,12 +257,20 @@ fn text_position(context: &ITfContext, ec: u32, range: &ITfRange) -> Option<Anch
         tried.push(format!("{name}: {}", describe(&answer)));
         if let Ok(rect) = answer {
             log_anchor_failure(&tried, true, true);
-            return Some(Anchor { rect, owner });
+            return Some(Anchor {
+                rect,
+                owner,
+                exact: true,
+            });
         }
     }
     let fallback = fallback_rect(owner);
     log_anchor_failure(&tried, false, fallback.is_some());
-    fallback.map(|rect| Anchor { rect, owner })
+    fallback.map(|rect| Anchor {
+        rect,
+        owner,
+        exact: false,
+    })
 }
 
 fn describe(answer: &Result<Rect>) -> String {
@@ -564,7 +580,8 @@ struct State {
     ITfTextInputProcessorEx,
     ITfKeyEventSink,
     ITfCompositionSink,
-    ITfDisplayAttributeProvider
+    ITfDisplayAttributeProvider,
+    ITfTextLayoutSink
 )]
 pub struct TextService {
     state: RefCell<State>,
@@ -584,6 +601,20 @@ pub struct TextService {
     learning_off: Cell<Option<bool>>,
     /// 入力欄の性質を読めなかったことを、ログに書いたか(打つたびに書かない)
     scope_error_logged: Cell<bool>,
+    /// 候補の窓を、代わりの位置に出している間の、読み直しに要るもの(レイアウトが決まったら、正しい位置に動かす)
+    relocate: RefCell<Option<Relocate>>,
+    /// レイアウトの変化を聞いている入力欄と、その登録の番号
+    layout_advise: RefCell<Option<(ITfContext, u32)>>,
+    /// 読み直しの結果を、ログに書いたか(1 つのアプリにつき 1 度)
+    relocate_logged: Cell<bool>,
+}
+
+/// 候補の窓が、アプリの答えでない位置に出ているとき、位置を読み直すための覚え書き。
+struct Relocate {
+    context: ITfContext,
+    candidates: Candidates,
+    message: Option<&'static str>,
+    clause: Option<Clause>,
 }
 
 impl TextService {
@@ -610,6 +641,9 @@ impl TextService {
             mode_query: RefCell::new(None),
             learning_off: Cell::new(None),
             scope_error_logged: Cell::new(false),
+            relocate: RefCell::new(None),
+            layout_advise: RefCell::new(None),
+            relocate_logged: Cell::new(false),
         }
     }
 
@@ -641,6 +675,9 @@ impl TextService {
             *composition = None;
         }
         self.with_state(|s| s.backend.reset());
+        if let Ok(mut relocate) = self.relocate.try_borrow_mut() {
+            *relocate = None;
+        }
         if let Ok(mut window) = self.candidate_window.try_borrow_mut() {
             window.hide();
         }
@@ -689,6 +726,7 @@ impl ITfTextInputProcessor_Impl for TextService_Impl {
                 *composition = None;
             }
             self.with_candidate_window(CandidateWindow::destroy);
+            self.stop_watching_layout();
             if was_active {
                 log!("deactivated");
             }
@@ -1070,13 +1108,121 @@ impl TextService_Impl {
             cursor: preedit.cursor,
             atom,
         };
-        show_preedit(context, client_id, sink, composition, shown)?;
+        show_preedit(context.clone(), client_id, sink, composition, shown)?;
+        // 代わりの位置に出したときは、レイアウトが決まってから、読み直す
+        let waiting = anchor.get().is_some_and(|a| !a.exact);
+        if let Ok(mut relocate) = self.relocate.try_borrow_mut() {
+            *relocate = match (&candidates, waiting) {
+                (Some(candidates), true) => Some(Relocate {
+                    context: context.clone(),
+                    candidates: candidates.clone(),
+                    message,
+                    clause,
+                }),
+                _ => None,
+            };
+        }
+        if waiting && candidates.is_some() {
+            self.watch_layout(&context);
+        }
         if let Some(candidates) = candidates {
             self.show_candidates(&candidates, anchor.get(), message);
         } else if let Some(message) = message {
             self.show_notice(message, anchor.get());
         }
         Ok(())
+    }
+
+    /// この入力欄のレイアウトが変わったら、知らせてもらう(すでに別の入力欄を聞いていたら、そちらはやめる)。
+    fn watch_layout(&self, context: &ITfContext) {
+        let Ok(mut advise) = self.layout_advise.try_borrow_mut() else {
+            return;
+        };
+        if advise
+            .as_ref()
+            .is_some_and(|(held, _)| held.as_raw() == context.as_raw())
+        {
+            return;
+        }
+        if let Some((old, cookie)) = advise.take()
+            && let Ok(source) = old.cast::<ITfSource>()
+        {
+            // SAFETY: 登録したときの番号を、そのまま返す
+            let _ = unsafe { source.UnadviseSink(cookie) };
+        }
+        let sink: ITfTextLayoutSink = self.to_interface();
+        let registered = context.cast::<ITfSource>().and_then(|source| {
+            // SAFETY: GUID は有効な参照。`sink` は、いま生きている
+            unsafe { source.AdviseSink(&ITfTextLayoutSink::IID, &sink) }
+        });
+        match registered {
+            Ok(cookie) => *advise = Some((context.clone(), cookie)),
+            Err(e) => log!("cannot listen to layout changes: {e}"),
+        }
+    }
+
+    /// レイアウトの変化を聞くのをやめる。
+    fn stop_watching_layout(&self) {
+        if let Ok(mut relocate) = self.relocate.try_borrow_mut() {
+            *relocate = None;
+        }
+        if let Ok(mut advise) = self.layout_advise.try_borrow_mut()
+            && let Some((context, cookie)) = advise.take()
+            && let Ok(source) = context.cast::<ITfSource>()
+        {
+            // SAFETY: 登録したときの番号を、そのまま返す
+            let _ = unsafe { source.UnadviseSink(cookie) };
+        }
+    }
+
+    /// レイアウトが決まったあと、候補の窓を、アプリの答えの位置に動かす。
+    fn relocate_candidates(&self) {
+        let Some((context, candidates, message, clause)) =
+            self.relocate.try_borrow().ok().and_then(|r| {
+                r.as_ref()
+                    .map(|r| (r.context.clone(), r.candidates.clone(), r.message, r.clause))
+            })
+        else {
+            return;
+        };
+        let Some(composition) = self.composition.try_borrow().ok().and_then(|c| c.clone()) else {
+            return;
+        };
+        let Some(client_id) = self.with_state(|s| s.client_id) else {
+            return;
+        };
+        let found = Rc::new(Cell::new(None));
+        let out = Rc::clone(&found);
+        let inner = context.clone();
+        let session: ITfEditSession = EditSession {
+            task: RefCell::new(Some(Box::new(move |ec| {
+                let range = call!(composition.GetRange())?;
+                let part = clause.and_then(|c| sub_range(ec, &range, c.start, c.end).ok());
+                out.set(text_position(&inner, ec, part.as_ref().unwrap_or(&range)));
+                Ok(())
+            }))),
+        }
+        .into();
+        let asked = call!(context.RequestEditSession(client_id, &session, TF_ES_SYNC | TF_ES_READ))
+            .and_then(|hr| hr.ok());
+        let anchor = found.get().filter(|a| a.exact);
+        if !self.relocate_logged.replace(true) {
+            log!(
+                "layout changed: {}",
+                match (&asked, &anchor) {
+                    (Err(e), _) => format!("cannot read the position ({e})"),
+                    (Ok(()), Some(_)) => "moved the candidate window".to_string(),
+                    (Ok(()), None) => "the position is still unknown".to_string(),
+                }
+            );
+        }
+        let Some(anchor) = anchor else {
+            return;
+        };
+        if let Ok(mut relocate) = self.relocate.try_borrow_mut() {
+            *relocate = None;
+        }
+        self.show_candidates(&candidates, Some(anchor), message);
     }
 
     /// 候補ウィンドウを触る。**窓の失敗やパニックは、ここで止めて、キーの処理に影響させない。**
@@ -1170,6 +1316,21 @@ impl ITfCompositionSink_Impl for TextService_Impl {
     ) -> Result<()> {
         guarded("OnCompositionTerminated", || {
             self.reset();
+            Ok(())
+        })
+    }
+}
+
+impl ITfTextLayoutSink_Impl for TextService_Impl {
+    /// アプリの、文字の配置が変わったとき。位置が分からず、代わりの位置に窓を出していたなら、読み直す。
+    fn OnLayoutChange(
+        &self,
+        _pic: Ref<ITfContext>,
+        _lcode: TfLayoutCode,
+        _pview: Ref<ITfContextView>,
+    ) -> Result<()> {
+        guarded("OnLayoutChange", || {
+            self.relocate_candidates();
             Ok(())
         })
     }
