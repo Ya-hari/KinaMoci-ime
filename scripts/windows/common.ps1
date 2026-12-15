@@ -164,11 +164,22 @@ function Send-Report([string]$kind, [string]$code) {
     } finally { $stream.Dispose() }
 }
 
-# 書いている途中でも読めるように開いて、改行まで書けた行だけを返す。
+# 書いている途中でも読めるように開いて、改行まで書けた行だけを返す。ファイルがない(まだ作られていない・もう消された)ときは、何も返さない。
 function Read-ReportLines([string]$path) {
-    if (-not (Test-Path -LiteralPath $path)) { return }
-    # Delete も許す。解除では、書いた側が、読んでいる間にこのファイルを消すことがある
-    $stream = New-Object IO.FileStream($path, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]'ReadWrite, Delete')
+    # 「あるか確かめてから開く」と、その間に書いた側が消したとき、開くのに失敗する(解除では、昇格した側が終わる前に消す)。
+    # そのため、確かめずに開き、なかったときの例外だけを、「まだ何もない」として扱う
+    try {
+        # Delete も許す。解除では、書いた側が、読んでいる間にこのファイルを消すことがある
+        $stream = New-Object IO.FileStream($path, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]'ReadWrite, Delete')
+    } catch [IO.FileNotFoundException], [IO.DirectoryNotFoundException], [UnauthorizedAccessException] {
+        # UnauthorizedAccessException は、消す途中(削除の予約中)のファイルを開いたとき
+        return
+    } catch {
+        # New-Object は、.NET の例外を MethodInvocationException で包むので、中を見る
+        $inner = $_.Exception.InnerException
+        if ($inner -is [IO.FileNotFoundException] -or $inner -is [IO.DirectoryNotFoundException] -or $inner -is [UnauthorizedAccessException]) { return }
+        throw
+    }
     try { $text = (New-Object IO.StreamReader($stream)).ReadToEnd() } finally { $stream.Dispose() }
     $end = $text.LastIndexOf("`n")
     if ($end -ge 0) { $text.Substring(0, $end) -split "`r?`n" }
