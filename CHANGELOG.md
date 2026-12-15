@@ -1,5 +1,32 @@
 # Changelog
 
+## [0.5.0](https://github.com/Ya-hari/KinaMoci-ime/compare/v0.4.0...v0.5.0) (2026-12-15)
+
+
+### 追加
+
+* 地名パック(zipcode.kmdic)を、あれば読むようにする(0.5.0 に入れる) ([#178](https://github.com/Ya-hari/KinaMoci-ime/issues/178)) ([3091213](https://github.com/Ya-hari/KinaMoci-ime/commit/3091213e9886a6a4d2765933c9bbe931e6b9392c))
+* 打ち間違いの記録から、テストセットの材料を書き出す(kinamoci-eval --export-typo-log) ([#162](https://github.com/Ya-hari/KinaMoci-ime/issues/162)) ([31a9440](https://github.com/Ya-hari/KinaMoci-ime/commit/31a944090bc1fff36c9623df8355f3ceacd099c6))
+* 打ち間違いの記録の書き出しで、backspaced も見直す行にする ([#168](https://github.com/Ya-hari/KinaMoci-ime/issues/168)) ([5d4fb8d](https://github.com/Ya-hari/KinaMoci-ime/commit/5d4fb8dce9805c17ba41a30b7f104f955d243867))
+* 打ち間違いの記録を足す(設定 typo_record.enabled、既定オフ。この PC の中にだけ残す) ([#159](https://github.com/Ya-hari/KinaMoci-ime/issues/159)) ([5c01a1b](https://github.com/Ya-hari/KinaMoci-ime/commit/5c01a1b0b952afda8ab0ca7e1997569d6ddc9c59))
+* 打ち間違いを直して確定した直後の Backspace を、記録に足す(backspaced) ([#166](https://github.com/Ya-hari/KinaMoci-ime/issues/166)) ([7521281](https://github.com/Ya-hari/KinaMoci-ime/commit/75212818138a202e641623d545111db87ade1df2))
+* 日本語と英語の自動の見分け(ローマ字のまま打った英単語を、英語のまま残す。設定 conversion.english_detect、既定オン) ([#198](https://github.com/Ya-hari/KinaMoci-ime/issues/198)) ([168ba67](https://github.com/Ya-hari/KinaMoci-ime/commit/168ba674acc3aea65f12a678b845c52dcf4ece8d))
+* 直して確定した答えに watch_backspace を付ける(設定オンのときだけ、DLL に Backspace の見張りを頼む) ([#176](https://github.com/Ya-hari/KinaMoci-ime/issues/176)) ([4cf2dd9](https://github.com/Ya-hari/KinaMoci-ime/commit/4cf2dd94f05bd25a30e39aa76a29a1eb7c6ca4a8))
+* 英単語の辞書(english.kmdic)を読み込み、打ち間違いの吸収で怪しい語にしない ([#192](https://github.com/Ya-hari/KinaMoci-ime/issues/192)) ([d8e3028](https://github.com/Ya-hari/KinaMoci-ime/commit/d8e302803a01f11b60e4094e038e901e4858dada))
+* 英単語の辞書パックに、活用形(allowed など)と自作の技術用語の一覧(github・rust・git など)を足す ([#203](https://github.com/Ya-hari/KinaMoci-ime/issues/203)) ([2d00d24](https://github.com/Ya-hari/KinaMoci-ime/commit/2d00d2480ab6fbd99336ad2f4eb4ea6069acc430))
+* 英単語の辞書パックを作る(import-ejdict、EJDict-hand。辞書の符号に全角の英字を足す) ([#186](https://github.com/Ya-hari/KinaMoci-ime/issues/186)) ([577cbda](https://github.com/Ya-hari/KinaMoci-ime/commit/577cbda8b610381ba1cb6b7ae60a7e0cb3aa8a36))
+* 設定画面に、打ち間違いの記録のスイッチ・記録中の表示・全部消すボタンを足す ([#163](https://github.com/Ya-hari/KinaMoci-ime/issues/163)) ([bc9c4c0](https://github.com/Ya-hari/KinaMoci-ime/commit/bc9c4c0682b05d24afee3b5b46d9f711c03763e4))
+* 設定画面に、日本語と英語を自動で見分けるスイッチを足す(conversion.english_detect) ([#199](https://github.com/Ya-hari/KinaMoci-ime/issues/199)) ([3935569](https://github.com/Ya-hari/KinaMoci-ime/commit/393556910378dc50fa35e0e0765780a13f0b7832))
+* 辞書にない英単語を、1 語の途中でかなと英字に分けない。よく使うサービス名を英単語の辞書に足す ([#210](https://github.com/Ya-hari/KinaMoci-ime/issues/210)) ([b482059](https://github.com/Ya-hari/KinaMoci-ime/commit/b48205919c136d41a2bd5ad5648e716c3358d46b))
+
+
+### 修正
+
+* 位置が分からないアプリでは、レイアウトが決まったあとに、候補の窓の位置を読み直す ([#194](https://github.com/Ya-hari/KinaMoci-ime/issues/194)) ([15e354a](https://github.com/Ya-hari/KinaMoci-ime/commit/15e354a9a593d536adfb890fb757f261aee4c6d7))
+* 英単語のすぐあとの日本語で、ローマ字がつながらないようにする。かなで読めるサービス名を英語にする ([#212](https://github.com/Ya-hari/KinaMoci-ime/issues/212)) ([c110b8e](https://github.com/Ya-hari/KinaMoci-ime/commit/c110b8ead4d30139761f940685917ecd0c064209))
+* 解除・インストールの進み具合のファイルが消えた直後に読んでも、失敗しないようにする ([#204](https://github.com/Ya-hari/KinaMoci-ime/issues/204)) ([f2b9d78](https://github.com/Ya-hari/KinaMoci-ime/commit/f2b9d781c9f5a3c4b0b450c1b3284a28771fa67d))
+* 解除で「データも消す」を選んだとき、打ち間違いの記録(typo-log)も消す ([#165](https://github.com/Ya-hari/KinaMoci-ime/issues/165)) ([385dca6](https://github.com/Ya-hari/KinaMoci-ime/commit/385dca6ae5f50a162292e7d947de2881191fe92d))
+
 ## [0.4.0](https://github.com/Ya-hari/KinaMoci-ime/compare/v0.3.1...v0.4.0) (2026-12-12)
 
 
