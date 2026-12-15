@@ -1,0 +1,9 @@
+# reading	expected	tags	left_context	unwanted	note
+# 日本語の中の英単語(作り話の文)。読みの半角の英小文字は、そのまま打つ。英単語は EJDict-hand にある語(英語の辞書パックで見分ける)
+きょうはconsanguinityについてはなす	今日はconsanguinityについて話す	english
+あしたのmeetingはさんじからです	明日のmeetingは3時からです|明日のmeetingは三時からです	english
+このblowlampはふるいです	このblowlampは古いです	english
+いまのstatusをおしえてください	今のstatusを教えてください	english
+newsをみてからでかけます	newsを見てから出かけます	english
+これはallowするだけです	これはallowするだけです	english
+わたしはabandonedなたてものがすきです	私はabandonedな建物が好きです	english

@@ -476,10 +476,10 @@ impl InputBuffer {
         alnum::ascii_in_context(&fullwidth_letters(&self.composer(&romaji).kana()))
     }
 
-    /// 保留中のローマ字が `n` だけか(確定すると `ん` になる)。
-    fn pending_is_n(&self) -> bool {
+    /// 保留中のローマ字があるか(かなにならずに残っている英字)。
+    fn has_pending(&self) -> bool {
         let (romaji, literal) = self.split();
-        literal.is_empty() && self.composer(romaji).pending() == "n"
+        literal.is_empty() && !self.composer(romaji).pending().is_empty()
     }
 
     /// カーソルより左の読み。保留中のローマ字も確定させる。
@@ -698,12 +698,27 @@ fn with_shown(shown: &[LiveClause], rest: &str) -> String {
 /// 打ち間違いを直した読みを変換しているときは、残りの位置を、打ったとおりの読みで数える。
 fn with_shown_buffer(shown: &[LiveClause], buffer: &InputBuffer) -> String {
     let converted: usize = shown.iter().map(|c| c.reading.chars().count()).sum();
-    if !buffer.fix.is_empty() && converted == buffer.settled_reading().chars().count() {
-        let mut text: String = shown.iter().map(|c| c.surface.as_str()).collect();
-        text.extend(buffer.text().chars().skip(buffer.typed_settled_count()));
-        return text;
+    let mut text =
+        if !buffer.fix.is_empty() && converted == buffer.settled_reading().chars().count() {
+            let mut text: String = shown.iter().map(|c| c.surface.as_str()).collect();
+            text.extend(buffer.text().chars().skip(buffer.typed_settled_count()));
+            text
+        } else {
+            with_shown(shown, &buffer.text())
+        };
+    // 英単語の途中(半角の英字のあと)の、保留中の英字は、半角で見せる
+    let tail = shown
+        .iter()
+        .map(|c| c.surface.chars().count())
+        .sum::<usize>();
+    let before = text.chars().take(tail).last();
+    if before.is_some_and(|c| c.is_ascii_alphanumeric()) {
+        let rest: String = text.chars().skip(tail).collect();
+        if rest.chars().all(|c| matches!(c, 'ａ'..='ｚ')) && !rest.is_empty() {
+            text = text.chars().take(tail).collect::<String>() + &alnum::halfwidth(&rest);
+        }
     }
-    with_shown(shown, &buffer.text())
+    text
 }
 
 /// 長さを決めた 1 つの文節(その読みだけを変換した候補)。
@@ -839,11 +854,12 @@ impl Live {
         }
     }
 
-    /// 確定の直前: 保留中の `n` は `ん` になるので、`ん` まで含めて変換し直す。
+    /// 確定の直前: 保留中のローマ字があれば、それを含めて変換し直す(`n` は `ん` になる。
+    /// 英単語の最後の英字も、語のまとまりに入る)。
     fn before_commit(&mut self, buffer: &InputBuffer, engine: Option<&Converter>) {
         if let Some(converter) = engine
             && !self.shown.is_empty()
-            && buffer.pending_is_n()
+            && buffer.has_pending()
             && self.shown_reading() == buffer.settled_reading()
         {
             self.shown = self.conversion.update(converter, &buffer.reading());
@@ -1931,6 +1947,55 @@ mod tests {
             last = s.send_key(&KeyEvent::char(c), engine);
         }
         last
+    }
+
+    #[test]
+    fn an_english_word_typed_in_romaji_stays_english_and_can_be_switched_off() {
+        use crate::testutil::mini_with_english;
+        let engine = mini_with_english(
+            "english",
+            &[("ｂぉｗぁｍｐ", "blowlamp"), ("ｓたつｓ", "status")],
+        );
+        let typed = |live: bool, text: &str, keys: &[Key]| {
+            let mut s = session();
+            s.set_live(LiveOptions {
+                enabled: live,
+                ..LiveOptions::default()
+            });
+            type_str(&mut s, text, Some(&engine));
+            let mut out = Output::default();
+            for k in keys {
+                out = key(&mut s, *k, Some(&engine));
+            }
+            out.committed.unwrap_or_default()
+        };
+        // ライブ変換なら Enter で、そうでなければ Space の 1 位で、英語のまま(最後の英字も半角)
+        assert_eq!(typed(true, "blowlamp", &[Key::Enter]), "blowlamp");
+        assert_eq!(
+            typed(false, "blowlamp", &[Key::Space, Key::Enter]),
+            "blowlamp"
+        );
+        // 日本語の中でも
+        assert!(typed(true, "blowlamphaiitenki", &[Key::Enter]).starts_with("blowlamp"));
+        // 変換して英語を見せているとき、Esc で、かなの読み(打ったとおり)に戻る
+        let mut s = live_session(SpaceClause::Last);
+        type_str(&mut s, "blowlamp", Some(&engine));
+        let shown = preedit_text(&key(&mut s, Key::Space, Some(&engine)));
+        assert_eq!(shown, "blowlamp");
+        let back = preedit_text(&key(&mut s, Key::Escape, Some(&engine)));
+        assert!(back.contains('ぉ'), "{back}");
+        // Backspace は、打った英字を 1 つ消して、消している所が分かるように、かなで見せる
+        let mut s = live_session(SpaceClause::Last);
+        type_str(&mut s, "blowlamp", Some(&engine));
+        let erased = preedit_text(&key(&mut s, Key::Backspace, Some(&engine)));
+        assert!(
+            erased.contains('ぉ') && !erased.contains(['p', 'ｐ']),
+            "{erased}"
+        );
+        // 設定でオフにすると、英単語の辞書を使わない
+        engine.set_english_enabled(false);
+        assert_ne!(typed(true, "blowlamp", &[Key::Enter]), "blowlamp");
+        engine.set_english_enabled(true);
     }
 
     fn key(s: &mut Session, key: Key, engine: Option<&Converter>) -> Output {
