@@ -32,6 +32,8 @@ pub enum Origin {
     Unknown,
     /// 利用者がユーザー辞書に登録した語
     User,
+    /// 辞書にない英単語を、打ったキーそのもの(半角の英字)にした語([`crate::romaji_word`])
+    Typed,
 }
 
 /// ラティスの1つの節点(読みの `start..end` に当てはまる1語)。

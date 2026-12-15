@@ -29,6 +29,9 @@ use kinamoci_dict::{Connection, kana};
 /// 取り込む語の品詞(Mozc の `id.def` の名前)。
 pub const POS_NAME: &str = "名詞,一般,*,*,*,*,*";
 
+/// 動詞の英単語(活用形でないもの)の品詞。後ろに「する」が付きやすい(`pushした` を `push下` にしない)。
+pub const POS_VERB_NAME: &str = "名詞,サ変接続,*,*,*,*,*";
+
 /// 取り込む語の、最小の長さ(文字数)。
 pub const MIN_LEN: usize = 3;
 
@@ -214,8 +217,22 @@ fn irregular_base(meaning: &str) -> Vec<String> {
     out
 }
 
-/// 自作の技術用語の一覧(`語` か `語<TAB>印`。印は `n`・`v`・`nv`。`#` で始まる行と空の行は読み飛ばす)。
-pub fn parse_terms(text: &str) -> Result<Vec<(String, Kind)>, String> {
+/// 自作の一覧の 1 語。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Term {
+    /// 打つ綴り(小文字の英字)
+    pub word: String,
+    pub kind: Kind,
+    /// 表記(`Netflix` のように、大文字を含むとき)。なければ、打つ綴りのまま
+    pub surface: Option<String>,
+}
+
+/// 表記のある語(サービス名など)の、コストの割り引き(同じ綴りの、小文字の語より上に出す)。
+pub const NAMED_TERM_DISCOUNT: i16 = 500;
+
+/// 自作の技術用語の一覧(`語`、`語<TAB>印`、`語<TAB>印<TAB>表記`。印は `n`・`v`・`nv` か空。
+/// 表記は、英字だけで、小文字にすると語と同じもの(`netflix<TAB><TAB>Netflix`)。`#` で始まる行と空の行は読み飛ばす)。
+pub fn parse_terms(text: &str) -> Result<Vec<Term>, String> {
     let mut out = Vec::new();
     for (i, line) in text.lines().enumerate() {
         let line = line.trim_end();
@@ -230,7 +247,21 @@ pub fn parse_terms(text: &str) -> Result<Vec<(String, Kind)>, String> {
                 i + 1
             ));
         }
-        out.push((word.to_string(), Kind::of_tag(cols.next().unwrap_or(""))));
+        let kind = Kind::of_tag(cols.next().unwrap_or(""));
+        let surface = cols.next().filter(|s| !s.is_empty()).map(str::to_string);
+        if let Some(surface) = &surface
+            && surface.to_ascii_lowercase() != word
+        {
+            return Err(format!(
+                "{} 行目: 表記「{surface}」は、小文字にすると語「{word}」と同じにしてください",
+                i + 1
+            ));
+        }
+        out.push(Term {
+            word: word.to_string(),
+            kind,
+            surface,
+        });
     }
     Ok(out)
 }
@@ -301,6 +332,9 @@ pub fn import(
     let pos = (0..connection.pos_name_count())
         .find(|&id| connection.pos_name(id as u16) == Some(POS_NAME))
         .ok_or(format!("連接表に品詞「{POS_NAME}」がありません"))? as u16;
+    let verb_pos = (0..connection.pos_name_count())
+        .find(|&id| connection.pos_name(id as u16) == Some(POS_VERB_NAME))
+        .ok_or(format!("連接表に品詞「{POS_VERB_NAME}」がありません"))? as u16;
 
     let mut files: Vec<_> = std::fs::read_dir(source_dir)
         .map_err(|e| format!("{} を読めません: {e}", source_dir.display()))?
@@ -337,16 +371,22 @@ pub fn import(
     }
     report.headwords = kinds.len();
 
-    // 書く語: (語, コストの上乗せ, 出典の番号。0 は EJDict-hand、1 は自作の一覧, 活用形か)
-    let mut queue: Vec<(String, i16, u8, bool)> = Vec::new();
+    // 書く語: (語, 表記, コストの上乗せ, 出典の番号。0 は EJDict-hand、1 は自作の一覧, 活用形か)
+    let mut queue: Vec<(String, Option<String>, i16, u8, bool)> = Vec::new();
     let mut queued: BTreeSet<String> = kinds.keys().cloned().collect();
+    // 動詞の語(活用形でない形を、サ変接続の名詞にする)
+    let mut verbs: BTreeSet<String> = kinds
+        .iter()
+        .filter(|(_, k)| k.verb)
+        .map(|(w, _)| w.clone())
+        .collect();
     for word in kinds.keys() {
-        queue.push((word.clone(), 0, 0, false));
+        queue.push((word.clone(), None, 0, 0, false));
     }
     for (word, kind) in &kinds {
         for form in forms(word, *kind, irregular.contains(word)) {
             if queued.insert(form.clone()) {
-                queue.push((form, FORM_EXTRA_COST, 0, true));
+                queue.push((form, None, FORM_EXTRA_COST, 0, true));
             }
         }
     }
@@ -354,13 +394,22 @@ pub fn import(
         let text = std::fs::read_to_string(path)
             .map_err(|e| format!("{} を読めません: {e}", path.display()))?;
         let list = parse_terms(&text).map_err(|e| format!("{}: {e}", path.display()))?;
-        for (word, kind) in list {
-            if queued.insert(word.clone()) {
-                queue.push((word.clone(), 0, 1, false));
+        for term in list {
+            let word = term.word;
+            if term.kind.verb {
+                verbs.insert(word.clone());
             }
-            for form in forms(&word, kind, irregular.contains(&word)) {
+            if let Some(surface) = term.surface {
+                // 表記のある語は、同じ綴りの語が見出しにあっても足す(表記が違う)
+                if queued.insert(surface.clone()) {
+                    queue.push((word.clone(), Some(surface), -NAMED_TERM_DISCOUNT, 1, false));
+                }
+            } else if queued.insert(word.clone()) {
+                queue.push((word.clone(), None, 0, 1, false));
+            }
+            for form in forms(&word, term.kind, irregular.contains(&word)) {
                 if queued.insert(form.clone()) {
-                    queue.push((form, FORM_EXTRA_COST, 1, true));
+                    queue.push((form, None, FORM_EXTRA_COST, 1, true));
                 }
             }
         }
@@ -370,11 +419,17 @@ pub fn import(
         "# EJDict-hand(CC0)の見出しと、その活用形、自作の技術用語の一覧から作った英単語。読み(英字が全角で残る形)→ 英単語\n\
          # 読み<TAB>左ID<TAB>右ID<TAB>コスト<TAB>表記<TAB>出典(kinamoci-terms は自作の一覧。省略は EJDict-hand)\n",
     );
-    for (word, extra, source, form) in &queue {
+    for (word, named, extra, source, form) in &queue {
         match entry_of(&table, word) {
-            Ok((reading, surface)) => {
+            Ok((reading, typed)) => {
+                let surface = named.clone().unwrap_or(typed);
                 let c = cost.cost(word.chars().count()).saturating_add(*extra);
-                out.push_str(&format!("{reading}\t{pos}\t{pos}\t{c}\t{surface}"));
+                let p = if !*form && verbs.contains(word) {
+                    verb_pos
+                } else {
+                    pos
+                };
+                out.push_str(&format!("{reading}\t{p}\t{p}\t{c}\t{surface}"));
                 if *source > 0 {
                     out.push_str(&format!("\t{TERMS_SOURCE}"));
                 }
@@ -494,21 +549,26 @@ mod tests {
     }
 
     #[test]
-    fn the_terms_list_has_lowercase_words_and_tags() {
-        let list = parse_terms("# メモ\n\ngithub\ncommit\tnv\n").unwrap();
-        assert_eq!(list[0], ("github".to_string(), Kind::default()));
+    fn the_terms_list_has_lowercase_words_tags_and_surfaces() {
+        let list = parse_terms("# メモ\n\ngithub\ncommit\tnv\nnetflix\t\tNetflix\n").unwrap();
+        assert_eq!(list[0].word, "github");
+        assert_eq!(list[0].kind, Kind::default());
         assert_eq!(
-            list[1].1,
+            list[1].kind,
             Kind {
                 noun: true,
                 verb: true
             }
         );
+        assert_eq!(list[2].surface.as_deref(), Some("Netflix"));
         assert!(parse_terms("GitHub\n").is_err());
         assert!(parse_terms("go\n").is_err());
+        // 表記は、小文字にすると語と同じもの
+        assert!(parse_terms("netflix\t\tHulu\n").is_err());
         // リポジトリの一覧も読める
         let ours = parse_terms(include_str!("../../../data/english/terms.txt")).unwrap();
-        assert!(ours.iter().any(|(w, _)| w == "github"));
+        assert!(ours.iter().any(|t| t.word == "github"));
+        assert!(ours.iter().any(|t| t.surface.as_deref() == Some("Netflix")));
     }
 
     #[test]

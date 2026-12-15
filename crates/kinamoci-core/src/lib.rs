@@ -38,6 +38,7 @@ pub mod penalty;
 pub mod predict;
 pub mod rerank;
 pub mod romaji;
+pub mod romaji_word;
 pub mod session;
 pub mod typo;
 pub mod typo_event;
