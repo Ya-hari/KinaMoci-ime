@@ -151,6 +151,8 @@ pub struct Conversion {
     pub prediction: bool,
     /// 打ち間違いを直して変換する(隣のキー・抜け・余計な 1 文字・入れ替えを直した読みも試す)。既定はオン
     pub typo_absorption: bool,
+    /// 日本語と英語の自動の見分け(ローマ字のまま打った英単語を、英語のまま残す)。既定はオン
+    pub english_detect: bool,
 }
 
 impl Default for Conversion {
@@ -161,6 +163,7 @@ impl Default for Conversion {
             space_width: SpaceWidth::default(),
             prediction: true,
             typo_absorption: true,
+            english_detect: true,
         }
     }
 }
@@ -392,6 +395,12 @@ impl Settings {
             &mut settings.conversion.typo_absorption,
             &mut warnings,
         );
+        flag(
+            "conversion.english_detect",
+            &["conversion", "english_detect"],
+            &mut settings.conversion.english_detect,
+            &mut warnings,
+        );
         if let Some(value) = lookup(root, &["conversion", "space_width"]) {
             match SpaceWidth::deserialize(value) {
                 Ok(width) => settings.conversion.space_width = width,
@@ -502,6 +511,10 @@ impl Settings {
         conversion.insert(
             "typo_absorption".into(),
             json!(self.conversion.typo_absorption),
+        );
+        conversion.insert(
+            "english_detect".into(),
+            json!(self.conversion.english_detect),
         );
         conversion.insert(
             "live_space".into(),
@@ -913,6 +926,17 @@ mod tests {
         assert!(bad.settings.conversion.typo_absorption);
         assert_eq!(bad.warnings[0].key, "conversion.typo_absorption");
 
+        assert!(Settings::default().conversion.english_detect);
+        let off = load_json(
+            r#"{"format":"kinamoci-settings","version":1,"conversion":{"english_detect":false}}"#,
+        );
+        assert!(!off.settings.conversion.english_detect);
+        let bad = load_json(
+            r#"{"format":"kinamoci-settings","version":1,"conversion":{"english_detect":0}}"#,
+        );
+        assert!(bad.settings.conversion.english_detect);
+        assert_eq!(bad.warnings[0].key, "conversion.english_detect");
+
         let loaded = load_json(
             r#"{"format":"kinamoci-settings","version":1,"conversion":{"live":true,"live_space":"first"}}"#,
         );
@@ -972,6 +996,7 @@ mod tests {
                 "live_space": "first",
                 "prediction": true,
                 "typo_absorption": false,
+                "english_detect": true,
                 "later": 1
             })
         );

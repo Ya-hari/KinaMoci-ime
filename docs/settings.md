@@ -88,7 +88,7 @@
 
 ```json
 {
-  "conversion": { "live": true, "live_space": "last", "space_width": "follow", "prediction": true, "typo_absorption": true }
+  "conversion": { "live": true, "live_space": "last", "space_width": "follow", "prediction": true, "typo_absorption": true, "english_detect": true }
 }
 ```
 
@@ -99,6 +99,7 @@
 | `conversion.space_width` | `"follow"` / `"half"`。入力していないときの Space の幅。`"follow"` は入力モードに従う(ひらがなは全角、直接入力は半角。Shift+Space で逆)。`"half"` はいつも半角 | `"follow"` |
 | `conversion.prediction` | 真偽。予測変換(入力中に、変換候補と予測を出し、Tab で選ぶ) | `true` |
 | `conversion.typo_absorption` | 真偽。打ち間違いを直して変換する(隣のキー・抜け・余計な 1 文字・入れ替えを直した読みも試す。[ime.md](ime.md)) | `true` |
+| `conversion.english_detect` | 真偽。日本語と英語の自動の見分け(ローマ字のまま打った英単語を、英語のまま残す。英単語の辞書 `english.kmdic` を使う。[ime.md](ime.md)) | `true` |
 
 - 次のキーから効く
 - 設定画面の「変換」のページで変えられる。保存の処理(`apply_to`)は、ここに書いたキーだけを書き換える
