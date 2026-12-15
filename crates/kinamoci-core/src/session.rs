@@ -206,6 +206,34 @@ struct InputBuffer {
     /// カーソルより右の文字(画面に出ているとおりの文字。もう、ローマ字にはしない)。
     /// `raw` は、カーソルより左だけ。
     after: Vec<char>,
+    /// ローマ字を切る位置(`raw` の添え字。その文字の前で、保留中のローマ字を確定させる)。
+    /// 英単語のすぐあとに日本語を打ったとき、英単語の最後の英字と、続くかなのローマ字をつなげない(`discord|de`)
+    breaks: Vec<usize>,
+    /// 比べた読みの組(切らない読み, 切った読み)と、切ったほうが良かったか(打鍵ごとに変換し直さないため)
+    break_scores: std::collections::HashMap<(String, String), bool>,
+    /// 引いた(読み, 打ったキー)が、英単語で終わるか
+    english_ends: std::collections::HashMap<(String, String), bool>,
+}
+
+/// 英単語の切れ目を調べ直す、末尾の打鍵の数。
+const BREAK_WINDOW: usize = 8;
+
+/// 切れ目の良し悪しを比べる読みに含める、切れ目よりあとの打鍵の数。
+const BREAK_AFTER: usize = 6;
+
+/// 切れ目の良し悪しを比べる読みに含める、切れ目より前の打鍵の数(英単語の長さの目安)。
+const BREAK_CONTEXT: usize = 10;
+
+/// `chars` をローマ字にする。`breaks`(`chars` の先頭を `offset` とした添え字)の前で、保留中のローマ字を確定させる。
+fn compose(table: &Arc<RomajiTable>, chars: &[char], breaks: &[usize], offset: usize) -> Composer {
+    let mut composer = Composer::new(Arc::clone(table));
+    for (i, &c) in chars.iter().enumerate() {
+        if i > 0 && breaks.contains(&(offset + i)) {
+            composer.flush();
+        }
+        composer.push(c);
+    }
+    composer
 }
 
 /// 半角の英字(ASCII の英字)を、全角にする。ほかの文字は、そのまま。
@@ -231,6 +259,9 @@ impl InputBuffer {
             fix_settled: 0,
             literal_from: None,
             after: Vec::new(),
+            breaks: Vec::new(),
+            break_scores: std::collections::HashMap::new(),
+            english_ends: std::collections::HashMap::new(),
         }
     }
 
@@ -265,7 +296,8 @@ impl InputBuffer {
     /// 打ち間違いを直す: 末尾の `TYPO_WINDOW` 打ほどを見て、直した語を調べ直す。
     /// 前の部分で直した語は、そのまま残す。カーソルが末尾でないときや、英字のままの部分があるときは、直さない。
     fn apply_fix(&mut self, corrector: &TypoCorrector, converter: &Converter) {
-        if !self.after.is_empty() || self.literal_from.is_some() {
+        // 英単語の切れ目があるときは、直さない(英単語を、打ち間違いとして直さない)
+        if !self.after.is_empty() || self.literal_from.is_some() || !self.breaks.is_empty() {
             self.clear_fix();
             return;
         }
@@ -281,6 +313,8 @@ impl InputBuffer {
             return;
         }
         self.fix_settled = settled;
+        // 打ち間違いを調べる変換にも、打ったキーを渡す(打ったキーで引く英単語を、怪しい語にしない)
+        self.publish_keys();
         // 見るのは、かなになっていない(ASCII の)末尾の部分。区切りは、保留のない位置
         let run_start = self.raw[..settled]
             .iter()
@@ -356,6 +390,7 @@ impl InputBuffer {
     /// カーソルより左を、`chars` で作り直す。
     fn set_head(&mut self, chars: &[char]) {
         self.clear_fix();
+        self.breaks.clear();
         self.raw.clear();
         self.literal_from = None;
         for &c in chars {
@@ -438,6 +473,7 @@ impl InputBuffer {
         self.raw.pop();
         // 保留中のローマ字を戻しただけなら、直した語は、そのまま
         let len = self.raw.len();
+        self.breaks.retain(|&b| b < len);
         self.fix.retain(|f| f.end <= len);
         if self.fix_settled > len {
             self.fix_settled = 0;
@@ -453,12 +489,122 @@ impl InputBuffer {
         self.raw.split_at(at)
     }
 
+    /// ローマ字にする。打ち間違いを直した語がないときは、英単語の切れ目(`breaks`)で切る。
     fn composer(&self, romaji: &[char]) -> Composer {
-        let mut composer = Composer::new(Arc::clone(&self.table));
-        for &c in romaji {
-            composer.push(c);
+        let breaks: &[usize] = if self.fix.is_empty() {
+            &self.breaks
+        } else {
+            &[]
+        };
+        compose(&self.table, romaji, breaks, 0)
+    }
+
+    /// 英単語の切れ目を調べ直す: 末尾の [`BREAK_WINDOW`] 打の中で、そこまでが英単語の辞書の語で終わり、
+    /// 保留中のローマ字が、続くキーとつながる位置(`discord` の `d` と `de`、`lint` の `t` と `ha`、`review` の `w` と `o`)。
+    /// そこで切った読みと、切らない読みを変換して、良いほうにする(`nothing` は切らない)。
+    fn apply_breaks(&mut self, converter: &Converter) {
+        if !self.after.is_empty() || self.literal_from.is_some() {
+            self.breaks.clear();
+            return;
         }
-        composer
+        let before = self.breaks.clone();
+        let len = self.raw.len();
+        let from = len.saturating_sub(BREAK_WINDOW).max(1);
+        self.breaks.retain(|&b| b < from);
+        // pending[i]: 打った i 字までで、保留中のローマ字があるか(切れ目を足したら、作り直す)
+        let pending_of = |this: &InputBuffer| {
+            let mut composer = Composer::new(Arc::clone(&this.table));
+            let mut out = vec![false];
+            for (i, &c) in this.raw.iter().enumerate() {
+                if i > 0 && this.breaks.contains(&i) {
+                    composer.flush();
+                }
+                composer.push(c);
+                out.push(!composer.pending().is_empty());
+            }
+            out
+        };
+        let mut pending = pending_of(self);
+        let mut scored = false;
+        for p in from..len {
+            if !pending[p]
+                || !self.raw[p - 1].is_ascii_lowercase()
+                || !self.raw[p].is_ascii_lowercase()
+            {
+                continue;
+            }
+            // 比べる読みは、切れ目の少し前の、保留のない位置から
+            let start = (0..=p.saturating_sub(BREAK_CONTEXT))
+                .rev()
+                .find(|&s| !pending[s])
+                .unwrap_or(0);
+            let reading = {
+                let mut c = compose(&self.table, &self.raw[start..p], &self.breaks, start);
+                c.flush();
+                fullwidth_letters(&c.kana())
+            };
+            let keys: String = self.raw[p.saturating_sub(BREAK_CONTEXT)..p]
+                .iter()
+                .collect();
+            let ends = match self.english_ends.get(&(reading.clone(), keys.clone())) {
+                Some(&ends) => ends,
+                None => {
+                    let ends = converter.english_word_ends(&reading, &keys);
+                    self.english_ends.insert((reading, keys), ends);
+                    ends
+                }
+            };
+            if !ends {
+                continue;
+            }
+            let end = len.min(p + BREAK_AFTER);
+            // 切ったあとに英字が残るなら、英単語の途中(`disc|ord`)。切らない(末尾の保留中のローマ字は数えない)
+            let after = compose(&self.table, &self.raw[p..end], &[], 0).kana();
+            if after.is_empty() || after.chars().any(|c| c.is_ascii_alphabetic()) {
+                continue;
+            }
+            let mut with = self.breaks.clone();
+            with.push(p);
+            let tail = |breaks: &[usize]| {
+                let mut c = compose(&self.table, &self.raw[start..end], breaks, start);
+                c.flush();
+                fullwidth_letters(&c.kana())
+            };
+            let (plain, split) = (tail(&self.breaks), tail(&with));
+            if plain == split {
+                continue;
+            }
+            let score = |this: &mut InputBuffer, breaks: Vec<usize>, reading: &str| {
+                let saved = std::mem::replace(&mut this.breaks, breaks);
+                this.publish_keys();
+                let score = crate::typo::reading_score(converter, reading);
+                this.breaks = saved;
+                score
+            };
+            let key = (plain.clone(), split.clone());
+            let better = match self.break_scores.get(&key) {
+                Some(&better) => better,
+                None => {
+                    scored = true;
+                    let plain_score = score(self, self.breaks.clone(), &plain);
+                    let split_score = score(self, with.clone(), &split);
+                    let better = split_score < plain_score;
+                    self.break_scores.insert(key, better);
+                    better
+                }
+            };
+            if better {
+                self.breaks = with;
+                pending = pending_of(self);
+            }
+        }
+        if self.breaks != before {
+            // 切れ目が変わったら、打ち間違いは調べ直す
+            self.clear_fix();
+        }
+        if scored || self.breaks != before {
+            self.publish_keys();
+        }
     }
 
     /// 画面に出す文字列(かなのあとに、まだかなにならないローマ字が続く。例: `きょうｈ`)。
@@ -1181,6 +1327,13 @@ impl Session {
         }
     }
 
+    /// 英単語のすぐあとの、ローマ字の切れ目を探す(変換器があるときだけ)。
+    fn find_breaks(&mut self, engine: Option<&Converter>) {
+        if let (Some(converter), State::Input(buffer)) = (engine, &mut self.state) {
+            buffer.apply_breaks(converter);
+        }
+    }
+
     /// 入力中の読みの打ち間違いを、直す(使う設定で、変換器があるときだけ)。
     fn fix_typos(&mut self, engine: Option<&Converter>) {
         let (Some(converter), true, State::Input(buffer)) =
@@ -1564,6 +1717,7 @@ impl Session {
                         self.state = State::Input(buffer);
                     }
                 }
+                self.find_breaks(engine);
                 self.fix_typos(engine);
                 if let State::Input(buffer) = &self.state {
                     self.live.after_typing(buffer, engine);
@@ -2044,6 +2198,50 @@ mod tests {
         // かなにならない英字が残らない入力(日本語だけ)には、英字が出ない
         let japanese = typed("kyouhaiitenkidesune");
         assert!(!japanese.chars().any(|c| c.is_ascii()), "{japanese}");
+    }
+
+    #[test]
+    fn an_english_word_is_cut_where_its_last_letter_would_join_the_next_kana() {
+        use crate::testutil::mini_with_english;
+        // `discord` の読みは `ぢｓこｒｄ`。`discordde` は、ふつうは `dd` が `っ` になる
+        let engine = mini_with_english("english", &[("ぢｓこｒｄ", "discord")]);
+        let typed = |text: &str| {
+            let mut s = live_session(SpaceClause::Last);
+            type_str(&mut s, text, Some(&engine));
+            key(&mut s, Key::Enter, Some(&engine))
+                .committed
+                .unwrap_or_default()
+        };
+        let text = typed("discordde");
+        assert!(
+            text.starts_with("discord") && !text.contains('っ'),
+            "{text}"
+        );
+        // 英単語の辞書を使わない設定では、切らない
+        engine.set_english_enabled(false);
+        let text = typed("discordde");
+        assert!(!text.starts_with("discord"), "{text}");
+        engine.set_english_enabled(true);
+    }
+
+    #[test]
+    fn a_keyed_word_is_found_by_the_typed_keys_not_by_the_reading() {
+        use crate::testutil::mini_with_english;
+        // 全部かなとして読める綴りは、打ったキー(全角の英字)を見出しにする
+        let engine = mini_with_english("english", &[("ｈｕｌｕ", "Hulu")]);
+        let typed = |text: &str| {
+            let mut s = live_session(SpaceClause::Last);
+            type_str(&mut s, text, Some(&engine));
+            key(&mut s, Key::Enter, Some(&engine))
+                .committed
+                .unwrap_or_default()
+        };
+        // (1 拍だけの読みは、ライブ変換しないので、後ろにかなを続ける)
+        let text = typed("huluno");
+        assert!(text.starts_with("Hulu"), "{text}");
+        // 同じ読みでも、ほかの打ち方(`hulu` 以外)では出ない
+        let text = typed("fuxuno");
+        assert!(!text.contains("Hulu"), "{text}");
     }
 
     fn key(s: &mut Session, key: Key, engine: Option<&Converter>) -> Output {

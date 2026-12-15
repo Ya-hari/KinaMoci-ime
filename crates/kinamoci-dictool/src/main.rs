@@ -243,6 +243,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             println!("書いた語                         {}", report.written);
             println!("  うち、規則で足した活用形       {}", report.forms);
             println!("  うち、自作の技術用語の一覧から {}", report.terms);
+            println!("  うち、打ったキーで引く語     {}", report.keyed);
             println!("{} に書きました", output.display());
             Ok(())
         }

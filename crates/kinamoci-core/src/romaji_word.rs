@@ -96,6 +96,11 @@ fn context(lattice: &Lattice) -> Option<(Vec<char>, Vec<Group>)> {
     if !chars.iter().any(|&c| is_leftover_letter(c)) {
         return None;
     }
+    groups_of(chars)
+}
+
+/// 読み `chars` の中の区切り(位置は `chars` に合わせる)。キーが渡されていないか、読みが合わなければ `None`。
+fn groups_of(chars: Vec<char>) -> Option<(Vec<char>, Vec<Group>)> {
     CURRENT.with(|current| {
         let current = current.borrow();
         let keys = current.as_ref()?;
@@ -230,6 +235,58 @@ pub(crate) fn add_nodes(lattice: &mut Lattice, unknown: UnknownWord) {
             penalty: 0,
             origin: Origin::Typed,
         });
+    }
+}
+
+/// 打ったキーで引く語の、キーの長さの上限。
+const MAX_KEYED_LEN: usize = 16;
+
+/// 打ったキーで引く語を置く: つながった区切りの、打ったキーの並び(`youtube`)を、全角の英字にして
+/// 英単語の辞書(`dictionary` 番目の `dict`)で引く。全部かなとして読める綴りのサービス名を、その綴りを
+/// 打ったときだけ英語にする(読みで引かないので、`furu` と打った `ふる` は `Hulu` にならない)。
+pub(crate) fn add_keyed_words(
+    lattice: &mut Lattice,
+    dict: &kinamoci_dict::Dictionary,
+    dictionary: usize,
+) {
+    let chars: Vec<char> = lattice.reading(0, lattice.len()).chars().collect();
+    let Some((_, groups)) = groups_of(chars) else {
+        return;
+    };
+    for i in 0..groups.len() {
+        let mut keys = String::new();
+        for j in i..groups.len() {
+            let g = &groups[j];
+            if g.keys.is_empty()
+                || !g.keys.chars().all(|c| c.is_ascii_lowercase())
+                || (j > i && groups[j - 1].end != g.start)
+            {
+                break;
+            }
+            keys.push_str(&g.keys);
+            if keys.len() > MAX_KEYED_LEN {
+                break;
+            }
+            let reading: String = keys
+                .chars()
+                .map(|c| char::from_u32(c as u32 + 0xFEE0).unwrap_or(c))
+                .collect();
+            for entry in dict.lookup(&reading) {
+                lattice.add_node(Node {
+                    start: groups[i].start,
+                    end: g.end,
+                    surface: entry.surface.to_string(),
+                    left_id: entry.left_id,
+                    right_id: entry.right_id,
+                    cost: entry.cost,
+                    penalty: 0,
+                    origin: Origin::Dictionary {
+                        dictionary,
+                        source: entry.source,
+                    },
+                });
+            }
+        }
     }
 }
 

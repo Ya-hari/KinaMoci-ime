@@ -1,0 +1,20 @@
+# reading	expected	tags	left_context	unwanted	note
+# 英単語のすぐあとに日本語を打つと、ローマ字がつながる文と、全部かなとして読めるサービス名(作り話の文)。`--english-check` で測る
+discordではなそう	Discordで話そう	english,collide
+そのlintはきびしい	そのlintは厳しい	english,collide
+りぽじとりにpushしといたからreviewおねがい	リポジトリにpushしといたからreviewお願い	english,collide
+allowedです	allowedです	english,collide
+pythonのこーど	pythonのコード|Pythonのコード	english,collide
+notionにかく	Notionに書く	english,collide
+こんどのhackathonでかつ	今度のhackathonで勝つ	english,collide
+そのsiftはおそい	そのsiftは遅い	english,collide
+nothingです	nothingです	english,collide
+middleです	middleです	english,collide
+youtubeでみた	YouTubeで見た	english,keyed
+notionにかく	Notionに書く	english,keyed
+amazonでかった	Amazonで買った	english,keyed
+openaiのもでる	OpenAIのモデル	english,keyed
+geminiにきく	Geminiに聞く	english,keyed
+linkedinをみる	LinkedInを見る	english,keyed
+huluでみる	Huluで見る	english,keyed
+nintendoのげーむ	Nintendoのゲーム	english,keyed
