@@ -316,6 +316,9 @@ impl ImeConnection {
                     s.set_space_width(to_space_width(conversion.space_width));
                     s.set_prediction(conversion.prediction);
                     s.set_typo_absorption(conversion.typo_absorption);
+                    if let Some(engine) = engine.as_deref() {
+                        engine.set_english_enabled(conversion.english_detect);
+                    }
                     // 打ち間違いの記録: 設定がオンのときだけ。パスワード欄などでは、Session が溜めない
                     s.set_typo_record(state.typo_record_enabled());
                     // 学習: オンなら、共有の学習を渡す。パスワード欄などでは、覚えない

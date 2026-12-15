@@ -7,6 +7,7 @@
 
 use std::fmt;
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use kinamoci_dict::ngram::NgramModel;
 use kinamoci_dict::{Connection, Dictionary};
@@ -139,6 +140,10 @@ pub struct Converter {
     user_pos: UserPosIds,
     /// 利用者のユーザー辞書。あとから 1 度だけ付ける(中身は、共有していて、登録のたびに変わる)
     user_dictionary: OnceLock<SharedUserDictionary>,
+    /// 英単語の辞書の番号(辞書パックの名前が `english`)
+    english: Option<usize>,
+    /// 英単語の辞書を使うか(設定 `conversion.english_detect`。サーバーが切り替える)
+    english_enabled: AtomicBool,
     /// 並べ替えに使う言語モデルと重み。あとから 1 度だけ付ける(`crate::rerank`)
     pub(crate) language_model: OnceLock<(NgramModel, f64)>,
     /// 1 文字の予測に使う語(`crate::predict`)。予測の索引と一緒に作る
@@ -187,6 +192,12 @@ impl Converter {
                 }),
             user_pos: UserPosIds::from_connection(&connection, unknown.left_id),
             user_dictionary: OnceLock::new(),
+            english: dictionaries.iter().position(|d| {
+                d.meta_json()
+                    .replace(' ', "")
+                    .contains(r#""name":"english""#)
+            }),
+            english_enabled: AtomicBool::new(true),
             dictionaries,
             connection,
             unknown,
@@ -199,11 +210,18 @@ impl Converter {
     /// 英単語の辞書(辞書パックの名前が `english`)が、辞書の何番目か。なければ `None`。
     /// 英単語の節点は、打ち間違いの吸収で「怪しい語」にせず、直した語としても作らない。
     pub fn english_dictionary(&self) -> Option<usize> {
-        self.dictionaries.iter().position(|d| {
-            d.meta_json()
-                .replace(' ', "")
-                .contains(r#""name":"english""#)
-        })
+        self.english
+    }
+
+    /// 英単語の辞書を使うか決める(既定は使う)。オフにすると、変換は、辞書がないときと同じになる。
+    pub fn set_english_enabled(&self, enabled: bool) {
+        self.english_enabled.store(enabled, Ordering::Relaxed);
+    }
+
+    /// ラティスを作るとき、使わない辞書の番号。
+    fn skipped_dictionary(&self) -> Option<usize> {
+        self.english
+            .filter(|_| !self.english_enabled.load(Ordering::Relaxed))
     }
 
     /// 辞書にない読みに使う品詞とコスト。
@@ -247,8 +265,13 @@ impl Converter {
 
     /// 変換に使う、読みのラティスを作る。英数字・記号のまとまりは 1 語にする。節点のペナルティもここで足す。
     pub fn lattice(&self, reading: &str) -> Lattice {
-        let mut lattice =
-            Lattice::build_filtered(reading, &self.dictionaries, self.unknown, &|_| true);
+        let mut lattice = Lattice::build_filtered(
+            reading,
+            &self.dictionaries,
+            self.unknown,
+            &|_| true,
+            self.skipped_dictionary(),
+        );
         lattice.isolate_runs(self.number_id, self.unknown);
         self.add_penalties(&mut lattice);
         self.add_user_words(&mut lattice);
@@ -308,7 +331,13 @@ impl Converter {
 
     /// 表記が `keep` に合う辞書の語だけで、読みのラティスを作る([`Lattice::build_filtered`])。
     pub fn lattice_filtered(&self, reading: &str, keep: &dyn Fn(&str) -> bool) -> Lattice {
-        let mut lattice = Lattice::build_filtered(reading, &self.dictionaries, self.unknown, keep);
+        let mut lattice = Lattice::build_filtered(
+            reading,
+            &self.dictionaries,
+            self.unknown,
+            keep,
+            self.skipped_dictionary(),
+        );
         self.add_penalties(&mut lattice);
         lattice
     }

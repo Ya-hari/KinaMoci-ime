@@ -77,7 +77,7 @@ pub fn headwords(line: &str) -> Vec<String> {
         .collect()
 }
 
-/// 英単語を打ったときの、入力中の読み(かなにならない英字は、全角で残る)。
+/// 英単語を打ったときの、変換に使う読み(かなにならない英字は、全角で残る。末尾の `n` は `ん`)。
 pub fn typed_reading(table: &Arc<RomajiTable>, word: &str) -> String {
     let mut session = Session::new(Arc::clone(table));
     session.set_prediction(false);
@@ -87,6 +87,11 @@ pub fn typed_reading(table: &Arc<RomajiTable>, word: &str) -> String {
         if let Some(preedit) = out.preedit {
             text = preedit.text;
         }
+    }
+    // 変換のとき、保留中の `n` は `ん` になる(確定のときの読みに合わせる)
+    if text.ends_with('ｎ') {
+        text.pop();
+        text.push('ん');
     }
     text
 }
@@ -225,6 +230,19 @@ mod tests {
         // `name` は `なめ`、`make` は `まけ` と読めてしまう
         assert_eq!(entry_of(&table(), "name"), Err(Skip::Readable));
         assert_eq!(entry_of(&table(), "make"), Err(Skip::Readable));
+        // 末尾の `n` は、確定のとき `ん` になるので、`abandon`(あばんどん)も読める
+        assert_eq!(entry_of(&table(), "abandon"), Err(Skip::Readable));
+    }
+
+    #[test]
+    fn a_final_n_becomes_kana_n_like_when_committing() {
+        // `abdomen` は、打っている途中は `あｂどめｎ`、確定のときの読みは `あｂどめん`
+        let (reading, surface) = entry_of(&table(), "abdomen").unwrap();
+        assert_eq!(surface, "abdomen");
+        assert!(
+            reading.ends_with('ん') && reading.contains('ｂ'),
+            "{reading}"
+        );
     }
 
     #[test]

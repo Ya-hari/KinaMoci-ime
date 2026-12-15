@@ -15,6 +15,7 @@
 //! テストセットの形式と指標は data/eval/README.md にある。
 
 mod coverage;
+mod english_check;
 mod keystroke;
 mod learn;
 mod memory;
@@ -142,6 +143,11 @@ struct Cli {
     /// `--keystroke` で、数える周の数(暖機の 1 周は、このほかに行う)
     #[arg(long, default_value_t = 3)]
     keystroke_rounds: usize,
+
+    /// 日本語と英語の自動の見分けを測る。読みをローマ字にして `Session` に打ち、Enter で確定した文字列を正解と比べる。
+    /// 正解に英字がない問題で、英字が出た数(偽の英語)を数える。数だけを出す
+    #[arg(long)]
+    english_check: bool,
 
     /// 打ち間違いのテストセット(1 つのファイル)を測る。形と集め方は `docs/typo-eval.md`。
     /// 位置引数のテストセットは、読まない。数だけを出し、打った文字や表記は出さない
@@ -443,6 +449,19 @@ fn main() -> Result<(), Box<dyn Error>> {
             }
         );
         run_timing(&cli, &converter, model.as_ref(), &cases);
+        return Ok(());
+    }
+    if cli.english_check {
+        if let Some(model) = model {
+            let weight = cli.lm_weight.last().copied().unwrap_or(1.0);
+            if !converter.attach_language_model(model, weight) {
+                return Err("言語モデルを使えません".into());
+            }
+        }
+        print!(
+            "{}",
+            english_check::report(&converter, &cases, cli.failures)
+        );
         return Ok(());
     }
     if cli.keystroke {
