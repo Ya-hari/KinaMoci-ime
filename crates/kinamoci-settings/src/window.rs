@@ -617,6 +617,18 @@ impl SettingsView {
                 },
                 clear_typo,
             ),
+            group("日本語と英語"),
+            row(
+                "日本語と英語を自動で見分ける",
+                "半角/全角を押さなくても、英単語は英字のまま確定します。日本語だけの入力は変わりません",
+                controls::switch(
+                    "english-detect",
+                    c.english_detect,
+                    Self::tap(cx, |view, cx| {
+                        view.change_conversion(cx, |v| v.english_detect = !v.english_detect)
+                    }),
+                ),
+            ),
             controls::notice("ここから下の機能はまだ使えません。並べた項目と値は仮の表示です。"),
             group("候補の並べ方"),
             row(
