@@ -14,6 +14,12 @@
 mod fuzzy;
 mod graph;
 
+/// 読み `reading` の点(コストの一番安い並びの、コストと言語モデル。小さいほど良い)。読みどうしを比べるのに使う。
+/// 速さのため、言語モデルでの並べ替えはしない。
+pub(crate) fn reading_score(converter: &crate::Converter, reading: &str) -> f64 {
+    graph::score(converter, &converter.convert(reading))
+}
+
 use std::sync::Arc;
 
 use crate::converter::{Conversion, Converter};

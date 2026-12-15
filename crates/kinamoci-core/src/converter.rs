@@ -218,6 +218,36 @@ impl Converter {
         self.english_enabled.store(enabled, Ordering::Relaxed);
     }
 
+    /// 読みの末尾が、英単語の辞書の語で終わるか(見出しの読みか、打ったキー `keys` の末尾で引く)。
+    /// 英単語の辞書を使わないときは `false`。英単語のすぐあとに日本語を打ったときの、ローマ字の切れ目を探すのに使う。
+    pub(crate) fn english_word_ends(&self, reading: &str, keys: &str) -> bool {
+        let Some(dict) = self
+            .english
+            .filter(|_| self.english_enabled.load(Ordering::Relaxed))
+            .map(|i| &self.dictionaries[i])
+        else {
+            return false;
+        };
+        let chars: Vec<char> = reading.chars().collect();
+        let by_reading = (2..=chars.len().min(24)).any(|k| {
+            let suffix: String = chars[chars.len() - k..].iter().collect();
+            !dict.lookup(&suffix).is_empty()
+        });
+        by_reading
+            || (3..=keys.len().min(16)).any(|k| {
+                let suffix = &keys[keys.len() - k..];
+                suffix.chars().all(|c| c.is_ascii_lowercase())
+                    && !dict
+                        .lookup(
+                            &suffix
+                                .chars()
+                                .map(|c| char::from_u32(c as u32 + 0xFEE0).unwrap_or(c))
+                                .collect::<String>(),
+                        )
+                        .is_empty()
+            })
+    }
+
     /// ラティスを作るとき、使わない辞書の番号。
     fn skipped_dictionary(&self) -> Option<usize> {
         self.english
@@ -277,6 +307,9 @@ impl Converter {
         let english = self.english_enabled.load(Ordering::Relaxed);
         if english {
             crate::romaji_word::add_nodes(&mut lattice, self.unknown);
+            if let Some(index) = self.english {
+                crate::romaji_word::add_keyed_words(&mut lattice, &self.dictionaries[index], index);
+            }
         }
         self.add_penalties(&mut lattice);
         if english {
