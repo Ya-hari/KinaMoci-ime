@@ -185,8 +185,8 @@ Filename: "{code:SettingsExe}"; Parameters: "--page usage"; Description: "{cm:Op
 [Code]
 const
   UninstallKey = 'SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\KinaMoci';
-  { 進み具合のバーの目盛り: 展開・確認・管理者の確認・プログラム・辞書 5 つ・登録・仕上げ・サーバー }
-  StepCount = 13;
+  { 進み具合のバーの目盛り: 展開・確認・管理者の確認・プログラム・辞書 6 つ・登録・仕上げ・サーバー }
+  StepCount = 14;
 
 var
   InstallCode: Integer;
@@ -252,7 +252,7 @@ begin
   Progress.SetProgress(Position, StepCount);
 end;
 
-{ 辞書は大きいので、何番目かを出す。値は「2/5」の形 }
+{ 辞書は大きいので、何番目かを出す。値は「2/6」の形 }
 procedure DataStep(const Value: String);
 var
   Index: Integer;
@@ -320,9 +320,9 @@ begin
   else if S = '##STEP stopserver' then Step('StepStopServer', 2)
   else if S = '##STEP admin' then Step('StepAdmin', 3)
   else if S = '##STEP copy' then Step('StepCopy', 4)
-  else if S = '##STEP register' then Step('StepRegister', 10)
-  else if S = '##STEP finish' then Step('StepFinish', 11)
-  else if S = '##STEP server' then Step('StepServer', 12)
+  else if S = '##STEP register' then Step('StepRegister', 11)
+  else if S = '##STEP finish' then Step('StepFinish', 12)
+  else if S = '##STEP server' then Step('StepServer', 13)
   else if S = '##WARN logonrun' then Warn('WarnLogonRun')
   else if S = '##WARN logon' then Warn('WarnLogon')
   else if S = '##WARN taskdisabled' then Warn('WarnTaskDisabled')
