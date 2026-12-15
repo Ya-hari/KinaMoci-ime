@@ -184,11 +184,19 @@ fn unique(list: Vec<String>) -> Vec<String> {
     out
 }
 
+/// `candidate` が、打ったとおりの半角 `typed` で始まるなら、その後ろ。英字の大文字・小文字は区別しない
+/// (辞書の英単語の表記 `Spotify` は、打った `s` で始まるとみなす)。
+fn after_typed<'a>(candidate: &'a str, typed: &str) -> Option<&'a str> {
+    let head = candidate.get(..typed.len())?;
+    head.eq_ignore_ascii_case(typed)
+        .then(|| &candidate[typed.len()..])
+}
+
 /// [`arrange`] の先頭を決めるのに、1 位 `best` のほかの候補が要るか。
 /// 要るのは、後ろに語が続くまとまりで、1 位が半角のまとまりで始まらないときだけ。
 pub(crate) fn needs_candidates(reading: &str, best: &str) -> bool {
     let prefix: String = reading.chars().take_while(|&c| is_run_char(c)).collect();
-    prefix.len() < reading.len() && !best.starts_with(&halfwidth(&prefix))
+    prefix.len() < reading.len() && after_typed(best, &halfwidth(&prefix)).is_none()
 }
 
 /// 読みがまとまりで始まる文節の候補を、並べ直す。ほかの文節は、そのまま。
@@ -209,7 +217,7 @@ pub(crate) fn arrange(reading: &str, candidates: Vec<String>) -> Vec<String> {
     }
     let (first, suffix) = candidates
         .iter()
-        .find_map(|c| Some((c.clone(), c.strip_prefix(&typed)?.to_string())))
+        .find_map(|c| Some((c.clone(), after_typed(c, &typed)?.to_string())))
         .unwrap_or_else(|| (format!("{typed}{rest}"), rest.to_string()));
     let mut list = vec![first];
     list.extend(candidates);
@@ -230,6 +238,17 @@ mod tests {
     fn runs_are_consecutive_letters_digits_and_symbols() {
         let chars: Vec<char> = "あｃｔｒｌ+1を->".chars().collect();
         assert_eq!(runs(&chars), vec![1..7, 8..10]);
+    }
+
+    #[test]
+    fn a_dictionary_word_that_starts_with_the_typed_letters_stays_first() {
+        // `ｓぽちｆｙで` の 1 位 `Spotifyで` は、打った `s` で始まる(大文字・小文字は問わない)
+        let candidates = vec!["Spotifyで".to_string(), "sポチfyで".to_string()];
+        assert!(!needs_candidates("ｓぽちｆｙで", "Spotifyで"));
+        assert_eq!(arrange("ｓぽちｆｙで", candidates)[0], "Spotifyで");
+        // 打った英字で始まらない 1 位は、これまでどおり後ろ
+        let candidates = vec!["百円".to_string(), "100円".to_string()];
+        assert_eq!(arrange("100えん", candidates)[0], "100円");
     }
 
     #[test]

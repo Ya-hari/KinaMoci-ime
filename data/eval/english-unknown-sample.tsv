@@ -1,0 +1,33 @@
+# reading	expected	tags	left_context	unwanted	note
+# 辞書にない英単語と、かなとして読める部分で始まる英単語を、日本語の中で打つ(作り話の文)。
+# 読みの半角の英小文字は、そのまま打つ。1 語の途中で、かなと英字に分かれず、打ったとおりの半角の英字になってほしい
+# 分かっている外れ: `lint` `sift` のあとの `は` は、ローマ字の `tha`(てゃ)になる(docs/ime.md)
+きょうはneofetchをいれた	今日はneofetchを入れた	english,unknown
+ripgrepでさがす	ripgrepで探す	english,unknown
+kubectlでかくにんする	kubectlで確認する	english,unknown
+これはlftです	これはlftです	english,unknown
+dotfilesをせいりした	dotfilesを整理した	english,unknown
+いまからzshrcをかく	今からzshrcを書く	english,unknown
+あたらしいmacbookがほしい	新しいmacbookが欲しい|新しいMacBookが欲しい	english,unknown
+fzfはべんりです	fzfは便利です	english,unknown
+そのbashrcにかいてある	そのbashrcに書いてある	english,unknown
+nvimのせっていをかえた	nvimの設定を変えた	english,unknown
+こんどのhackathonでかつ	今度のhackathonで勝つ	english,unknown
+spotifyできいている	spotifyで聞いている|Spotifyで聞いている	english,unknown
+もうwebpackはつかわない	もうwebpackは使わない	english,unknown
+ここでtmuxをひらく	ここでtmuxを開く	english,unknown
+そのlintはきびしい	そのlintは厳しい	english,unknown
+あとでslackにかきます	後でslackに書きます|後でSlackに書きます	english,unknown
+さっきzoomでかいぎした	さっきzoomで会議した|さっきZoomで会議した	english,unknown
+いやしのshiftをいれる	癒しのshiftを入れる	english,start-kana
+きょうはshiftできます	今日はshiftできます	english,start-kana
+わたしはnetflixをみた	私はnetflixを見た|私はNetflixを見た	english,start-kana
+よるはnetflixばかりみている	夜はnetflixばかり見ている|夜はNetflixばかり見ている	english,start-kana
+そのsiftはおそい	そのsiftは遅い	english,start-kana
+あしたはshiftがある	明日はshiftがある	english,start-kana
+まずはsetupをする	まずはsetupをする	english,start-kana
+このnotebookはおもい	このnotebookは重い	english,start-kana
+ここをsetupしてください	ここをsetupしてください	english,start-kana
+はやくfixしたい	早くfixしたい	english,unknown
+きのうnetflixでみた	昨日netflixで見た|昨日Netflixで見た	english,start-kana
+かれはsummitにいく	彼はsummitに行く	english,start-kana

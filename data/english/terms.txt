@@ -1,7 +1,8 @@
 # 自作の技術用語の一覧(KinaMoci の作者が書いた。ライセンスはコードと同じ MIT OR Apache-2.0)
 # 英単語の辞書パック(english.kmdic)に足す。EJDict-hand にない語だけ書く(ある語は、重ねて入れない)
 #
-# 形: 語<TAB>印。語は小文字の英字だけで 3 字以上。印は、活用形を作るとき n(名詞: 複数形)・v(動詞: s・ed・ing)・nv
+# 形: 語<TAB>印<TAB>表記。語は小文字の英字だけで 3 字以上。印は、活用形を作るとき n(名詞: 複数形)・v(動詞: s・ed・ing)・nv
+# 表記は、大文字を含む書き方(サービス名など。Netflix)。小文字にすると語と同じにする。表記のある語は、同じ綴りの小文字の語より上に出る
 # かなとして読めてしまう語(全部かなになる綴り)は、書いても入らない(日本語のまま)
 #
 # 道具・言語
@@ -162,31 +163,43 @@ gpu	n
 ssd	n
 hdd	n
 ram
-# サービス・製品
-google
-youtube
-twitter
-facebook
-instagram
-slack
-discord
-zoom
-teams
-notion
-figma
-chrome
-firefox
-safari
-edge
-amazon
-aws
-azure
-gcp
-iphone	n
-ipad	n
-macbook	n
-openai
-chatgpt
-claude
-gemini
-copilot
+# サービス・製品(表記は、そのサービスの書き方)
+google		Google
+youtube		YouTube
+twitter		Twitter
+facebook		Facebook
+instagram		Instagram
+netflix		Netflix
+spotify		Spotify
+discord		Discord
+slack		Slack
+zoom		Zoom
+notion		Notion
+figma		Figma
+chrome		Chrome
+firefox		Firefox
+safari		Safari
+amazon		Amazon
+openai		OpenAI
+chatgpt		ChatGPT
+claude		Claude
+gemini		Gemini
+copilot		Copilot
+iphone	n	iPhone
+ipad	n	iPad
+macbook	n	MacBook
+linkedin		LinkedIn
+reddit		Reddit
+twitch		Twitch
+tiktok		TikTok
+hulu		Hulu
+disney		Disney
+nintendo		Nintendo
+playstation		PlayStation
+xbox		Xbox
+dropbox		Dropbox
+onedrive		OneDrive
+outlook		Outlook
+gmail		Gmail
+excel		Excel
+powerpoint		PowerPoint

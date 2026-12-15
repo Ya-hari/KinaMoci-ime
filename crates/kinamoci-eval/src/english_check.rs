@@ -1,6 +1,6 @@
 //! 日本語と英語の自動の見分けを、`Session` に 1 文字ずつ打って測る(`--english-check`)。
 //!
-//! 読みをローマ字にして打ち(半角の英数字は、そのまま打つ)、Enter で確定した文字列を、正解と比べる。
+//! 読みをローマ字(ヘボン式)にして打ち(半角の英数字は、そのまま打つ)、Enter で確定した文字列を、正解と比べる。
 //! 出すのは数だけで、読みや表記は出さない(自分のテストセットでも、中身が残らないように)。
 //!
 //! - 正解に英字がある問題(英語まじり): 正解どおりに確定した数
@@ -15,14 +15,69 @@ use kinamoci_core::session::{Key, KeyEvent, LiveOptions, Session};
 use crate::keystroke::romanize;
 use crate::testset::Case;
 
-/// 読みをキーの並びにする。ひらがな・長音と、半角の英小文字・数字(そのまま打つ)。
+/// ヘボン式で打つかな(英語まじりの文は、`shi` `chi` `tsu` `fu` `ji` と打つ人が多い。`pushした` を `pushshita`)。
+const HEPBURN: [(&str, &str); 14] = [
+    ("しゃ", "sha"),
+    ("しゅ", "shu"),
+    ("しょ", "sho"),
+    ("ちゃ", "cha"),
+    ("ちゅ", "chu"),
+    ("ちょ", "cho"),
+    ("じゃ", "ja"),
+    ("じゅ", "ju"),
+    ("じょ", "jo"),
+    ("し", "shi"),
+    ("ち", "chi"),
+    ("つ", "tsu"),
+    ("ふ", "fu"),
+    ("じ", "ji"),
+];
+
+/// ひらがなを、ヘボン式でキーの並びにする(ほかのかなは [`romanize`] と同じ)。
+fn romanize_hepburn(kana: &str) -> Option<String> {
+    let chars: Vec<char> = kana.chars().collect();
+    let mut out = String::new();
+    let mut i = 0;
+    let mut double = false;
+    while i < chars.len() {
+        if chars[i] == 'っ' && i + 1 < chars.len() {
+            double = true;
+            i += 1;
+            continue;
+        }
+        let two: String = chars[i..(i + 2).min(chars.len())].iter().collect();
+        let one = chars[i].to_string();
+        let (keys, used) = if let Some((_, k)) = HEPBURN.iter().find(|(h, _)| *h == two) {
+            ((*k).to_string(), 2)
+        } else if let Some((_, k)) = HEPBURN.iter().find(|(h, _)| *h == one) {
+            ((*k).to_string(), 1)
+        } else if two.chars().count() == 2 && romanize(&two).is_some_and(|r| r.len() == 3) {
+            // きゃ などの拗音
+            (romanize(&two)?, 2)
+        } else {
+            (romanize(&one)?, 1)
+        };
+        if double {
+            out.extend(keys.chars().next());
+            double = false;
+        }
+        out.push_str(&keys);
+        i += used;
+    }
+    if double {
+        out.push_str("xtu");
+    }
+    Some(out)
+}
+
+/// 読みをキーの並びにする。ひらがな・長音(ヘボン式で打つ)と、半角の英小文字・数字(そのまま打つ)。
 fn typed_keys(reading: &str) -> Option<String> {
     let mut out = String::new();
     let mut kana = String::new();
     for c in reading.chars() {
         if c.is_ascii_lowercase() || c.is_ascii_digit() {
             if !kana.is_empty() {
-                out.push_str(&romanize(&kana)?);
+                out.push_str(&romanize_hepburn(&kana)?);
                 kana.clear();
             }
             out.push(c);
@@ -31,9 +86,26 @@ fn typed_keys(reading: &str) -> Option<String> {
         }
     }
     if !kana.is_empty() {
-        out.push_str(&romanize(&kana)?);
+        out.push_str(&romanize_hepburn(&kana)?);
     }
     Some(out)
+}
+
+/// 英字のまとまり(続いた ASCII の英字)。
+fn letter_runs(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut run = String::new();
+    for c in text.chars() {
+        if c.is_ascii_alphabetic() {
+            run.push(c.to_ascii_lowercase());
+        } else if !run.is_empty() {
+            out.push(std::mem::take(&mut run));
+        }
+    }
+    if !run.is_empty() {
+        out.push(run);
+    }
+    out
 }
 
 fn has_letter(text: &str) -> bool {
@@ -46,6 +118,8 @@ struct Count {
     matched: usize,
     /// 正解に英字がないのに、英字が出た
     false_english: usize,
+    /// 英字のまとまりが、どの正解とも違う(英単語が、かなと英字に分かれた・前後のかなを取り込んだ)
+    broken_words: usize,
 }
 
 /// 打って、確定した文字列を返す。
@@ -104,6 +178,14 @@ pub fn report(converter: &Converter, cases: &[Case], failures: bool) -> String {
         if !wants_english && has_letter(&text) {
             count.false_english += 1;
         }
+        if wants_english
+            && !case
+                .expected
+                .iter()
+                .any(|e| letter_runs(e) == letter_runs(&text))
+        {
+            count.broken_words += 1;
+        }
     }
     let pct = |n: usize, d: usize| {
         if d == 0 {
@@ -123,7 +205,7 @@ pub fn report(converter: &Converter, cases: &[Case], failures: bool) -> String {
         "1 打鍵の時間(ms): {} 打鍵  p50 {:.2}  p99 {:.2}  最大 {:.2}(目安は 30 ms 以内)\n\
          打って確定した文字列(ライブ変換・打ち間違いの吸収はオン。ローマ字にできなかった {skipped} 問は除く)\n\
          日本語だけの問題   {:>5} 問  正解どおり {:>5.1}%  偽の英語 {} 問\n\
-         英語まじりの問題   {:>5} 問  正解どおり {:>5.1}%\n",
+         英語まじりの問題   {:>5} 問  正解どおり {:>5.1}%  英単語が崩れた {} 問\n",
         times.len(),
         at(0.5),
         at(0.99),
@@ -133,5 +215,22 @@ pub fn report(converter: &Converter, cases: &[Case], failures: bool) -> String {
         japanese.false_english,
         english.total,
         pct(english.matched, english.total),
+        english.broken_words,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn kana_is_typed_in_hepburn_and_letters_as_they_are() {
+        assert_eq!(typed_keys("pushした").as_deref(), Some("pushshita"));
+        assert_eq!(typed_keys("きっちゃてん").as_deref(), Some("kicchatenn"));
+        assert_eq!(
+            typed_keys("きょうはgithub").as_deref(),
+            Some("kyouhagithub")
+        );
+        assert_eq!(typed_keys("ふつう").as_deref(), Some("futsuu"));
+    }
 }
