@@ -10,9 +10,14 @@
 //! - 読みは、入力と同じ `Session` に、1 字ずつ打って、できた入力中の文字列にする(読みの作り方が、入力とずれないように)
 //! - 品詞は Mozc の「名詞,一般」。コストは、長いほど低くする(短い語は、日本語の打ち間違いと偶然ぶつかりやすい)
 //!
+//! - **活用した形**(複数形・三人称の `s`、過去形の `ed`、`ing`)を、規則で足す([`forms`])。品詞は、意味の文の印
+//!   (`《名》` `《C》` `《U》` は名詞、`《他》` `《自》` `《動》` は動詞)で見分ける。不規則な過去形が見出しにある動詞
+//!   (`ran` が「runの過去」)には、`ed` を足さない。足した形のコストは、見出しより [`FORM_EXTRA_COST`] 高い
+//! - **自作の技術用語の一覧**(`data/english/terms.txt`。`github` `rust` など)も、同じ作り方で足す(出典は 2 番目)
+//!
 //! 辞書の読みの符号は、全角の英字も、半角の英字と同じ符号にする(`kinamoci_dict::kana`)。
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error;
 use std::path::Path;
 use std::sync::Arc;
@@ -26,6 +31,12 @@ pub const POS_NAME: &str = "名詞,一般,*,*,*,*,*";
 
 /// 取り込む語の、最小の長さ(文字数)。
 pub const MIN_LEN: usize = 3;
+
+/// 規則で足した活用形の、コストの上乗せ(見出しの語より、少し出にくくする)。
+pub const FORM_EXTRA_COST: i16 = 500;
+
+/// 自作の技術用語の一覧の、出典の ID(`sources.toml`)。`build-pack` には `--source ejdict --source kinamoci-terms` と渡す。
+pub const TERMS_SOURCE: &str = "kinamoci-terms";
 
 /// コストの決め方。`cost = max(min, base - per_letter * 長さ)`。
 #[derive(Debug, Clone, Copy)]
@@ -63,8 +74,165 @@ pub struct Report {
     pub readable: usize,
     /// 読みに使えない文字があって、取り込まなかった見出し
     pub unencodable: usize,
-    /// 書いた語
+    /// 書いた語(全部)
     pub written: usize,
+    /// 書いた語のうち、規則で足した活用形
+    pub forms: usize,
+    /// 書いた語のうち、自作の技術用語の一覧から(その活用形も含む)
+    pub terms: usize,
+}
+
+/// 語の品詞(活用形を作るため)。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Kind {
+    pub noun: bool,
+    pub verb: bool,
+}
+
+impl Kind {
+    /// 意味の文の印から。
+    pub fn of_meaning(meaning: &str) -> Kind {
+        Kind {
+            noun: ["《名》", "《C》", "《U》"]
+                .iter()
+                .any(|m| meaning.contains(m)),
+            verb: ["《他》", "《自》"].iter().any(|m| meaning.contains(m))
+                || (meaning.contains("《動》") && !meaning.contains("の過去")),
+        }
+    }
+
+    /// 一覧の印(`n`・`v`・`nv`)から。
+    pub fn of_tag(tag: &str) -> Kind {
+        Kind {
+            noun: tag.contains('n'),
+            verb: tag.contains('v'),
+        }
+    }
+
+    fn merge(self, other: Kind) -> Kind {
+        Kind {
+            noun: self.noun || other.noun,
+            verb: self.verb || other.verb,
+        }
+    }
+}
+
+fn is_vowel(c: u8) -> bool {
+    b"aeiou".contains(&c)
+}
+
+/// 子音・母音・子音で終わる 1 音節の語か(`stop` `run`。最後の子音を重ねて `stopped` `running`)。
+fn doubles_last(word: &str) -> bool {
+    let b = word.as_bytes();
+    let n = b.len();
+    if n < 3 || b"wxy".contains(&b[n - 1]) {
+        return false;
+    }
+    let cvc = !is_vowel(b[n - 1]) && is_vowel(b[n - 2]) && !is_vowel(b[n - 3]);
+    // 母音のまとまりが 1 つだけ(1 音節)
+    let groups = b
+        .iter()
+        .enumerate()
+        .filter(|&(i, &c)| is_vowel(c) && (i == 0 || !is_vowel(b[i - 1])))
+        .count();
+    cvc && groups == 1
+}
+
+fn ends_consonant_y(word: &str) -> bool {
+    let b = word.as_bytes();
+    b.len() >= 2 && b[b.len() - 1] == b'y' && !is_vowel(b[b.len() - 2])
+}
+
+/// 複数形・三人称単数の `s`。
+pub fn plural(word: &str) -> String {
+    if ["s", "x", "z", "ch", "sh"]
+        .iter()
+        .any(|e| word.ends_with(e))
+    {
+        format!("{word}es")
+    } else if ends_consonant_y(word) {
+        format!("{}ies", &word[..word.len() - 1])
+    } else {
+        format!("{word}s")
+    }
+}
+
+/// 過去形・過去分詞の `ed`。
+pub fn past(word: &str) -> String {
+    if word.ends_with('e') {
+        format!("{word}d")
+    } else if ends_consonant_y(word) {
+        format!("{}ied", &word[..word.len() - 1])
+    } else if doubles_last(word) {
+        format!("{word}{}ed", &word[word.len() - 1..])
+    } else {
+        format!("{word}ed")
+    }
+}
+
+/// 現在分詞・動名詞の `ing`。
+pub fn ing(word: &str) -> String {
+    if let Some(stem) = word.strip_suffix("ie") {
+        format!("{stem}ying")
+    } else if word.ends_with('e') && !["ee", "ye", "oe"].iter().any(|e| word.ends_with(e)) {
+        format!("{}ing", &word[..word.len() - 1])
+    } else if doubles_last(word) {
+        format!("{word}{}ing", &word[word.len() - 1..])
+    } else {
+        format!("{word}ing")
+    }
+}
+
+/// 語の活用形。`irregular` は、不規則な過去形が見出しにある動詞(`ed` を作らない)。
+pub fn forms(word: &str, kind: Kind, irregular: bool) -> Vec<String> {
+    let mut out = Vec::new();
+    if kind.noun || kind.verb {
+        out.push(plural(word));
+    }
+    if kind.verb {
+        if !irregular {
+            out.push(past(word));
+        }
+        out.push(ing(word));
+    }
+    out.dedup();
+    out
+}
+
+/// 意味の文の「《動》runの過去」から、不規則な過去形を持つ動詞(`run`)を取り出す。
+fn irregular_base(meaning: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for part in meaning.split("《動》").skip(1) {
+        let base: String = part
+            .chars()
+            .take_while(|c| c.is_ascii_lowercase())
+            .collect();
+        if !base.is_empty() && part[base.len()..].starts_with("の過去") {
+            out.push(base);
+        }
+    }
+    out
+}
+
+/// 自作の技術用語の一覧(`語` か `語<TAB>印`。印は `n`・`v`・`nv`。`#` で始まる行と空の行は読み飛ばす)。
+pub fn parse_terms(text: &str) -> Result<Vec<(String, Kind)>, String> {
+    let mut out = Vec::new();
+    for (i, line) in text.lines().enumerate() {
+        let line = line.trim_end();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let mut cols = line.split('\t');
+        let word = cols.next().unwrap_or("");
+        if word.chars().count() < MIN_LEN || !word.chars().all(|c| c.is_ascii_lowercase()) {
+            return Err(format!(
+                "{} 行目: 語は、小文字の英字だけで {MIN_LEN} 字以上にしてください",
+                i + 1
+            ));
+        }
+        out.push((word.to_string(), Kind::of_tag(cols.next().unwrap_or(""))));
+    }
+    Ok(out)
 }
 
 /// 1 行(`見出し<TAB>意味`)から、取り込める形の見出しを取り出す。カンマで区切った異表記も、別々に返す。
@@ -123,6 +291,7 @@ pub enum Skip {
 /// `source_dir` の `*.txt`(EJDict-hand の `src/`)から、TSV を `output` に書く。
 pub fn import(
     source_dir: &Path,
+    terms: Option<&Path>,
     connection: &Path,
     output: &Path,
     cost: CostRule,
@@ -150,29 +319,69 @@ pub fn import(
 
     let table = Arc::new(RomajiTable::builtin());
     let mut report = Report::default();
-    let mut words = BTreeSet::new();
+    let mut kinds: BTreeMap<String, Kind> = BTreeMap::new();
+    let mut irregular = BTreeSet::new();
     for file in &files {
         let text = std::fs::read_to_string(file)
             .map_err(|e| format!("{} を読めません: {e}", file.display()))?;
         for line in text.lines() {
             report.lines += 1;
-            words.extend(headwords(line));
+            let meaning = line.split_once('\t').map_or("", |(_, m)| m);
+            let kind = Kind::of_meaning(meaning);
+            for word in headwords(line) {
+                let k = kinds.entry(word).or_default();
+                *k = k.merge(kind);
+            }
+            irregular.extend(irregular_base(meaning));
         }
     }
-    report.headwords = words.len();
+    report.headwords = kinds.len();
+
+    // 書く語: (語, コストの上乗せ, 出典の番号。0 は EJDict-hand、1 は自作の一覧, 活用形か)
+    let mut queue: Vec<(String, i16, u8, bool)> = Vec::new();
+    let mut queued: BTreeSet<String> = kinds.keys().cloned().collect();
+    for word in kinds.keys() {
+        queue.push((word.clone(), 0, 0, false));
+    }
+    for (word, kind) in &kinds {
+        for form in forms(word, *kind, irregular.contains(word)) {
+            if queued.insert(form.clone()) {
+                queue.push((form, FORM_EXTRA_COST, 0, true));
+            }
+        }
+    }
+    if let Some(path) = terms {
+        let text = std::fs::read_to_string(path)
+            .map_err(|e| format!("{} を読めません: {e}", path.display()))?;
+        let list = parse_terms(&text).map_err(|e| format!("{}: {e}", path.display()))?;
+        for (word, kind) in list {
+            if queued.insert(word.clone()) {
+                queue.push((word.clone(), 0, 1, false));
+            }
+            for form in forms(&word, kind, irregular.contains(&word)) {
+                if queued.insert(form.clone()) {
+                    queue.push((form, FORM_EXTRA_COST, 1, true));
+                }
+            }
+        }
+    }
 
     let mut out = String::from(
-        "# EJDict-hand(CC0)の見出しから作った英単語。読み(英字が全角で残る形)→ 英単語\n\
-         # 読み<TAB>左ID<TAB>右ID<TAB>コスト<TAB>表記\n",
+        "# EJDict-hand(CC0)の見出しと、その活用形、自作の技術用語の一覧から作った英単語。読み(英字が全角で残る形)→ 英単語\n\
+         # 読み<TAB>左ID<TAB>右ID<TAB>コスト<TAB>表記<TAB>出典(kinamoci-terms は自作の一覧。省略は EJDict-hand)\n",
     );
-    for word in &words {
+    for (word, extra, source, form) in &queue {
         match entry_of(&table, word) {
             Ok((reading, surface)) => {
-                out.push_str(&format!(
-                    "{reading}\t{pos}\t{pos}\t{}\t{surface}\n",
-                    cost.cost(word.chars().count())
-                ));
+                let c = cost.cost(word.chars().count()).saturating_add(*extra);
+                out.push_str(&format!("{reading}\t{pos}\t{pos}\t{c}\t{surface}"));
+                if *source > 0 {
+                    out.push_str(&format!("\t{TERMS_SOURCE}"));
+                }
+                out.push('\n');
                 report.written += 1;
+                report.forms += usize::from(*form);
+                report.terms += usize::from(*source == 1);
             }
             Err(Skip::Readable) => report.readable += 1,
             Err(Skip::Unencodable) => report.unencodable += 1,
@@ -243,6 +452,63 @@ mod tests {
             reading.ends_with('ん') && reading.contains('ｂ'),
             "{reading}"
         );
+    }
+
+    #[test]
+    fn inflected_forms_follow_the_spelling_rules() {
+        assert_eq!(plural("status"), "statuses");
+        assert_eq!(plural("branch"), "branches");
+        assert_eq!(plural("study"), "studies");
+        assert_eq!(plural("day"), "days");
+        assert_eq!(past("allow"), "allowed");
+        assert_eq!(past("merge"), "merged");
+        assert_eq!(past("stop"), "stopped");
+        assert_eq!(past("visit"), "visited");
+        assert_eq!(past("study"), "studied");
+        assert_eq!(ing("run"), "running");
+        assert_eq!(ing("merge"), "merging");
+        assert_eq!(ing("see"), "seeing");
+        assert_eq!(ing("lie"), "lying");
+        assert_eq!(ing("push"), "pushing");
+    }
+
+    #[test]
+    fn forms_depend_on_the_kind_and_irregular_pasts() {
+        let verb = Kind::of_meaning("《他》…を許す / 《自》");
+        assert!(verb.verb && !verb.noun);
+        assert_eq!(
+            forms("allow", verb, false),
+            ["allows", "allowed", "allowing"]
+        );
+        // 不規則な過去形が見出しにあれば、ed を作らない
+        assert_eq!(forms("run", verb, true), ["runs", "running"]);
+        let noun = Kind::of_meaning("《C》『地位』 / 《U》");
+        assert_eq!(forms("status", noun, false), ["statuses"]);
+        // 過去形の見出しそのもの(「eatの過去」)は、動詞として活用しない
+        assert!(!Kind::of_meaning("《動》eatの過去形").verb);
+        assert_eq!(irregular_base("《動》eatの過去形"), ["eat"]);
+        assert_eq!(
+            irregular_base("《C》住所 / 《動》abideの過去・過去分詞"),
+            ["abide"]
+        );
+    }
+
+    #[test]
+    fn the_terms_list_has_lowercase_words_and_tags() {
+        let list = parse_terms("# メモ\n\ngithub\ncommit\tnv\n").unwrap();
+        assert_eq!(list[0], ("github".to_string(), Kind::default()));
+        assert_eq!(
+            list[1].1,
+            Kind {
+                noun: true,
+                verb: true
+            }
+        );
+        assert!(parse_terms("GitHub\n").is_err());
+        assert!(parse_terms("go\n").is_err());
+        // リポジトリの一覧も読める
+        let ours = parse_terms(include_str!("../../../data/english/terms.txt")).unwrap();
+        assert!(ours.iter().any(|(w, _)| w == "github"));
     }
 
     #[test]

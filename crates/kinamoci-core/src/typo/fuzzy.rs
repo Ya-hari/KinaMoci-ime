@@ -208,6 +208,7 @@ impl Fuzzy {
         let mut unknown: HashMap<(usize, usize, String), ()> = HashMap::new();
         let dictionaries = converter.dictionaries();
         assert!(dictionaries.len() <= MAX_DICTS);
+        let english = converter.english_dictionary();
         let cap = STATE_CAP;
         // 読みは、たどった拍の連なりから、語が見つかったときだけ組み立てる
         let mut arena: Vec<(u32, u16)> = Vec::new();
@@ -229,8 +230,11 @@ impl Fuzzy {
                 continue;
             }
             let mut roots: Tries = [None; MAX_DICTS];
-            for (slot, d) in roots.iter_mut().zip(dictionaries) {
-                *slot = Some(d.trie().root());
+            for (i, (slot, d)) in roots.iter_mut().zip(dictionaries).enumerate() {
+                // 英単語の辞書は、たどらない(直した語を英単語にしない。打ったままの英単語は、いつもの変換が引く)
+                if Some(i) != english {
+                    *slot = Some(d.trie().root());
+                }
             }
             arena.clear();
             // (位置, 戻した 1 文字, 直した数, 読みの終わり(arena の番号), 辞書ごとのトライの位置)
@@ -349,7 +353,6 @@ impl Fuzzy {
         let mut words: Vec<_> = words.into_iter().collect();
         words.sort();
         let mut edited_nodes: HashMap<(usize, usize), Vec<(Node, String)>> = HashMap::new();
-        let english = converter.english_dictionary();
         for ((start, end, d, group), (edits, reading)) in words {
             let edited = edits > 0;
             if edited && reading.chars().count() < 1 + usize::from(edits) {

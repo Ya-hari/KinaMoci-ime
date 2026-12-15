@@ -1,0 +1,192 @@
+# 自作の技術用語の一覧(KinaMoci の作者が書いた。ライセンスはコードと同じ MIT OR Apache-2.0)
+# 英単語の辞書パック(english.kmdic)に足す。EJDict-hand にない語だけ書く(ある語は、重ねて入れない)
+#
+# 形: 語<TAB>印。語は小文字の英字だけで 3 字以上。印は、活用形を作るとき n(名詞: 複数形)・v(動詞: s・ed・ing)・nv
+# かなとして読めてしまう語(全部かなになる綴り)は、書いても入らない(日本語のまま)
+#
+# 道具・言語
+github
+gitlab
+git
+rust	n
+rustc
+rustup
+cargo
+clippy
+rustfmt
+python
+javascript
+typescript
+golang
+kotlin
+haskell
+erlang
+elixir
+clojure
+scala
+ruby
+perl
+php
+html
+css
+json
+yaml
+toml
+xml
+csv
+markdown
+sql
+sqlite
+postgres
+postgresql
+mysql
+redis
+mongodb
+nodejs
+deno
+npm
+pnpm
+yarn
+webpack
+vite
+react
+vue
+svelte
+nextjs
+django
+flask
+rails
+pip
+virtualenv
+venv
+conda
+docker	n
+kubernetes
+helm
+terraform
+ansible
+nginx
+apache
+linux
+ubuntu
+debian
+fedora
+arch
+windows
+macos
+ios
+android
+wsl
+vscode
+vim
+neovim
+emacs
+bash
+zsh
+fish
+powershell
+tmux
+ssh
+gpg
+curl
+wget
+grep
+sed
+awk
+make
+cmake
+llvm
+gcc
+clang
+wasm
+webassembly
+# 開発の言葉
+commit	nv
+push	nv
+pull	nv
+merge	nv
+rebase	nv
+fork	nv
+clone	nv
+checkout	nv
+branch	nv
+repo	n
+issue	n
+deploy	v
+debug	v
+refactor	v
+lint	nv
+build	nv
+release	nv
+tag	nv
+diff	n
+patch	nv
+api	n
+sdk	n
+cli	n
+gui	n
+ide	n
+url	n
+uri	n
+http
+https
+tcp
+udp
+dns
+utf
+ascii
+unicode
+regex	n
+async
+await
+mutex	n
+thread	n
+config	n
+plugin	n
+framework	n
+backend	n
+frontend	n
+server	n
+client	n
+token	n
+login	nv
+logout	nv
+signin
+signout
+email	nv
+wifi
+bluetooth
+usb
+cpu	n
+gpu	n
+ssd	n
+hdd	n
+ram
+# サービス・製品
+google
+youtube
+twitter
+facebook
+instagram
+slack
+discord
+zoom
+teams
+notion
+figma
+chrome
+firefox
+safari
+edge
+amazon
+aws
+azure
+gcp
+iphone	n
+ipad	n
+macbook	n
+openai
+chatgpt
+claude
+gemini
+copilot

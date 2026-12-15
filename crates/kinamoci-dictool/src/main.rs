@@ -59,6 +59,12 @@ enum Command {
         /// scripts/fetch/ejdict.sh で取得した場所
         #[arg(long, default_value = "work/sources/ejdict")]
         source: PathBuf,
+        /// 自作の技術用語の一覧(`docs/english-pack.md`)。`--no-terms` で使わない
+        #[arg(long, default_value = "data/english/terms.txt")]
+        terms: PathBuf,
+        /// 自作の技術用語の一覧を使わない
+        #[arg(long)]
+        no_terms: bool,
         /// 連接表(品詞の ID を引く)
         #[arg(long, default_value = "build/mozc.kmcon")]
         connection: PathBuf,
@@ -211,6 +217,8 @@ fn main() -> Result<(), Box<dyn Error>> {
         } => import_mozc(&source, &sources, &out_dir),
         Command::ImportEjdict {
             source,
+            terms,
+            no_terms,
             connection,
             output,
             cost_base,
@@ -219,6 +227,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         } => {
             let report = ejdict::import(
                 &source,
+                (!no_terms).then_some(terms.as_path()),
                 &connection,
                 &output,
                 ejdict::CostRule {
@@ -232,6 +241,8 @@ fn main() -> Result<(), Box<dyn Error>> {
             println!("かなとして読めるので入れない     {}", report.readable);
             println!("読みに使えない文字がある         {}", report.unencodable);
             println!("書いた語                         {}", report.written);
+            println!("  うち、規則で足した活用形       {}", report.forms);
+            println!("  うち、自作の技術用語の一覧から {}", report.terms);
             println!("{} に書きました", output.display());
             Ok(())
         }

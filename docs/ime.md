@@ -262,6 +262,7 @@ Windows の仮想キーコードには、依存しない形で送る(DLL が、`
 - Esc(変換中)は、かなの読みに戻る。Backspace は、打った英字を 1 つ消す
 - 打ち間違いの吸収とは、ぶつからない: 英単語は「怪しい語」にしない。打ち間違いを直した語は、英単語にしない。英語の打ち間違いは直さない
 - 大文字で始まる語(`Google`)は、いまのまま(大文字からあとは半角の英字)。英単語の辞書は、小文字の語だけ
+- 英単語の最後の子音と、続くかなの最初の子音が同じだと、ローマ字の決まりで、つながってしまう(`allowed` + `です` の `dd` は `っ`、`python` + `の` の `nn` は `ん`)。いまは直していない
 
 **打ち間違いの吸収**(設定 `conversion.typo_absorption`。既定はオン。計画は [typo-absorption-plan.md](typo-absorption-plan.md)、実験は [typo-experiment.md](typo-experiment.md))
 
