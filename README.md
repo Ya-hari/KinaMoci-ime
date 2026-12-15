@@ -129,7 +129,7 @@ Wikipedia の文章は CC BY-SA 4.0 なので、作ったもの(`work/corpus/`)�
 
 ## 貢献
 
-Issue と Pull Request を歓迎します。貢献は、MIT OR Apache-2.0 で受け取ります。詳しくは [CONTRIBUTING.md](CONTRIBUTING.md) です。
+Issue と Pull Request を歓迎します。貢献は、MIT OR Apache-2.0 で受け取ります。詳しくは [CONTRIBUTING.md](CONTRIBUTING.md) です。参加するときは、[行動規範](CODE_OF_CONDUCT.md)を守ってください。脆弱性は、[SECURITY.md](SECURITY.md) の非公開の報告で受けます。
 
 ## ライセンス
 
