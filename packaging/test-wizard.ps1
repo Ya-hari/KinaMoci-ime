@@ -22,7 +22,7 @@ Write-Output '##STEP check'
 Write-Output '##STEP something-new'
 Write-Output '##LOG copied kinamoci_tsf.dll'
 Write-Output '##LOG no-such-code x'
-Write-Output '##DATA 2/5'
+Write-Output '##DATA 2/6'
 Write-Output '##LOG'
 Write-Output '##WARN logonrun'
 if ($env:KINAMOCI_WIZARD_CODE -eq '1') { Write-Output '##ERROR noime' }
