@@ -111,7 +111,7 @@ jobs:
         run: |
           target/release/kinamoci-dictool.exe build-pack data/packs/zipcode.tsv --source zipcode --name zipcode --description "日本郵便 郵便番号データ(地名)" --sources-dir data/packs --base build/base-mozc.kmdic --base build/sudachi.kmdic --connection build/mozc.kmcon -o build/zipcode.kmdic
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      # 英単語の辞書パック(english.kmdic)は、EJDict-hand を取得して作る。版はコミットの SHA で固定し、sha256 を確かめる
+      # 英単語の辞書パック(english.kmdic)は、EJDict-hand を取得して作る。活用形と自作の技術用語(data/english/terms.txt。出典 kinamoci-terms)も、import-ejdict が足す。版はコミットの SHA で固定し、sha256 を確かめる
       # (sources.toml の [sources.ejdict]。作り方は docs/english-pack.md)
       - name: 英単語の元データを取得する
         shell: bash
@@ -120,7 +120,7 @@ jobs:
         run: |
           target/release/kinamoci-dictool.exe import-ejdict
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          target/release/kinamoci-dictool.exe build-pack work/packs/ejdict.tsv --source ejdict --name english --description "EJDict-hand(CC0)の見出しの英単語" -o build/english.kmdic
+          target/release/kinamoci-dictool.exe build-pack work/packs/ejdict.tsv --source ejdict --source kinamoci-terms --name english --description "EJDict-hand(CC0)の見出しの英単語と活用形、自作の技術用語" -o build/english.kmdic
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: 言語モデルを取得して、照合する
         shell: bash
