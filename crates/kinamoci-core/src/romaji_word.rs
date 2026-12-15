@@ -1,0 +1,320 @@
+//! 辞書にない英単語を、かなと英字に分けずに、打ったキーそのもの(半角の英字)の 1 語にする。
+//!
+//! `netflix` を打つと、読みは `ねｔふぃｘ` のように、かなと、かなにならない英字が混ざる。辞書にない語だと、いつもの
+//! 変換は、かなの部分と英字の部分を別の語にして、`ねtふぃx` のように混ざった表記になる。そこで、英字の残りを含む区間に、
+//! **打ったキーそのものを表記にした語**([`Origin::Typed`])を置き、区切りと順位は、いつもの変換(連接表と言語モデル)に
+//! 決めさせる。あわせて、かなに直接くっついた英字の残りのまとまりは、少し出にくくする([`TOUCHING_RUN_PENALTY`])。
+//!
+//! 読みのどこが、どのキーから来たかは、`Session` が、ローマ字の変換の記録(`Composer::chunks`)から作って、
+//! [`with_keys`] で、変換のあいだだけ渡す(変換器は、いくつもの入力で共有しているので、変換器には持たせない)。
+//! 渡されていないとき(評価で、読みから変換するときなど)は、何もしない。
+//!
+//! かなにならない英字が残らない読み(日本語だけの入力)には、何も足さない。日本語だけの変換は変わらない。
+
+use std::cell::RefCell;
+
+use crate::lattice::{Lattice, Node, Origin, UnknownWord};
+
+/// 打ったキーそのものの語の、コストの基準。
+pub const TYPED_WORD_COST: i16 = 1000;
+
+/// 打ったキーそのものの語が、かなを 1 拍含むごとに足すコスト(前後の日本語の語を、取り込みにくくする)。
+pub const TYPED_WORD_COST_PER_KANA: i16 = 3000;
+
+/// かなに直接くっついた、英字の残りのまとまりに足すペナルティ(1 語の途中で、かなと英字に分かれにくくする)。
+pub const TOUCHING_RUN_PENALTY: i16 = 3000;
+
+/// 1 語に取り込む、英字の残りの前後のかなの拍の数の上限(それぞれの側)。
+const MAX_KANA_EACH_SIDE: usize = 2;
+
+/// 読みの 1 区切り(1 回のローマ字の変換で、できた文字)。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Group {
+    /// 読みの中の文字の位置
+    pub start: usize,
+    pub end: usize,
+    /// この文字を作るのに打ったキー
+    pub keys: String,
+    /// かなにならずに残った英字か(`false` なら、かな)
+    pub leftover: bool,
+}
+
+/// 読みと、その区切りごとの打ったキー。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TypedKeys {
+    pub reading: Vec<char>,
+    /// 前から順。ローマ字にした部分だけ(大文字のあとの英字など、ローマ字にしない部分は含まない)
+    pub groups: Vec<Group>,
+}
+
+thread_local! {
+    static CURRENT: RefCell<Option<TypedKeys>> = const { RefCell::new(None) };
+}
+
+/// `keys` を渡して、`f` を呼ぶ(そのあいだの変換で、打ったキーそのものの語を置く)。
+pub fn with_keys<R>(keys: Option<TypedKeys>, f: impl FnOnce() -> R) -> R {
+    let previous = CURRENT.with(|c| c.replace(keys));
+    // 途中で戻っても(panic でも)、元に戻す
+    struct Restore(Option<TypedKeys>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            let previous = self.0.take();
+            CURRENT.with(|c| *c.borrow_mut() = previous);
+        }
+    }
+    let _restore = Restore(previous);
+    f()
+}
+
+/// 変換のあいだに使うキーを決める([`with_keys`] の中で、読みを作るたびに `Session` が呼ぶ)。
+pub(crate) fn set_current(keys: TypedKeys) {
+    CURRENT.with(|c| *c.borrow_mut() = Some(keys));
+}
+
+fn is_leftover_letter(c: char) -> bool {
+    matches!(c, 'ａ'..='ｚ')
+}
+
+fn is_kana(c: char) -> bool {
+    matches!(c, 'ぁ'..='ゖ' | 'ー')
+}
+
+/// 読みの中で、`reading` が始まる位置。区切りの境目に合うところだけ。
+fn offset_of(keys: &TypedKeys, reading: &[char]) -> Option<usize> {
+    let n = reading.len();
+    if n == 0 || n > keys.reading.len() {
+        return None;
+    }
+    let boundary = |p: usize| keys.groups.iter().any(|g| g.start == p || g.end == p);
+    (0..=keys.reading.len() - n)
+        .find(|&p| keys.reading[p..p + n] == *reading && boundary(p) && boundary(p + n))
+}
+
+/// ラティスの読みと、その中の区切り(位置はラティスの読みに合わせる)。英字の残りがないか、キーが渡されていなければ `None`。
+fn context(lattice: &Lattice) -> Option<(Vec<char>, Vec<Group>)> {
+    let chars: Vec<char> = lattice.reading(0, lattice.len()).chars().collect();
+    if !chars.iter().any(|&c| is_leftover_letter(c)) {
+        return None;
+    }
+    CURRENT.with(|current| {
+        let current = current.borrow();
+        let keys = current.as_ref()?;
+        let offset = offset_of(keys, &chars)?;
+        let len = chars.len();
+        let groups = keys
+            .groups
+            .iter()
+            .filter(|g| g.start >= offset && g.end <= offset + len)
+            .map(|g| Group {
+                start: g.start - offset,
+                end: g.end - offset,
+                ..g.clone()
+            })
+            .collect();
+        Some((chars, groups))
+    })
+}
+
+/// 英単語に取り込まない、1 拍の助詞(英単語のすぐ前後に打つことが多い。`netflixを` の `を`)。
+const PARTICLES: [&str; 8] = ["は", "を", "に", "で", "が", "も", "と", "へ"];
+
+/// 1 語に入れてよい区切り: 英字の残りと、ふつうのかな(キーが英小文字だけのもの。1 拍の助詞は除く)。
+fn usable(chars: &[char], g: &Group) -> bool {
+    let kana: String = chars[g.start..g.end].iter().collect();
+    !g.keys.is_empty()
+        && g.keys.chars().all(|c| c.is_ascii_lowercase())
+        && (g.leftover || (kana.chars().all(is_kana) && !PARTICLES.contains(&kana.as_str())))
+}
+
+/// 区切り `i` から、前(`step` が -1)か後ろ(+1)へ、つながった使える区切りを、かな MAX_KANA_EACH_SIDE 拍まで集める。
+fn reach(chars: &[char], groups: &[Group], i: usize, forward: bool) -> Vec<usize> {
+    let mut out = vec![i];
+    let mut kana = 0;
+    let mut j = i;
+    loop {
+        let next = if forward {
+            (j + 1 < groups.len()).then(|| j + 1)
+        } else {
+            j.checked_sub(1)
+        };
+        let Some(k) = next else { break };
+        let (a, b) = if forward { (j, k) } else { (k, j) };
+        if !usable(chars, &groups[k]) || groups[a].end != groups[b].start {
+            break;
+        }
+        if !groups[k].leftover {
+            kana += 1;
+            if kana > MAX_KANA_EACH_SIDE {
+                break;
+            }
+        }
+        out.push(k);
+        j = k;
+    }
+    out
+}
+
+/// ラティスに、打ったキーそのものの語([`Origin::Typed`])を置く。
+pub(crate) fn add_nodes(lattice: &mut Lattice, unknown: UnknownWord) {
+    let Some((chars, groups)) = context(lattice) else {
+        return;
+    };
+    let mut spans = std::collections::BTreeSet::new();
+    for (i, g) in groups.iter().enumerate() {
+        if !g.leftover || !usable(&chars, g) {
+            continue;
+        }
+        let starts = reach(&chars, &groups, i, false);
+        let ends = reach(&chars, &groups, i, true);
+        for &s in &starts {
+            for &e in &ends {
+                spans.insert((s, e));
+            }
+        }
+    }
+    // 辞書の英単語(表記に英字を含む語)の区間。英字の残りをすべて含む辞書の語があれば、それより後ろのかなまで
+    // 取り込んだ語は置かない(`pushした` を `pushshita` にしない)。前のかなを取り込むのはよい
+    // (`neofetch` は、辞書の `fetch` の前に `ねお`)
+    let english: Vec<Node> = lattice
+        .nodes()
+        .iter()
+        .filter(|n| {
+            matches!(n.origin, Origin::Dictionary { .. } | Origin::User)
+                && n.surface.chars().any(|c| c.is_ascii_alphabetic())
+        })
+        .cloned()
+        .collect();
+    for (s, e) in spans {
+        let part = &groups[s..=e];
+        let kana = part.iter().filter(|g| !g.leftover).count();
+        if kana == 0 {
+            // 英字の残りだけ: いつものまとまりの語がある
+            continue;
+        }
+        let letters = part.iter().filter(|g| g.leftover);
+        let lo = letters.clone().map(|g| g.start).min().unwrap_or(0);
+        let hi = letters.map(|g| g.end).max().unwrap_or(0);
+        let (start, end) = (part[0].start, part[part.len() - 1].end);
+        if english
+            .iter()
+            .any(|n| n.start <= lo && hi <= n.end && end > n.end)
+        {
+            continue;
+        }
+        let cost =
+            TYPED_WORD_COST.saturating_add(TYPED_WORD_COST_PER_KANA.saturating_mul(kana as i16));
+        // 辞書の英単語と同じ区間なら、その語(表記・品詞。`Discord`、サ変接続の `push`)を、このコストで置く
+        let same = english
+            .iter()
+            .filter(|n| (n.start, n.end) == (start, end))
+            .min_by_key(|n| n.cost);
+        if let Some(word) = same {
+            if cost < word.cost {
+                lattice.add_node(Node {
+                    cost,
+                    penalty: 0,
+                    origin: Origin::Typed,
+                    ..word.clone()
+                });
+            }
+            continue;
+        }
+        let surface: String = part.iter().map(|g| g.keys.as_str()).collect();
+        lattice.add_node(Node {
+            start,
+            end,
+            surface,
+            left_id: unknown.left_id,
+            right_id: unknown.right_id,
+            cost,
+            penalty: 0,
+            origin: Origin::Typed,
+        });
+    }
+}
+
+/// かなに直接くっついた、英字の残りのまとまり(辞書にない語)を、出にくくする。ペナルティを決めたあとに呼ぶ。
+pub(crate) fn penalize_touching_runs(lattice: &mut Lattice) {
+    let Some((chars, groups)) = context(lattice) else {
+        return;
+    };
+    let touches_kana = |p: usize, q: usize| {
+        groups
+            .iter()
+            .any(|g| !g.leftover && usable(&chars, g) && (g.end == p || g.start == q))
+    };
+    for node in lattice.nodes_mut() {
+        let all_letters = node.end > node.start
+            && chars[node.start..node.end]
+                .iter()
+                .all(|&c| is_leftover_letter(c));
+        if all_letters && node.origin == Origin::Unknown && touches_kana(node.start, node.end) {
+            node.penalty = node.penalty.saturating_add(TOUCHING_RUN_PENALTY);
+        }
+    }
+}
+
+/// `Composer::chunks` から、[`TypedKeys`] を作る(読みは、`fullwidth` でかなにならない英字を全角にしたもの)。
+pub fn from_chunks<'a>(
+    chunks: impl IntoIterator<Item = (&'a str, &'a str)>,
+    reading: &str,
+) -> TypedKeys {
+    let mut groups = Vec::new();
+    let mut at = 0;
+    for (romaji, kana) in chunks {
+        let n = kana.chars().count();
+        if n == 0 {
+            continue;
+        }
+        let leftover = kana.chars().all(|c| c.is_ascii_alphabetic());
+        groups.push(Group {
+            start: at,
+            end: at + n,
+            keys: romaji.to_string(),
+            leftover,
+        });
+        at += n;
+    }
+    TypedKeys {
+        reading: reading.chars().collect(),
+        groups,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn keys() -> TypedKeys {
+        // `netflixwo` を打った読み `ねｔふぃｘを`
+        from_chunks(
+            [
+                ("ne", "ね"),
+                ("t", "t"),
+                ("fi", "ふぃ"),
+                ("x", "x"),
+                ("wo", "を"),
+            ],
+            "ねｔふぃｘを",
+        )
+    }
+
+    #[test]
+    fn chunks_become_groups_of_kana_and_leftover_letters() {
+        let k = keys();
+        let leftover: Vec<bool> = k.groups.iter().map(|g| g.leftover).collect();
+        assert_eq!(leftover, [false, true, false, true, false]);
+        assert_eq!((k.groups[2].start, k.groups[2].end), (2, 4));
+        assert_eq!(offset_of(&k, &['ｔ', 'ふ', 'ぃ']), Some(1));
+        // 区切りの途中からは合わない
+        assert_eq!(offset_of(&k, &['ぃ', 'ｘ']), None);
+    }
+
+    #[test]
+    fn a_word_takes_nearby_kana_but_not_a_particle() {
+        let k = keys();
+        // `ｔ` から前へは `ね`、後ろへは `ふぃ` `ｘ` まで(`を` は助詞なので入れない)
+        assert_eq!(reach(&k.reading, &k.groups, 1, false), [1, 0]);
+        assert_eq!(reach(&k.reading, &k.groups, 1, true), [1, 2, 3]);
+    }
+}

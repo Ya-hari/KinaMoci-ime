@@ -273,7 +273,15 @@ impl Converter {
             self.skipped_dictionary(),
         );
         lattice.isolate_runs(self.number_id, self.unknown);
+        // 辞書にない英単語を、かなと英字に分けない(日本語と英語の見分けの一部。オフなら、しない)
+        let english = self.english_enabled.load(Ordering::Relaxed);
+        if english {
+            crate::romaji_word::add_nodes(&mut lattice, self.unknown);
+        }
         self.add_penalties(&mut lattice);
+        if english {
+            crate::romaji_word::penalize_touching_runs(&mut lattice);
+        }
         self.add_user_words(&mut lattice);
         lattice
     }

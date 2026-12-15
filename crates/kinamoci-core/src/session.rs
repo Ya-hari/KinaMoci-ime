@@ -17,6 +17,7 @@ use crate::learning::{self, Committed, Learning, SharedLearning};
 use crate::live::{self, LiveClause, LiveConversion};
 use crate::predict;
 use crate::romaji::{Composer, RomajiTable};
+use crate::romaji_word;
 use crate::typo::TypoCorrector;
 use crate::typo_event::{self, TypoEvent, TypoEventKind};
 use crate::{Conversion, Converter};
@@ -467,8 +468,26 @@ impl InputBuffer {
         alnum::ascii_in_context(&text)
     }
 
+    /// 打ったキーと読みの対応を、このあとの変換に渡す([`romaji_word`])。読みを作るたびに呼ぶ。
+    fn publish_keys(&self) {
+        let (romaji, _) = self.split();
+        let mut composer = self.composer(romaji);
+        composer.flush();
+        let reading = self.reading_typed_unpublished();
+        let chunks: Vec<(String, String)> = composer
+            .chunks()
+            .iter()
+            .map(|c| (c.romaji.clone(), c.kana.clone()))
+            .collect();
+        romaji_word::set_current(romaji_word::from_chunks(
+            chunks.iter().map(|(r, k)| (r.as_str(), k.as_str())),
+            &reading,
+        ));
+    }
+
     /// 保留中のローマ字を除いた読み(ライブ変換で変換する部分)。カーソルが末尾のときに使う。
     fn settled_reading(&self) -> String {
+        self.publish_keys();
         let (romaji, literal) = self.split_reading();
         if !literal.is_empty() {
             return self.reading();
@@ -499,6 +518,7 @@ impl InputBuffer {
     /// 確定する読み。保留中のローマ字も確定させる(`n` は `ん` になる。かなにならない英字は全角)。
     /// 打ち間違いを直した語があれば、直した読み。
     fn reading(&self) -> String {
+        self.publish_keys();
         let mut reading = self.head_reading();
         reading.extend(&self.after);
         alnum::ascii_in_context(&reading)
@@ -506,6 +526,11 @@ impl InputBuffer {
 
     /// [`InputBuffer::reading`] の、打ったとおりの読み(直した語を使わない)。
     fn reading_typed(&self) -> String {
+        self.publish_keys();
+        self.reading_typed_unpublished()
+    }
+
+    fn reading_typed_unpublished(&self) -> String {
         let (romaji, literal) = self.split();
         let mut reading = self.head_reading_of(romaji, literal);
         reading.extend(&self.after);
@@ -1451,7 +1476,8 @@ impl Session {
 
     /// キーを処理する。`engine` は、変換に使う変換器(まだ使えなければ `None`)。
     pub fn send_key(&mut self, event: &KeyEvent, engine: Option<&Converter>) -> Output {
-        let mut out = self.process_key(event, engine);
+        // 変換のあいだだけ、打ったキーと読みの対応を渡す(終わったら消す。ほかの入力の変換に残さない)
+        let mut out = romaji_word::with_keys(None, || self.process_key(event, engine));
         out.mode = Some(self.mode);
         out
     }
@@ -1996,6 +2022,28 @@ mod tests {
         engine.set_english_enabled(false);
         assert_ne!(typed(true, "blowlamp", &[Key::Enter]), "blowlamp");
         engine.set_english_enabled(true);
+    }
+
+    #[test]
+    fn an_unknown_english_word_is_not_split_into_kana_and_letters() {
+        use crate::testutil::mini_with_english;
+        let engine = mini_with_english("english", &[("ぷｓｈ", "push")]);
+        let typed = |text: &str| {
+            let mut s = live_session(SpaceClause::Last);
+            type_str(&mut s, text, Some(&engine));
+            key(&mut s, Key::Enter, Some(&engine))
+                .committed
+                .unwrap_or_default()
+        };
+        // 辞書にない語(読みは `ねｔふぃｘ`)は、かなと英字に分かれず、打ったとおりの半角の英字になる
+        assert_eq!(typed("netflix"), "netflix");
+        assert_eq!(typed("shift"), "shift");
+        // 辞書の英単語のあとのかなは、取り込まない(`pushshita` にしない)
+        let push = typed("pushshita");
+        assert!(push.starts_with("push") && !push.contains("shi"), "{push}");
+        // かなにならない英字が残らない入力(日本語だけ)には、英字が出ない
+        let japanese = typed("kyouhaiitenkidesune");
+        assert!(!japanese.chars().any(|c| c.is_ascii()), "{japanese}");
     }
 
     fn key(s: &mut Session, key: Key, engine: Option<&Converter>) -> Output {

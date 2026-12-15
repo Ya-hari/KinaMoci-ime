@@ -52,6 +52,8 @@ v1(5列目が `note`)のファイルは、先頭に `# reading	expected	tags	lef
 
 [english-sample.tsv](english-sample.tsv) は、日本語の中に英単語を混ぜた作り話の文です(タグ `english`)。読みの半角の英小文字は、そのまま打ったことにします。日本語と英語の自動の見分けを `kinamoci-eval --english-check` で測るためのものです(英単語の辞書 `english.kmdic` を `--dict` で足して比べる)。
 
+[english-unknown-sample.tsv](english-unknown-sample.tsv) は、辞書にない英単語(`neofetch` `kubectl` など)と、かなとして読める部分で始まる英単語(`netflix` `shift` など)を、日本語の中に混ぜた作り話の文です(タグ `english`)。1 語の途中で、かなと英字に分かれないかを `--english-check` で測ります(「英単語が崩れた」の数)。`--english-check` は、かなをヘボン式(`shi` `chi` `tsu` `fu` `ji`)で打ちます。
+
 [sudachi-sample.tsv](sudachi-sample.tsv) は、SudachiDict にあって Mozc の辞書にない名詞から無作為に選んだ 100 語です(タグ `sudachi`)。SudachiDict の取り込みの効果を測るためのもので、語は SudachiDict(Apache-2.0)から取っています。
 
 Wikipedia の文から作る評価セット(2000 文、タグ `wiki`)は CC BY-SA なので、リポジトリには入れず `work/corpus/wiki/eval/wiki.tsv` に作ります(作り方は [docs/corpus.md](../docs/corpus.md))。結果の数字だけを PR などに書きます。
