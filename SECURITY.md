@@ -17,9 +17,8 @@ KinaMoci は、打った文字をすべて扱う入力メソッド(IME)です。
 
 GitHub の非公開の報告を使ってください。
 
-1. リポジトリの「Security」タブを開く
-2. 「Report a vulnerability」を押す
-3. 起きること、再現の手順、影響を書く
+1. [この画面(Report a vulnerability)](https://github.com/Ya-hari/KinaMoci-ime/security/advisories/new)を開く(リポジトリの「Security」タブ →「Report a vulnerability」でも同じです)
+2. 起きること、再現の手順、影響を書く
 
 報告に、パスワードや個人的な文など、他人に見せたくない入力を含めないでください。
 
