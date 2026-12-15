@@ -73,7 +73,7 @@ impl TypoCorrector {
             return None;
         }
         let base = converter.best(&self.kana(typed));
-        let allow = self.allowed(typed, &base);
+        let allow = self.allowed(converter, typed, &base);
         if !allow.iter().any(|&a| a) {
             return None;
         }
@@ -111,7 +111,8 @@ impl TypoCorrector {
     }
 
     /// 打った字の位置のうち、直してよいところ(いまの変換で怪しい語の近く)。
-    fn allowed(&self, typed: &str, base: &Conversion) -> Vec<bool> {
+    fn allowed(&self, converter: &Converter, typed: &str, base: &Conversion) -> Vec<bool> {
+        let english = converter.english_dictionary();
         let len = typed.len();
         // 打った i 字までが、かな何字になるか
         let mut counts = vec![0usize; len + 1];
@@ -124,9 +125,12 @@ impl TypoCorrector {
             let n = seg.reading.chars().count();
             let (from, to) = (done, done + n);
             done = to;
-            let odd = seg.origin == Origin::Unknown
-                || seg.surface.chars().any(|c| c.is_ascii_alphabetic())
-                || f64::from(seg.word_cost) / n.max(1) as f64 > ODD_COST_PER_CHAR;
+            // 英単語の辞書の語は、正しく打った英語なので、怪しいとしない
+            let english_word = matches!(seg.origin, Origin::Dictionary { dictionary, .. } if Some(dictionary) == english);
+            let odd = !english_word
+                && (seg.origin == Origin::Unknown
+                    || seg.surface.chars().any(|c| c.is_ascii_alphabetic())
+                    || f64::from(seg.word_cost) / n.max(1) as f64 > ODD_COST_PER_CHAR);
             if !odd {
                 continue;
             }
@@ -143,7 +147,7 @@ impl TypoCorrector {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testutil::{mini, mini_with};
+    use crate::testutil::{mini, mini_with, mini_with_english};
 
     fn corrector() -> TypoCorrector {
         TypoCorrector::new(Arc::new(RomajiTable::builtin()))
@@ -153,6 +157,31 @@ mod tests {
         corrector()
             .correct(converter, typed)
             .map(|c| c.conversion.text())
+    }
+
+    const WORDS: &[(&str, &str)] = &[("あばんどｎ", "abandon"), ("ｂぉｗぁｍｐ", "blowlamp")];
+
+    #[test]
+    fn a_correctly_typed_english_word_is_kept_and_not_fixed() {
+        let c = mini_with_english("english", WORDS);
+        assert_eq!(c.english_dictionary(), Some(1));
+        assert_eq!(c.best("あばんどｎ").text(), "abandon");
+        assert_eq!(text(&c, "blowlamp"), None);
+    }
+
+    #[test]
+    fn english_typos_are_not_fixed() {
+        // 英語の打ち間違いは直さない(英単語の辞書の語を、直した語として作らない)
+        let c = mini_with_english("english", WORDS);
+        for typed in ["blowlapm", "blowlaml", "abandpn"] {
+            assert_eq!(text(&c, typed), None, "{typed}");
+        }
+    }
+
+    #[test]
+    fn japanese_typos_are_still_fixed_with_the_english_dictionary() {
+        let c = mini_with_english("english", WORDS);
+        assert_eq!(text(&c, "kyouhaiitwnki").as_deref(), Some("今日はいい天気"));
     }
 
     #[test]
