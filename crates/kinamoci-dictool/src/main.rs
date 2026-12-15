@@ -17,6 +17,7 @@
 //! ```
 //!
 
+mod ejdict;
 mod licenses;
 mod mozc;
 mod pack;
@@ -51,6 +52,28 @@ enum Command {
         /// 出力するディレクトリ
         #[arg(long, default_value = "build")]
         out_dir: PathBuf,
+    },
+    /// EJDict-hand(英和辞書)の見出しから、英単語の辞書パックの TSV を作る(`build-pack` に渡す)。
+    /// 読み(英字が全角で残る形。入力と同じ作り方)→ 英単語。かなとして読めてしまう綴りは入れない
+    ImportEjdict {
+        /// scripts/fetch/ejdict.sh で取得した場所
+        #[arg(long, default_value = "work/sources/ejdict")]
+        source: PathBuf,
+        /// 連接表(品詞の ID を引く)
+        #[arg(long, default_value = "build/mozc.kmcon")]
+        connection: PathBuf,
+        /// 出力する TSV
+        #[arg(short, long, default_value = "work/packs/ejdict.tsv")]
+        output: PathBuf,
+        /// コストの上限(1 字のときの値の基準)。コストは `max(最小, 基準 - 1 字あたり × 長さ)`
+        #[arg(long, default_value_t = 9000)]
+        cost_base: i32,
+        /// 1 字長いごとに、コストから引く値
+        #[arg(long, default_value_t = 500)]
+        cost_per_letter: i32,
+        /// コストの下限
+        #[arg(long, default_value_t = 3500)]
+        cost_min: i32,
     },
     /// SudachiDict の名詞から、基本の辞書にない語の辞書パック(sudachi.kmdic)を作る
     ImportSudachi {
@@ -186,6 +209,32 @@ fn main() -> Result<(), Box<dyn Error>> {
             sources,
             out_dir,
         } => import_mozc(&source, &sources, &out_dir),
+        Command::ImportEjdict {
+            source,
+            connection,
+            output,
+            cost_base,
+            cost_per_letter,
+            cost_min,
+        } => {
+            let report = ejdict::import(
+                &source,
+                &connection,
+                &output,
+                ejdict::CostRule {
+                    base: cost_base,
+                    per_letter: cost_per_letter,
+                    min: cost_min,
+                },
+            )?;
+            println!("読んだ行                         {}", report.lines);
+            println!("取り込める形の見出し             {}", report.headwords);
+            println!("かなとして読めるので入れない     {}", report.readable);
+            println!("読みに使えない文字がある         {}", report.unencodable);
+            println!("書いた語                         {}", report.written);
+            println!("{} に書きました", output.display());
+            Ok(())
+        }
         Command::ImportSudachi {
             source,
             sources,

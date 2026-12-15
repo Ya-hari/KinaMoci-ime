@@ -3935,6 +3935,7 @@ version = "0.4.0"
 dependencies = [
  "clap",
  "csv",
+ "kinamoci-core",
  "kinamoci-dict",
  "regex",
  "serde",
