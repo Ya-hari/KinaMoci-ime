@@ -19,6 +19,26 @@ function Expect-Throw([scriptblock]$block, [string]$label) {
 }
 
 $tmp = Join-Path ([IO.Path]::GetTempPath()) "kinamoci-test-$([guid]::NewGuid().ToString('N').Substring(0, 8))"
+
+Write-Host '== 進み具合のファイルを読む(Read-ReportLines)'
+# 書いた側が消したあとや、まだ作る前に読んでも、失敗しないこと(解除の CI で、ときどき落ちていた)
+$missing = @(Read-ReportLines (Join-Path ([IO.Path]::GetTempPath()) "kinamoci-no-such-$([guid]::NewGuid().ToString('N')).txt"))
+Check ($missing.Count -eq 0) 'ファイルがなければ、何も返さない'
+$noDir = @(Read-ReportLines (Join-Path ([IO.Path]::GetTempPath()) "kinamoci-no-such-dir-$([guid]::NewGuid().ToString('N'))\progress.txt"))
+Check ($noDir.Count -eq 0) 'フォルダがなくても、何も返さない'
+$partial = Join-Path ([IO.Path]::GetTempPath()) "kinamoci-progress-$([guid]::NewGuid().ToString('N')).txt"
+[IO.File]::WriteAllText($partial, "##STEP check`r`n##LOG half")
+try {
+    $lines = @(Read-ReportLines $partial)
+    Check (($lines.Count -eq 1) -and ($lines[0].TrimEnd("`r") -eq '##STEP check')) '改行まで書けた行だけを返す'
+    # 読んでいる側が開いている間に、書いた側が消せること(Delete を許して開く)
+    $held = New-Object IO.FileStream($partial, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]'ReadWrite, Delete')
+    try {
+        Remove-Item -LiteralPath $partial -Force
+        $pending = @(Read-ReportLines $partial)
+        Check ($pending.Count -eq 0) '消す途中のファイルは、何も返さない'
+    } finally { $held.Dispose() }
+} finally { Remove-Item -LiteralPath $partial -Force -ErrorAction SilentlyContinue }
 $runKey = "HKCU:\Software\KinaMociTest-$([guid]::NewGuid().ToString('N').Substring(0, 8))"
 New-Item -ItemType Directory -Force $tmp | Out-Null
 try {
