@@ -1,0 +1,12 @@
+# Issues are written in Japanese. English is welcome too (短い英語でも大丈夫です). For questions, please use Discussions.
+blank_issues_enabled: false
+contact_links:
+  - name: 使い方の質問・相談 / Questions
+    url: https://github.com/Ya-hari/KinaMoci-ime/discussions/categories/q-a
+    about: 使い方や、うまくいかないことの相談は、Discussions の「Q&A」へ。 / Please ask questions in Discussions (Q&A).
+  - name: アイデアの相談 / Ideas
+    url: https://github.com/Ya-hari/KinaMoci-ime/discussions/categories/ideas
+    about: まだ形になっていない案は、Discussions の「Ideas」へ。形になったら、「機能の提案」の Issue にしてください。 / Rough ideas go to Discussions (Ideas).
+  - name: セキュリティの問題(非公開) / Security issues (private)
+    url: https://github.com/Ya-hari/KinaMoci-ime/security/advisories/new
+    about: 脆弱性は、公開の Issue に書かず、GitHub の非公開の報告で。 / Do not open a public issue; use private vulnerability reporting.
