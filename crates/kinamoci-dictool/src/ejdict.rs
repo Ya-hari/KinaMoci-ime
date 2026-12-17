@@ -29,7 +29,7 @@ use kinamoci_dict::{Connection, kana};
 /// 取り込む語の品詞(Mozc の `id.def` の名前)。
 pub const POS_NAME: &str = "名詞,一般,*,*,*,*,*";
 
-/// 動詞の英単語(活用形でないもの)の品詞。後ろに「する」が付きやすい(`pushした` を `push下` にしない)。
+/// 動詞の英単語(活用形でないものと、`ing` の形)の品詞。後ろに「する」が付きやすい(`pushした` を `push下` にしない)。
 pub const POS_VERB_NAME: &str = "名詞,サ変接続,*,*,*,*,*";
 
 /// 取り込む語の、最小の長さ(文字数)。
@@ -447,7 +447,8 @@ pub fn import(
             Ok((reading, typed)) => {
                 let surface = named.clone().unwrap_or(typed);
                 let c = cost.cost(word.chars().count()).saturating_add(*extra);
-                let p = if !*form && verbs.contains(word) {
+                // 動詞と、規則で足した `ing` の形(動詞からしか作らない)は、サ変接続(`pushした`、`askingした`)
+                let p = if (!*form && verbs.contains(word)) || (*form && word.ends_with("ing")) {
                     verb_pos
                 } else {
                     pos
