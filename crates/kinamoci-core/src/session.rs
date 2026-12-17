@@ -296,8 +296,15 @@ impl InputBuffer {
     /// 打ち間違いを直す: 末尾の `TYPO_WINDOW` 打ほどを見て、直した語を調べ直す。
     /// 前の部分で直した語は、そのまま残す。カーソルが末尾でないときや、英字のままの部分があるときは、直さない。
     fn apply_fix(&mut self, corrector: &TypoCorrector, converter: &Converter) {
-        // 英単語の切れ目があるときは、直さない(英単語を、打ち間違いとして直さない)
+        // 英単語の切れ目があるときと、英単語を打っている途中は、直さない(英単語を、打ち間違いとして直さない)
         if !self.after.is_empty() || self.literal_from.is_some() || !self.breaks.is_empty() {
+            self.clear_fix();
+            return;
+        }
+        let saved = std::mem::take(&mut self.fix);
+        let typing_english = self.english_tail(converter).is_some();
+        self.fix = saved;
+        if typing_english {
             self.clear_fix();
             return;
         }
@@ -526,6 +533,8 @@ impl InputBuffer {
         };
         let mut pending = pending_of(self);
         let mut scored = false;
+        // 英単語を打っている途中なら、その中では切らない(`test|in` と切ると、`testing` にならない)
+        let typing = self.english_tail(converter).map(|(start, _)| start);
         for p in from..len {
             if !pending[p]
                 || !self.raw[p - 1].is_ascii_lowercase()
@@ -556,6 +565,15 @@ impl InputBuffer {
             };
             if !ends {
                 continue;
+            }
+            if let Some(start) = typing {
+                let at = compose(&self.table, &self.raw[..p], &self.breaks, 0)
+                    .kana()
+                    .chars()
+                    .count();
+                if start < at {
+                    continue;
+                }
             }
             let end = len.min(p + BREAK_AFTER);
             // 切ったあとに英字が残るなら、英単語の途中(`disc|ord`)。切らない(末尾の保留中のローマ字は数えない)
@@ -605,6 +623,50 @@ impl InputBuffer {
         if scored || self.breaks != before {
             self.publish_keys();
         }
+    }
+
+    /// 打っている途中の英単語: 読みの末尾のうち、かなにならずに残った(確定した)英字を含み、保留中のローマ字まで
+    /// 足すと、英単語の頭として辞書にある、一番長い部分(`testi` の `てｓち`、`askin` の `あｓきん`)。
+    /// 保留中のローマ字を除いた読みの中の、始まりの文字の位置と、その部分の打ったキーを返す。
+    /// 日本語だけの入力では、確定した英字は残らないので、見つからない。
+    fn english_tail(&self, converter: &Converter) -> Option<(usize, String)> {
+        if !self.after.is_empty() || self.literal_from.is_some() || !self.fix.is_empty() {
+            return None;
+        }
+        let composer = self.composer(&self.raw);
+        let chunks = composer.chunks();
+        let pending = fullwidth_letters(composer.pending());
+        let mut best = None;
+        let mut tail = String::new();
+        let mut letter = false;
+        let mut chars = composer.kana().chars().count();
+        for chunk in chunks.iter().rev().take(BREAK_CONTEXT) {
+            let kana = fullwidth_letters(&chunk.kana);
+            chars -= chunk.kana.chars().count();
+            letter |= chunk.kana.chars().all(|c| c.is_ascii_alphabetic());
+            tail.insert_str(0, &kana);
+            if !chunk.romaji.chars().all(|c| c.is_ascii_lowercase()) {
+                break;
+            }
+            // 保留中の `n` は、`ん` にもなる(`testin` は `てｓちん` で、`testing` の頭)
+            if letter
+                && (converter.english_prefix(&format!("{tail}{pending}"))
+                    || (pending == "ｎ" && converter.english_prefix(&format!("{tail}ん"))))
+            {
+                best = Some(chars);
+            }
+        }
+        let start = best?;
+        // その部分の打ったキー(保留中のローマ字は除く)
+        let mut at = 0;
+        let mut keys = String::new();
+        for chunk in chunks {
+            if at >= start {
+                keys.push_str(&chunk.romaji);
+            }
+            at += chunk.kana.chars().count();
+        }
+        Some((start, keys))
     }
 
     /// 画面に出す文字列(かなのあとに、まだかなにならないローマ字が続く。例: `きょうｈ`)。
@@ -1010,6 +1072,20 @@ impl Live {
         let reading = buffer.settled_reading();
         if live::too_short(&reading) {
             self.clear();
+        } else if let Some((start, keys)) = buffer.english_tail(converter) {
+            // 打っている途中の英単語は、打ったキーのまま見せる(`testi` を `て措置` にしない)
+            let head: String = reading.chars().take(start).collect();
+            let tail: String = reading.chars().skip(start).collect();
+            let mut shown = if head.is_empty() {
+                self.conversion.update(converter, "")
+            } else {
+                self.conversion.update(converter, &head)
+            };
+            shown.push(LiveClause {
+                reading: tail,
+                surface: keys,
+            });
+            self.shown = shown;
         } else if self.shown_reading() != reading {
             self.shown = self.conversion.update(converter, &reading);
         }
@@ -2242,6 +2318,24 @@ mod tests {
         // 同じ読みでも、ほかの打ち方(`hulu` 以外)では出ない
         let text = typed("fuxuno");
         assert!(!text.contains("Hulu"), "{text}");
+    }
+
+    #[test]
+    fn an_english_word_being_typed_is_shown_as_typed() {
+        use crate::testutil::mini_with_english;
+        // `testing` の読みは `てｓちんｇ`。途中の `てｓち` は、英単語の頭
+        let engine = mini_with_english("english", &[("てｓちんｇ", "testing")]);
+        let mut s = live_session(SpaceClause::Last);
+        let mut shown = Vec::new();
+        for c in "testing".chars() {
+            shown.push(preedit_text(&s.send_key(&KeyEvent::char(c), Some(&engine))));
+        }
+        assert_eq!(shown[4], "testi", "{shown:?}");
+        assert_eq!(shown[5], "testin", "{shown:?}");
+        let text = key(&mut s, Key::Enter, Some(&engine))
+            .committed
+            .unwrap_or_default();
+        assert_eq!(text, "testing");
     }
 
     fn key(s: &mut Session, key: Key, engine: Option<&Converter>) -> Output {

@@ -248,6 +248,30 @@ impl Converter {
             })
     }
 
+    /// 読み `reading` で始まる英単語が、英単語の辞書にあるか(英単語の頭として読めるか)。
+    /// 英単語の辞書を使わないときは `false`。
+    pub(crate) fn english_prefix(&self, reading: &str) -> bool {
+        let Some(dict) = self
+            .english
+            .filter(|_| self.english_enabled.load(Ordering::Relaxed))
+            .map(|i| &self.dictionaries[i])
+        else {
+            return false;
+        };
+        let Ok(codes) = kinamoci_dict::kana::encode(reading) else {
+            return false;
+        };
+        let trie = dict.trie();
+        let mut node = trie.root();
+        for code in codes {
+            match trie.step(node, code) {
+                Some(next) => node = next,
+                None => return false,
+            }
+        }
+        true
+    }
+
     /// ラティスを作るとき、使わない辞書の番号。
     fn skipped_dictionary(&self) -> Option<usize> {
         self.english
