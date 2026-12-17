@@ -2338,6 +2338,45 @@ mod tests {
         assert_eq!(text, "testing");
     }
 
+    #[test]
+    fn letters_after_kana_from_a_conversion_do_not_panic() {
+        use crate::testutil::mini_with_english;
+        // 変換から読みに戻すと、打ったキーの中に、かなが入る。そのあとに英字を打っても、落ちない
+        let engine = mini_with_english("english", &[("ぢｓこｒｄ", "discord")]);
+        let mut s = live_session(SpaceClause::Last);
+        type_str(&mut s, "kyouhaiitenki", Some(&engine));
+        key(&mut s, Key::Space, Some(&engine));
+        key(&mut s, Key::Escape, Some(&engine));
+        type_str(&mut s, "discordde", Some(&engine));
+        key(&mut s, Key::Enter, Some(&engine));
+        // 矢印・Backspace・変換を混ぜても、落ちない
+        let keys = [
+            Key::Left,
+            Key::Right,
+            Key::Backspace,
+            Key::Space,
+            Key::Escape,
+        ];
+        for (i, text) in [
+            "testinghadiscorddesu",
+            "netflixwomiru",
+            "pushshitakara",
+            "review-onegai",
+        ]
+        .iter()
+        .enumerate()
+        {
+            for k in keys {
+                let mut s = live_session(SpaceClause::Last);
+                type_str(&mut s, text, Some(&engine));
+                key(&mut s, k, Some(&engine));
+                key(&mut s, keys[i % keys.len()], Some(&engine));
+                type_str(&mut s, "discordde", Some(&engine));
+                key(&mut s, Key::Enter, Some(&engine));
+            }
+        }
+    }
+
     fn key(s: &mut Session, key: Key, engine: Option<&Converter>) -> Output {
         s.send_key(&KeyEvent::new(key), engine)
     }
