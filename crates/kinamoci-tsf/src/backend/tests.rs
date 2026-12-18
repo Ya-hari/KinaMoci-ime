@@ -1532,3 +1532,97 @@ fn a_normal_answer_resets_the_count_of_server_errors() {
     b.send_key(&key('a'));
     assert_eq!(b.server_errors, 0);
 }
+
+// ---- 決まったモードにするキー(ひらがな・英数)-----------------------------------------
+
+#[test]
+fn the_hiragana_key_turns_japanese_on_and_does_nothing_when_it_is_on() {
+    let world = new_world();
+    world.borrow_mut().create_mode = "direct";
+    let mut b = backend(&world);
+    world.borrow_mut().outputs.push_back(mode_out("hiragana"));
+    let out = b
+        .send_mode_key(Mode::Hiragana)
+        .expect("英語なので、切り替える");
+    assert_eq!(out.mode, Some(Mode::Hiragana));
+    assert_eq!(b.mode(), Mode::Hiragana);
+    assert_eq!(
+        world.borrow().send_params.last().unwrap()["key"]["kind"],
+        "toggle_mode"
+    );
+    // もう一度押しても、英語に戻らない
+    let sent = world.borrow().send_params.len();
+    assert!(b.send_mode_key(Mode::Hiragana).is_none());
+    assert_eq!(world.borrow().send_params.len(), sent);
+    assert_eq!(b.mode(), Mode::Hiragana);
+    assert!(b.take_mode_popup().is_none());
+}
+
+#[test]
+fn the_eisu_key_turns_japanese_off_and_does_nothing_when_it_is_off() {
+    let world = new_world();
+    let mut b = backend(&world);
+    world.borrow_mut().outputs.push_back(mode_out("direct"));
+    let out = b
+        .send_mode_key(Mode::Direct)
+        .expect("日本語なので、切り替える");
+    assert_eq!(out.mode, Some(Mode::Direct));
+    assert!(b.send_mode_key(Mode::Direct).is_none());
+    assert_eq!(b.mode(), Mode::Direct);
+}
+
+#[test]
+fn the_mode_is_compared_after_connecting() {
+    // 組み込みの一覧では英語のアプリでも、利用者の一覧(サーバー)で日本語なら、ひらがなキーは何もしない
+    // (つなぐ前のモードで比べると、切り替えて、英語にしてしまう)
+    let world = new_world();
+    let mut b = backend_for(&world, "exe:code");
+    b.activate();
+    assert_eq!(b.mode(), Mode::Direct);
+    assert!(b.send_mode_key(Mode::Hiragana).is_none());
+    assert_eq!(b.mode(), Mode::Hiragana);
+    assert!(!calls(&world).contains(&"SendKey".to_string()));
+}
+
+#[test]
+fn the_hiragana_key_while_composing_keeps_the_input() {
+    let world = new_world();
+    let mut b = backend(&world);
+    world
+        .borrow_mut()
+        .outputs
+        .push_back(preedit_out("か", "input"));
+    b.send_key(&key('k'));
+    assert!(b.send_mode_key(Mode::Hiragana).is_none());
+    assert!(b.is_composing());
+}
+
+#[test]
+fn the_eisu_key_while_composing_commits_and_turns_japanese_off() {
+    let world = new_world();
+    let mut b = backend(&world);
+    world
+        .borrow_mut()
+        .outputs
+        .push_back(preedit_out("か", "input"));
+    b.send_key(&key('k'));
+    world.borrow_mut().outputs.push_back(json!({
+        "consumed": true, "committed": "か", "preedit": null, "mode": "direct"
+    }));
+    let out = b.send_mode_key(Mode::Direct).unwrap();
+    assert_eq!(out.committed.as_deref(), Some("か"));
+    assert_eq!(b.mode(), Mode::Direct);
+    assert!(!b.is_composing());
+}
+
+#[test]
+fn without_a_server_the_mode_keys_work_locally() {
+    let world = new_world();
+    world.borrow_mut().reachable = false;
+    let mut b = backend(&world);
+    let out = b.send_mode_key(Mode::Direct).unwrap();
+    assert_eq!(out.mode, Some(Mode::Direct));
+    assert!(b.send_mode_key(Mode::Direct).is_none());
+    let out = b.send_mode_key(Mode::Hiragana).unwrap();
+    assert_eq!(out.mode, Some(Mode::Hiragana));
+}
