@@ -3,6 +3,7 @@
   "extends": ["config:recommended"],
   "enabledManagers": ["cargo", "github-actions"],
   "semanticCommits": "enabled",
+  "semanticCommitType": "chore",
   "timezone": "Asia/Tokyo",
   "schedule": ["before 9am on monday"],
   "lockFileMaintenance": {
@@ -26,6 +27,11 @@
       "matchManagers": ["github-actions"],
       "matchPackageNames": ["dtolnay/rust-toolchain"],
       "enabled": false
+    },
+    {
+      "description": "依存の更新の PR の題は、いつも chore(deps): にする(config:recommended は、依存を fix(deps): にする。fix: だと版が上がり、「リリースに載せる一文」の検査にもかかる)。最後に置いて、ほかの決まりより優先する",
+      "matchManagers": ["cargo", "github-actions"],
+      "semanticCommitType": "chore"
     }
   ]
 }
