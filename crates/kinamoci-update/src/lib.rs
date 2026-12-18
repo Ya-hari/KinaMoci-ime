@@ -74,11 +74,9 @@ impl From<std::io::Error> for UpdateError {
     }
 }
 
-/// 今の版。ビルドのときに `KINAMOCI_VERSION`(先行版の `0.6.0-beta.1` など)が渡されていれば、それを使う
+/// 今の版。先行版のビルドでは、`scripts/release/set-version.sh` が Cargo の版を `0.6.0-beta.1` などに替える
 pub fn current_version() -> Version {
-    let s = option_env!("KINAMOCI_VERSION").unwrap_or(env!("CARGO_PKG_VERSION"));
-    Version::parse(s)
-        .unwrap_or_else(|_| Version::parse(env!("CARGO_PKG_VERSION")).expect("Cargo の版は semver"))
+    Version::parse(env!("CARGO_PKG_VERSION")).expect("Cargo の版は semver")
 }
 
 /// リリースの一覧を読み、知らせる版を選ぶ。なければ `None`
