@@ -33,6 +33,7 @@ pub mod lattice;
 pub mod learning;
 pub mod live;
 pub mod lm_search;
+pub mod more_candidates;
 pub mod nbest;
 pub mod penalty;
 pub mod predict;
