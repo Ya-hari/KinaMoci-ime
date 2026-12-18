@@ -24,7 +24,7 @@
 - 手で動かすとき: Actions の「Release notes draft」を実行する(リリース PR の番号は、省いてよい)
 - 作るのは `scripts/release/build-notes.sh <版>`、PR の欄を読むのは `pr-section.sh`、本文に入れるのは `put-notes.sh`、取り出すのは `take-notes.sh`。どれも、GitHub には何も書き込まない(書き込むのはワークフローだけ。書き込み先は、リリース PR の本文と、リリースの説明文だけ)
 - 「新しいもの」「直したもの」は、前のタグからマージされた PR の、「リリースに載せる一文」の欄から集める
-- **欄の検査**: `feat:`・`fix:`・`perf:` の PR で、欄がないか空だと、`attribution` の検査が赤になり、マージできない(`scripts/release/check-sentence.sh`)。載せないときは「なし」とだけ書く(「なし(…)」は、その文が載るので赤)。本文を直すと、すぐ検査し直す。ボットの PR は見ない。依存の更新(Renovate)の題は `chore(deps):` にしてある(`renovate.json`)
+- **欄の検査**: `feat:`・`fix:`・`perf:` の PR で、欄がないか空だと、`attribution` の検査が赤になり、マージできない(`scripts/release/check-sentence.sh`)。載せないときは「なし」とだけ書く(「なし(…)」は、その文が載るので赤)。「気をつけてほしいこと」の欄も、**どの題の PR でも**見る(空でもよいが、「なし(…)」は赤)。本文を直すと、すぐ検査し直す。ボットの PR は見ない。依存の更新(Renovate)の題は `chore(deps):` にしてある(`renovate.json`)
 - 検査の仕組みは、PR の側ではなく、`main` にあるものを使う(PR で検査を書き換えても、その PR には効かない)
 
 ### 下書きを直すとき

@@ -4,8 +4,8 @@ set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 fail=0
 
-body() { # 欄の中身から、PR の本文を作る
-    printf '## 変えたこと\n\nいろいろ\n\n## リリースに載せる一文(使う人向け。載せないなら「なし」)\n\n<!-- 書き方 -->\n%s\n\n## 気をつけてほしいこと\n\nなし\n' "$1"
+body() { # 「リリースに載せる一文」の中身(と、「気をつけてほしいこと」の中身。省くと「なし」)から、PR の本文を作る
+    printf '## 変えたこと\n\nいろいろ\n\n## リリースに載せる一文(使う人向け。載せないなら「なし」)\n\n<!-- 書き方 -->\n%s\n\n## 気をつけてほしいこと(この版で、使う人に知らせたい注意があるときだけ)\n\n%s\n\n## 確かめる\n\n- [ ] 外した\n' "$1" "${2-なし}"
 }
 check() { # 期待(ok/ng) 題 本文
     local want=$1 title=$2 text=$3 got
@@ -29,6 +29,18 @@ check ng 'fix: 直す' '## 変えたこと
 
 欄のない本文'
 check ng 'fix: 直す' "$(body 'なし' | tr -d '\n' | sed 's/^/x/')"
+# 「なし」のあとの行に続けて書いても、載ってしまう
+check ng 'fix: 直す' "$(body $'なし\n\n(あとの PR で書く)')"
+check ng 'fix: 直す' "$(body '特になし')"
+# 「気をつけてほしいこと」は、どの題でも見る。空でもよい
+check ok 'fix: 直す' "$(body '直しました。' '開いているアプリは、開き直してください。')"
+check ok 'fix: 直す' "$(body '直しました。' '')"
+check ok 'docs: 文書' "$(body 'なし' 'なし。')"
+check ng 'docs: 文書' "$(body 'なし' 'なし(この PR が、その注意を足すもの)')"
+check ng 'docs: 文書' "$(body 'なし' '- なし')"
+check ng 'chore: 片付け' "$(body 'なし' '特になし')"
+check ng 'ci: 検査' "$(body 'なし' $'なし\n\n(あとで書く)')"
+check ng 'fix: 直す' "$(body '直しました。' 'なし(あとで書く)')"
 # CRLF の本文
 check ok 'fix: 直す' "$(body 'なし' | sed 's/$/\r/')"
 check ok 'fix: 直す' "$(body '直しました。' | sed 's/$/\r/')"
