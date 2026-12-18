@@ -397,7 +397,9 @@ pub fn serve_ime_connection<S: Read + Write>(
     state: &ServerState,
 ) -> io::Result<()> {
     let mut connection = ImeConnection::new();
-    let result = serve_loop(stream, |message| connection.dispatch(state, message));
+    let result = serve_loop(stream, |message| {
+        guarded(&mut connection, message, |c| c.dispatch(state, message))
+    });
     if connection.hello_done {
         log!(
             "ime connection closed ({} session(s))",
@@ -405,6 +407,42 @@ pub fn serve_ime_connection<S: Read + Write>(
         );
     }
     result
+}
+
+/// 要求 1 回を処理する。途中で panic したら、その要求だけを失敗(`Internal`)にして、接続は続ける。
+/// その要求の Session は、途中の状態が壊れているかもしれないので、同じモードで作り直す(入力中の文字は消える)。
+/// panic の場所は、`main` のフックが server.log に書く。
+fn guarded(
+    connection: &mut ImeConnection,
+    message: &RequestMessage,
+    handle: impl FnOnce(&mut ImeConnection) -> Outcome,
+) -> Outcome {
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| handle(connection))) {
+        Ok(outcome) => outcome,
+        Err(_) => {
+            let session = match Request::from_message(message) {
+                Ok(
+                    Request::SendKey(KeyParams { session, .. })
+                    | Request::TestKey(KeyParams { session, .. })
+                    | Request::Reset(SessionParams { session })
+                    | Request::Commit(SessionParams { session }),
+                ) => Some(session),
+                _ => None,
+            };
+            if let Some(old) = session.and_then(|id| connection.sessions.get_mut(&id)) {
+                let mode = old.mode();
+                let mut fresh = Session::new(romaji_table());
+                fresh.set_mode(mode);
+                *old = fresh;
+            }
+            log!("request failed inside the server; the connection goes on");
+            error(
+                message.id,
+                ErrorCode::Internal,
+                "サーバーの中で失敗しました",
+            )
+        }
+    }
 }
 
 /// `ResponseMessage` の `result` を取り出す(テスト用)。
@@ -570,6 +608,28 @@ mod tests {
             modifiers: Modifiers::default(),
             no_learning: false,
         })
+    }
+
+    #[test]
+    fn a_panic_fails_only_that_request_and_the_session_starts_over() {
+        let state = state_with_engine();
+        let mut connection = ImeConnection::new();
+        let mut handle = |request: Request, id: u64| {
+            let message = request.to_message(id);
+            guarded(&mut connection, &message, |c| c.dispatch(&state, &message))
+        };
+        handle(hello(), 1);
+        handle(Request::CreateSession, 2);
+        handle(send(1, Key::Char { ch: 'a' }), 3);
+        // 途中で panic した要求は、Internal の失敗になる
+        let message = send(1, Key::Char { ch: 'i' }).to_message(4);
+        let outcome = guarded(&mut connection, &message, |_| panic!("テストの panic"));
+        assert_eq!(outcome.response.error.unwrap().code, ErrorCode::Internal);
+        // 接続と Session は残り、Session は作り直されている(入力中の文字は消えた)
+        let message = send(1, Key::Char { ch: 'u' }).to_message(5);
+        let response =
+            guarded(&mut connection, &message, |c| c.dispatch(&state, &message)).response;
+        assert_eq!(output(&response).preedit.unwrap().text, "う");
     }
 
     fn test_key(session: u64, key: Key) -> Request {
