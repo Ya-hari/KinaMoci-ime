@@ -216,7 +216,7 @@ Windows の仮想キーコードには、依存しない形で送る(DLL が、`
 
 - `no_learning`(`SendKey` で、省略すると `false`)は、学習しない場所(パスワード欄など)で `true`。その間に確定したものは覚えない(覚えた並びは、使う)
 - `modifiers` は、`ctrl`・`alt`・`shift`・`keypad`(テンキーの数字・記号)(どれも、省略すると `false`)。`char` に Shift は反映済みなので、`shift` が意味を持つのは、Shift+Space(前の候補)などだけ
-- **送らないキー**: Shift・Ctrl・Alt・CapsLock などの単独のキー(DLL が、そのままアプリに渡す)。半角/全角キーは `toggle_mode`(日本語キーボードの `VK_OEM_AUTO`・`VK_OEM_ENLW` と、Alt+`VK_KANJI` は、TSF の予約キーで受け取る。修飾なしの `VK_KANJI` は、ふつうのキーとして受け取る)。そのほかの IME 用のキー(変換・無変換・かななど)は、まだ送らない(DLL が、何もしない)。サーバーは、知らない `kind` を `other` として扱う(新しい DLL が、古いサーバーにつないでも、エラーにならない)
+- **送らないキー**: Shift・Ctrl・Alt・CapsLock などの単独のキー(DLL が、そのままアプリに渡す)。半角/全角キーは `toggle_mode`(日本語キーボードの `VK_OEM_AUTO`・`VK_OEM_ENLW` と、Alt+`VK_KANJI` は、TSF の予約キーで受け取る。修飾なしの `VK_KANJI` は、ふつうのキーとして受け取る)。カタカナひらがなキー(`VK_DBE_HIRAGANA` 0xF2。Shift つきと、`VK_DBE_KATAKANA` 0xF1 も)と `VK_IME_ON`(0x16)は日本語をオン、英数キー(`VK_DBE_ALPHANUMERIC` 0xF0。Shift つきは CapsLock なので予約しない)と `VK_IME_OFF`(0x1A)は英語にする。どれも予約キーで受け取り、DLL が、いまのモードと違うときだけ `toggle_mode` を送る(同じなら、受け取って何もしない。入力中の文字もそのまま)。比べる前に、サーバーにつなぐ(つなぐ前のモードは組み込みの一覧によるため)。そのほかの IME 用のキー(変換・無変換など)は、まだ送らない(DLL が、何もしない)。サーバーは、知らない `kind` を `other` として扱う(新しい DLL が、古いサーバーにつないでも、エラーにならない)
 
 ## Session の動き
 
