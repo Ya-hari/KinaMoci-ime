@@ -569,6 +569,7 @@ fn unknown_notices_are_dropped() {
         candidates: None,
         mode_popup: None,
         watch_backspace: false,
+        review_after_ms: None,
     });
     assert_eq!(out.notice, None);
     let out = from_ipc_output(ime::Output {
@@ -580,6 +581,7 @@ fn unknown_notices_are_dropped() {
         candidates: None,
         mode_popup: None,
         watch_backspace: false,
+        review_after_ms: None,
     });
     assert_eq!(out.notice, Some(Notice::EngineNotReady));
 }
