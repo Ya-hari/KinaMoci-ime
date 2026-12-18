@@ -1,0 +1,43 @@
+# 更新の確かめと、更新の通道(0.6.0)
+
+**状態:** 部品(`kinamoci-update`)を作った段階。設定画面・通知・インストーラー・先行版の出し方は、まだ。
+
+## 決まり(持ち主の決定、2026-12-17)
+
+- 更新を確かめるのは、設定画面のプログラム(`kinamoci-settings.exe`)だけ。IME 本体(DLL・サーバー)は、ネットにつながない
+- 読むのは GitHub のリリースの一覧(`api.github.com/repos/Ya-hari/KinaMoci-ime/releases`)と、添付のファイルだけ。こちらから送るものはない(GitHub には、つないだことと IP アドレスが届く)
+- 既定は「確かめる」。設定で「確かめない」を選べる。インストーラーにも「更新を確かめる」のチェック欄(最初からオン)を置く
+- 確かめるのは、サインインしたとき(1 日 1 回まで、画面を出さない `--check-update`)と、設定画面を開いたとき
+- 新しい版があれば、Windows の通知で 1 回だけ知らせる。打っている最中には出さない。「あとで」を押したら、次の版まで知らせない
+- 入れるのは、持ち主が設定画面で押したときだけ。ダウンロードした setup.exe は、ハッシュと来歴の証明で本物かを確かめてから動かす
+- 通知のボタンは `kinamoci:` のリンク。受け付けるのは「開く」(`kinamoci:open?v=<版>`)と「あとで」(`kinamoci:later?v=<版>`)だけ
+- 通道は Stable(既定)・Beta・Alpha。Beta と Alpha は、手で動かすワークフロー(`prerelease.yml`)から、GitHub の「先行リリース」として出す。release-please は Stable だけ
+
+## 部品: `crates/kinamoci-update`
+
+画面はない。設定画面が使う。
+
+| 中身 | すること |
+|---|---|
+| `check` | リリースの一覧を読み、今の版より新しく、通道で認められ、添付がそろっている版のうち、いちばん新しいものを選ぶ。古い版には戻さない |
+| `download_and_verify` | `<置き場所>\<版>\` に setup.exe をダウンロードし、`SHA256SUMS.txt` のハッシュと、証明の束(`KinaMoci-<版>.sigstore.json`)で確かめる。通らなければ消す。setup.exe は動かさない |
+| `State` | `update-state.json` に、確かめた時刻・知らせた版・「あとで」の版を書く。1 日 1 回、同じ版は 1 回 |
+| `parse_link` | `kinamoci:` のリンクを読む。決まりの外のものは何もしない |
+| `current_version` | 今の版。先行版のビルドでは、`KINAMOCI_VERSION`(`0.6.0-beta.1` など)を使う |
+
+- **版の順:** semver の順(`0.6.0-alpha.3` < `0.6.0-beta.1` < `0.6.0`)。先行版の印は `alpha.N` と `beta.N` だけを認める
+- **通道:** Stable は正式な版だけ、Beta は正式と Beta、Alpha は全部
+- **添付:** URL が `https://github.com/Ya-hari/KinaMoci-ime/releases/download/<タグ>/<名前>` のものだけを使う。先行版の印と、GitHub の「先行リリース」の印が食い違うリリースは使わない
+- **つなぎ方:** WinHTTP(Windows のプロキシの設定に従う。TLS 1.2・1.3)。読んでよい相手は `api.github.com` と `github.com` だけ(添付のファイルは、GitHub の中で別の場所に転送される)
+- **本物かの確かめ:** `sigstore-verify`(Apache-2.0)。鍵の一覧(sigstore の trusted root)は部品に入っているものを使い、ネットから取り直さない。作り手は、このリポジトリの `release.yml` か `prerelease.yml` で、`refs/heads/main` から動いたものだけ
+- **鍵が古いとき:** 知らない公開の記録・証明書をたどれない、のときは `suggests_manual_install()` が真になる。画面は、ファイルを消したうえで「手で入れてください」とリリースのページを案内する。偽物の恐れ(ハッシュ・作り手・署名が合わない)と、どちらでもファイルは使わない
+- **暗号の部品:** `aws-lc-sys` は 0.39 以上(OpenSSL のライセンスが外れた版)。Windows x64 で NASM がないときは、aws-lc に入っている組み立て済みのアセンブリを使う(`prebuilt-nasm`)
+
+手で試す: `cargo run -p kinamoci-update --example check -- 0.5.0 stable <置き場所>`(0.5.0 のつもりで確かめ、0.5.1 をダウンロードして確かめる。setup.exe は動かさない)。
+
+## これから
+
+| 担当 | すること |
+|---|---|
+| リリース | 先行版のワークフロー(`prerelease.yml`)と、版の名前を外から渡す仕組み。インストーラー(サインインのときの `--check-update`、`kinamoci:` の登録、通知に使うアプリの ID、「更新を確かめる」のチェック欄、解除のときに全部外す)。README のプライバシーの文、docs/install.md |
+| 設定画面(GPUI) | 「更新」のページ(通道、確かめない、今すぐ確かめる、新しい版の説明、ダウンロードして入れる)。`--check-update`(画面を出さない。打っている最中は通知を待つ)。Windows の通知。`kinamoci:` のリンクを受けたときの動き |
