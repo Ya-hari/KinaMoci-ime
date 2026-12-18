@@ -78,7 +78,8 @@ result: {
   },
   "notice": null,                   // "engine_not_ready"・"registered"(ユーザー辞書に登録した)・"cannot_register"(登録できなかった)・"cannot_register_reading"(読みがひらがなでないので登録できなかった)など、知らせたいこと。なければ null
   "mode": "hiragana",               // キーを処理したあとの入力モード。省略されたら(古いサーバー)、分からない
-  "candidates": null                // 変換中だけ、下の形。null なら、DLL は候補ウィンドウを閉じる
+  "candidates": null,               // 変換中だけ、下の形。null なら、DLL は候補ウィンドウを閉じる
+  "review_after_ms": 800            // 送る前の誤変換の知らせ。付いていれば、この時間がたったら Review を送る(下の `Review`)。省略できる
 }
 ```
 
@@ -122,6 +123,23 @@ params: { "session": 1 }    result: {}
 ```text
 params: { "session": 1 }    result: <SendKey と同じ形>
 ```
+
+### `Review`
+
+送る前の誤変換の知らせ(0.6。`docs/misconversion-notice-plan.md`)。入力中の文字列のうち、間違っていそうな文節を聞く。キーの処理とは別の要求で、変換の結果は変えない。
+
+```text
+params: { "session": 1 }
+result: {
+  "marks": [ { "start": 6, "len": 5 } ],   // 印を付ける所(preedit.text の中の始まりと長さ。文字の数)。なければ空(印を消す)
+  "text": "今日はいい天気ですね"            // 印を付けたときの preedit.text
+}
+```
+
+- 設定 `conversion.review_notice` がオンなら、`SendKey` の結果に `review_after_ms` が付く(入力中は `conversion.review_delay_ms`、既定 800。Space で変換したら 0)。**DLL は、`review_after_ms` が付いたときだけ `Review` を送る**(古いサーバーは `Review` を知らず、エラーを返すため)
+- DLL は、次のキーが来ないまま `review_after_ms` がたったら `Review` を送り、`text` がいま見せている文字列と同じときだけ、`marks` の所の下線を変える。次のキーで、印を消す。答えを待つ間に次のキーが来たら、答えは捨てる
+- 印が付くのは、見せている文字列が、読み全体の 1 位の変換と同じときだけ(かなのままの所、英単語、打ち間違いを直した所、予測や選び直した候補を見せているときは、空)。1 文に 1 つまで
+- 印の下線の形と色は DLL が決める(赤は避ける。スペルチェックの波線と紛らわしいため)
 
 ### これから足すもの(予約。protocol は上げない)
 
