@@ -7,6 +7,7 @@
 //! 変換は、文節ごとに行う。文全体の 1 位の並び方を、文節(自立語 + 付属語。[`crate::bunsetsu`])に分け、
 //! 文節ごとに候補を出す。←→・Home・End で文節を移り、Shift+←→ で、いまの文節の長さを変える。
 
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use kinamoci_dict::kana;
@@ -819,6 +820,8 @@ struct Clause {
     selected: usize,
     /// 学習で順位が上がって、先頭にした表記(なければ `None`。ユーザー辞書の語は含めない)
     learned: Option<String>,
+    /// 候補の中の、記号・絵文字・顔文字(選んでも、学習で覚えない)
+    marks: HashSet<String>,
 }
 
 impl Clause {
@@ -914,12 +917,13 @@ fn clause_with_first(
         }
     }
     let mut candidates = alnum::arrange(&reading, candidates);
-    more_candidates::append(converter, &reading, &mut candidates);
+    let marks = more_candidates::append(converter, &reading, &mut candidates);
     Clause {
         candidates,
         reading,
         selected: 0,
         learned: None,
+        marks,
     }
 }
 
@@ -961,13 +965,14 @@ fn with_shown_buffer(shown: &[LiveClause], buffer: &InputBuffer) -> String {
 /// 長さを決めた 1 つの文節(その読みだけを変換した候補)。
 fn single_clause(converter: &Converter, reading: &str, learning: Option<&Learning>) -> Clause {
     let mut candidates = alnum::arrange(reading, candidate_list(converter, reading));
-    more_candidates::append(converter, reading, &mut candidates);
+    let marks = more_candidates::append(converter, reading, &mut candidates);
     let promoted = learning.is_some_and(|l| l.promote(None, reading, &mut candidates));
     let mut clause = Clause {
         reading: reading.to_string(),
         candidates,
         selected: 0,
         learned: None,
+        marks,
     };
     if promoted {
         mark_learned(converter, &mut clause);
@@ -1314,6 +1319,8 @@ pub struct Session {
     typed_reading: Option<String>,
     /// 直した読みで変換に入ったときの、打ったローマ字(打ち間違いの記録に使う)
     typed_raw: Option<String>,
+    /// 変換中の読みの、打ったキー(文節の長さを変えたときの、英数字の候補に使う)
+    typed_keys: Option<romaji_word::TypedKeys>,
     /// 打ち間違いを記録するか(設定の `typo_record.enabled`)
     typo_record: bool,
     /// 溜めた記録。サーバーが、キーごとに `take_typo_events` で取り出す
@@ -1349,6 +1356,7 @@ impl Session {
             corrected: false,
             typed_reading: None,
             typed_raw: None,
+            typed_keys: None,
             typo_record: false,
             typo_events: Vec::new(),
             after_fix: None,
@@ -1965,6 +1973,7 @@ impl Session {
                     };
                     self.corrected = false;
                     self.typed_raw = None;
+                    self.typed_keys = None;
                     let buffer = InputBuffer::from_reading(Arc::clone(&self.table), &reading);
                     self.state = State::Input(buffer);
                 }
@@ -2033,6 +2042,7 @@ impl Session {
                 self.corrected = typed.is_some();
                 self.typed_reading = typed;
                 self.typed_raw = typed_raw;
+                self.typed_keys = romaji_word::current();
                 self.live.clear();
                 self.suggest.clear();
                 self.state = State::Converting { clauses, focus };
@@ -2081,11 +2091,13 @@ impl Session {
         clauses.truncate(*focus + 1);
         let guard = shared.as_ref().map(learning::read);
         let learned = guard.as_deref();
-        clauses[*focus] = single_clause(converter, &own.iter().collect::<String>(), learned);
-        if !rest.is_empty() {
-            let rest: String = rest.iter().collect();
-            clauses.extend(split_clauses(converter, &rest, false, learned));
-        }
+        romaji_word::with_candidate_keys(self.typed_keys.clone(), || {
+            clauses[*focus] = single_clause(converter, &own.iter().collect::<String>(), learned);
+            if !rest.is_empty() {
+                let rest: String = rest.iter().collect();
+                clauses.extend(split_clauses(converter, &rest, false, learned));
+            }
+        });
     }
 
     /// 確定の直前に、ライブ変換の表示を仕上げる。
@@ -2101,7 +2113,14 @@ impl Session {
         let records: Vec<(String, String, bool)> = match &self.state {
             State::Converting { clauses, .. } => clauses
                 .iter()
-                .map(|c| (c.reading.clone(), c.surface().to_string(), c.selected != 0))
+                .map(|c| {
+                    // 覚えない候補は、表記を空にする(`learnable` が飛ばし、前後のつながりも切る)
+                    let surface = match c.surface() {
+                        mark if c.marks.contains(mark) => "",
+                        surface => surface,
+                    };
+                    (c.reading.clone(), surface.to_string(), c.selected != 0)
+                })
                 .collect(),
             State::Input(_) if self.suggest.selected_text().is_none() => self
                 .live
@@ -2163,6 +2182,7 @@ impl Session {
         self.corrected = false;
         self.typed_reading = None;
         self.typed_raw = None;
+        self.typed_keys = None;
         self.live.clear();
         self.suggest.clear();
         self.record_learning(&records);
@@ -2217,6 +2237,7 @@ impl Session {
         self.corrected = false;
         self.typed_reading = None;
         self.typed_raw = None;
+        self.typed_keys = None;
         self.live.clear();
         self.suggest.clear();
     }
@@ -2890,10 +2911,11 @@ mod tests {
         assert_eq!(p.text, "今日は");
         let (list, selected) = s.candidates().unwrap();
         assert_eq!(selected, 0);
-        // N-best のあとに、読みのひらがなと、カタカナが続く。最後は、足した文字の形(半角カタカナ)
+        // N-best のあとに、読みのひらがなと、カタカナが続く。そのあとに、足した文字の形(半角カタカナ・英数字)
         let kana = list.iter().position(|c| c == "きょうは").unwrap();
         assert_eq!(list[kana + 1], "キョウハ");
-        assert_eq!(list.last().map(String::as_str), Some("ｷｮｳﾊ"));
+        assert_eq!(list.last().map(String::as_str), Some("ＫＹＯＵＨＡ"));
+        assert!(list.contains(&"ｷｮｳﾊ".to_string()));
         let total = list.len();
 
         // Space で次、一周して最初に戻る
@@ -2916,7 +2938,7 @@ mod tests {
             ),
             Some(&engine),
         );
-        assert_eq!(preedit_text(&out), "ｷｮｳﾊ");
+        assert_eq!(preedit_text(&out), "ＫＹＯＵＨＡ");
         // ↑ でさらに前、↓ で次
         key(&mut s, Key::Up, Some(&engine));
         assert_eq!(s.candidates().unwrap().1, total - 2);
@@ -3097,6 +3119,47 @@ mod tests {
     }
 
     #[test]
+    fn the_typed_letters_follow_a_resized_clause() {
+        let engine = mini();
+        let mut s = session();
+        type_str(&mut s, "kyouhahasi", Some(&engine));
+        key(&mut s, Key::Space, Some(&engine));
+        let has = |s: &Session, form: &str| s.candidates().unwrap().0.iter().any(|c| c == form);
+        assert!(has(&s, "kyouha"));
+        let shift = Modifiers {
+            shift: true,
+            ..Modifiers::default()
+        };
+        // 1 文字短くしても、その部分の打ったローマ字が出る
+        s.send_key(&KeyEvent::with(Key::Left, shift), Some(&engine));
+        assert!(has(&s, "Kyou") && has(&s, "ＫＹＯＵ") && !has(&s, "kyouha"));
+    }
+
+    #[test]
+    fn a_chosen_symbol_is_committed_but_not_learned() {
+        let engine = crate::testutil::mini_with(&[
+            ("やじるし", 1, 1, 100, "矢印"),
+            ("ねこ", 1, 1, 100, "猫"),
+            ("にこにこ", 1, 1, 100, "ニコニコ"),
+        ]);
+        engine.use_candidate_data();
+        let shared = shared_learning();
+        let mut s = learning_session(&shared);
+        for (typed, mark) in [("yajirusi", "→"), ("neko", "🐱"), ("nikoniko", "(^o^)")] {
+            type_str(&mut s, typed, Some(&engine));
+            key(&mut s, Key::Space, Some(&engine));
+            while s.preedit().unwrap().text != mark {
+                let selected = s.candidates().unwrap().1;
+                key(&mut s, Key::Space, Some(&engine));
+                assert_ne!(s.candidates().unwrap().1, 0, "{mark} がない({selected} 個)");
+            }
+            let out = key(&mut s, Key::Enter, Some(&engine));
+            assert_eq!(out.committed.as_deref(), Some(mark));
+        }
+        assert_eq!(learning::read(&shared).word_count(), 0);
+    }
+
+    #[test]
     fn no_learning_flag_records_nothing_but_keeps_the_order() {
         let engine = mini();
         let shared = shared_learning();
@@ -3255,7 +3318,7 @@ mod tests {
         type_str(&mut s, "kyou", Some(&engine));
         key(&mut s, Key::Space, Some(&engine));
         let list = s.candidates().unwrap().0.to_vec();
-        assert!((2..=12).contains(&list.len()), "{list:?}");
+        assert!((2..=18).contains(&list.len()), "{list:?}");
 
         let out = type_str(&mut s, "2", Some(&engine));
         assert!(out.consumed && out.committed.is_none());
@@ -3482,8 +3545,11 @@ mod tests {
         assert_eq!(list[..expected.len()], expected[..]);
         assert!(list.contains(&"はし".to_string()));
         assert!(list.contains(&"ハシ".to_string()));
-        // 最後は、足した文字の形(半角カタカナ)
-        assert_eq!(list.last().map(String::as_str), Some("ﾊｼ"));
+        // 最後は、足した文字の形(半角カタカナ、打ったローマ字の英数字)
+        assert_eq!(
+            list[list.len() - 6..],
+            ["ﾊｼ", "hasi", "Hasi", "HASI", "ｈａｓｉ", "ＨＡＳＩ"]
+        );
     }
 
     #[test]
@@ -3505,6 +3571,7 @@ mod tests {
         }
         // そのあとに、足した候補(辞書の同じ読みの語・文字の形)
         more_candidates::append(&engine, "はし", &mut expected);
+        expected.extend(more_candidates::letter_forms("hasi"));
         assert_eq!(list, expected);
     }
 

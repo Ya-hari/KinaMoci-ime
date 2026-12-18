@@ -1,30 +1,137 @@
-//! Space で変換したときの、候補の一覧の後ろに足す候補(1 位と、今までの候補の並びは変えない)。
+//! Space で変換したときの、候補の一覧に足す候補(1 位と、今までの候補の並びは変えない)。
 //!
-//! 1. 辞書の同じ読みの語: 文節の頭の語と同じ読みの、辞書のほかの語(後ろの助詞などは、そのまま付ける)
-//! 2. 文字の形: 半角カタカナ
+//! 今までの候補(変換の N-best → ひらがな → カタカナ)のあとに、次の順で足す。
 //!
+//! 1. 読みがぴったり合う記号と絵文字の、はじめの [`FRONT`] 個(後ろに埋もれないように、前に出す)
+//! 2. 辞書の同じ読みの語: 文節の頭の語と同じ読みの、辞書のほかの語(後ろの助詞などは、そのまま付ける)
+//! 3. 文字の形: 半角カタカナと、打ったローマ字の英数字([`letter_forms`])
+//! 4. 単漢字と、1 位の字を旧字体・異体字にしたもの
+//! 5. 記号・絵文字の残りと、顔文字
+//!
+//! 1・4・5 は、変換器に表を付けたときだけ([`candidate_data`](crate::candidate_data))。
 //! 打っている途中(ライブ変換・予測)では使わない。打鍵の時間は変わらない。
+
+use std::collections::HashSet;
 
 use kinamoci_dict::kana;
 
-use crate::Converter;
+use crate::{Converter, alnum, romaji_word};
 
 /// 辞書の同じ読みの語を、多くても何個足すか(一覧が長くなりすぎないように)。
 pub const MAX_DICTIONARY_WORDS: usize = 60;
 
+/// 記号と絵文字を、合わせて何個まで前に出すか。
+pub const FRONT: usize = 9;
+
+/// 前に出す中で、絵文字のために空けておく数(記号が多い読みでも、絵文字が見えるように)。
+const FRONT_EMOJI: usize = 4;
+
+/// 前に出さなかった記号と絵文字を、それぞれ多くても何個足すか(`きごう`・`はた` などは、とても多い)。
+pub const MAX_REST: usize = 100;
+
 /// `list`(今までの候補)の後ろに、足す候補を付ける。`list` にすでにあるものは、足さない。
-pub fn append(converter: &Converter, reading: &str, list: &mut Vec<String>) {
-    let push = |list: &mut Vec<String>, text: String| {
-        if !text.is_empty() && !list.contains(&text) {
+///
+/// 足した中の、記号・絵文字・顔文字(学習で覚えないもの。1 回選んだだけで、次から 1 位に出さないため)を返す。
+pub fn append(converter: &Converter, reading: &str, list: &mut Vec<String>) -> HashSet<String> {
+    let mut seen: HashSet<String> = list.iter().cloned().collect();
+    // 新しく足したら `true`
+    let mut push = |list: &mut Vec<String>, text: String| {
+        let new = !text.is_empty() && seen.insert(text.clone());
+        if new {
             list.push(text);
         }
+        new
     };
+    let mut marks = HashSet::new();
+    let data = converter.candidate_data();
+    let first = list.first().cloned().unwrap_or_default();
+
+    let symbols: Vec<&str> = data.map_or_else(Vec::new, |d| d.symbols.get(reading).collect());
+    let emoji: Vec<&str> = data.map_or_else(Vec::new, |d| d.emoji.get(reading).collect());
+    let front_symbols = symbols.len().min(FRONT - emoji.len().min(FRONT_EMOJI));
+    let front_emoji = emoji.len().min(FRONT - front_symbols);
+    let (symbols, more_symbols) = symbols.split_at(front_symbols);
+    let (emoji, more_emoji) = emoji.split_at(front_emoji);
+    for &mark in symbols.iter().chain(emoji) {
+        if push(list, mark.to_string()) {
+            marks.insert(mark.to_string());
+        }
+    }
+
     for word in dictionary_words(converter, reading) {
         push(list, word);
     }
     if let Some(half) = halfwidth_katakana(reading) {
         push(list, half);
     }
+    // 英数字だけの文節には、打ったとおりの文字の候補が、もうある(`alnum::arrange`)
+    let letters = (!reading.chars().all(alnum::is_run_char))
+        .then(|| romaji_word::typed_letters(reading))
+        .flatten();
+    if let Some(letters) = letters {
+        for form in letter_forms(&letters) {
+            push(list, form);
+        }
+    }
+
+    if let Some(data) = data {
+        for kanji in data.single_kanji.get(reading) {
+            push(list, kanji.to_string());
+        }
+        for variant in variant_forms(&first, |c| data.variants.get(c).collect()) {
+            push(list, variant);
+        }
+        let rest = more_symbols
+            .iter()
+            .take(MAX_REST)
+            .chain(more_emoji.iter().take(MAX_REST))
+            .copied();
+        for mark in rest.chain(data.emoticons.get(reading)) {
+            if push(list, mark.to_string()) {
+                marks.insert(mark.to_string());
+            }
+        }
+    }
+    marks
+}
+
+/// 打ったローマ字の英数字の形: `neko`・`Neko`・`NEKO`・`ｎｅｋｏ`・`ＮＥＫＯ`。英字がなければ空。
+pub fn letter_forms(letters: &str) -> Vec<String> {
+    if !letters.chars().any(|c| c.is_ascii_alphabetic()) {
+        return Vec::new();
+    }
+    let upper = letters.to_ascii_uppercase();
+    let mut capital = letters.to_string();
+    if let Some(first) = capital.get_mut(..1) {
+        first.make_ascii_uppercase();
+    }
+    vec![
+        letters.to_string(),
+        capital,
+        upper.clone(),
+        alnum::fullwidth(letters),
+        alnum::fullwidth(&upper),
+    ]
+}
+
+/// `text` の字を、旧字体・異体字に替えたもの。1 字ずつ替えたもののあとに、2 字以上替えられるなら、
+/// 替えられる字を全部(それぞれ最初の異体字に)替えたもの。`variants` は、字から異体字を引く。
+fn variant_forms<'a>(text: &str, variants: impl Fn(&str) -> Vec<&'a str>) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut all = String::new();
+    let mut replaced = 0;
+    for (at, c) in text.char_indices() {
+        let (before, rest) = text.split_at(at);
+        let (own, after) = rest.split_at(c.len_utf8());
+        let found = variants(own);
+        out.extend(found.iter().map(|v| format!("{before}{v}{after}")));
+        all.push_str(found.first().copied().unwrap_or(own));
+        replaced += usize::from(!found.is_empty());
+    }
+    if replaced > 1 {
+        out.push(all);
+    }
+    out
 }
 
 /// 文節の頭の語と同じ読みの、辞書の語(コストの小さい順)。後ろの語(助詞など)の表記は、そのまま付ける。
@@ -159,6 +266,57 @@ mod tests {
         assert!(list.contains(&"転機".to_string()), "{list:?}");
         assert_eq!(list.last().map(String::as_str), Some("ﾃﾝｷ"));
         assert_eq!(list.iter().filter(|s| *s == "天気").count(), 1);
+    }
+
+    #[test]
+    fn letters_have_five_forms() {
+        assert_eq!(
+            letter_forms("neko"),
+            ["neko", "Neko", "NEKO", "ｎｅｋｏ", "ＮＥＫＯ"]
+        );
+        assert!(letter_forms("-").is_empty());
+    }
+
+    #[test]
+    fn old_forms_replace_one_character_and_then_all() {
+        let table = |c: &str| match c {
+            "学" => vec!["學", "斈"],
+            "会" => vec!["會"],
+            _ => Vec::new(),
+        };
+        assert_eq!(
+            variant_forms("学会に", table),
+            ["學会に", "斈会に", "学會に", "學會に"]
+        );
+        assert!(variant_forms("ねこ", table).is_empty());
+    }
+
+    #[test]
+    fn marks_come_right_after_the_old_list_and_the_rest_at_the_end() {
+        let converter = mini();
+        let old = vec!["矢印".to_string(), "やじるし".into(), "ヤジルシ".into()];
+        // 表を付けなければ、記号は出ない
+        let mut list = old.clone();
+        assert!(append(&converter, "やじるし", &mut list).is_empty());
+        assert!(!list.contains(&"→".to_string()));
+
+        converter.use_candidate_data();
+        let mut list = old.clone();
+        let marks = append(&converter, "やじるし", &mut list);
+        assert_eq!(list[..3], old);
+        assert_eq!(list[3], "→");
+        assert!(
+            list[3..3 + FRONT].iter().all(|c| marks.contains(c)),
+            "{list:?}"
+        );
+        assert!(list[3 + FRONT - 1].chars().count() <= 2);
+        let half = list.iter().position(|c| c == "ﾔｼﾞﾙｼ").unwrap();
+        assert!(half >= 3 + FRONT, "{list:?}");
+        // 残りの記号は、文字の形より後ろ
+        assert!(list.len() > half + 50, "{}", list.len());
+        assert!(!marks.contains("ﾔｼﾞﾙｼ"));
+        let unique: HashSet<&String> = list.iter().collect();
+        assert_eq!(unique.len(), list.len());
     }
 
     #[test]
