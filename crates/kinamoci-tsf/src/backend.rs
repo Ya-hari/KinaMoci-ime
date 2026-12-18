@@ -384,6 +384,22 @@ impl<C: Connector> Backend<C> {
         out
     }
 
+    /// 決まったモードにするキー(ひらがな・英数など)。いまのモードが `target` なら、何もせずに `None`
+    /// (キーは受け取る。入力中の文字も、そのまま)。違えば、切り替えのキー([`Key::ToggleMode`])と同じに処理する。
+    ///
+    /// つなぐ前のモードは、組み込みの一覧によるもので、つないだとたんに、サーバーのモードに変わることがある。
+    /// 比べる前に、つないでおく(逆のモードに切り替えないため)。
+    pub fn send_mode_key(&mut self, target: Mode) -> Option<Output> {
+        if !self.is_composing() {
+            self.ensure_connected();
+        }
+        if self.mode == target {
+            self.popup_due = false;
+            return None;
+        }
+        Some(self.send_key(&KeyEvent::new(Key::ToggleMode)))
+    }
+
     fn send_key_inner(&mut self, event: &KeyEvent) -> Output {
         if let Some(text) = self.pending.take() {
             return self.flush_pending(text, event);
