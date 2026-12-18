@@ -10,12 +10,13 @@ use std::io::{self, Read, Write};
 use std::sync::{Arc, OnceLock};
 
 use kinamoci_core::app_modes::{self, AppModeRule};
+use kinamoci_core::review::ReviewRule;
 use kinamoci_core::romaji::RomajiTable;
 use kinamoci_core::session::{self, Session};
 use kinamoci_core::userdict;
 use kinamoci_ipc::ime::{
-    self, CreateSessionResult, HelloResult, KeyParams, MAX_SESSIONS, Request, SessionParams,
-    TestKeyResult,
+    self, CreateSessionResult, HelloResult, KeyParams, MAX_SESSIONS, Request, ReviewMark,
+    ReviewResult, SessionParams, TestKeyResult,
 };
 use kinamoci_ipc::protocol::{
     ErrorBody, ErrorCode, PROTOCOL_VERSION, RequestMessage, ResponseMessage, SUPPORTED_PROTOCOLS,
@@ -189,6 +190,7 @@ fn to_wire(output: session::Output) -> ime::Output {
         candidates: None,
         mode_popup: None,
         watch_backspace: false,
+        review_after_ms: None,
     }
 }
 
@@ -340,6 +342,13 @@ impl ImeConnection {
                     if toggled && state.settings().appearance.mode_popup {
                         wire.mode_popup = Some(look);
                     }
+                    if conversion.review_notice {
+                        // 入力中は、手が止まってから。Space で変換したら、すぐ
+                        wire.review_after_ms = wire.preedit.as_ref().map(|p| match p.state {
+                            ime::PreeditState::Input => conversion.review_delay_ms.into(),
+                            ime::PreeditState::Converting => 0,
+                        });
+                    }
                     ok(id, &wire)
                 }
                 None => unknown_session(id, params.session),
@@ -348,6 +357,34 @@ impl ImeConnection {
                 Some(s) => {
                     s.reset();
                     reply(ResponseMessage::ok(id, json!({})))
+                }
+                None => unknown_session(id, session),
+            },
+            Request::Review(SessionParams { session }) => match self.sessions.get(&session) {
+                Some(s) => {
+                    let conversion = state.conversion_settings();
+                    let engine = state.engine();
+                    let text = s.preedit().map(|p| p.text).unwrap_or_default();
+                    let marks = match engine.as_deref() {
+                        Some(engine) if conversion.review_notice => s.review_marks(
+                            engine,
+                            ReviewRule {
+                                margin: conversion.review_margin.into(),
+                                ..ReviewRule::default()
+                            },
+                        ),
+                        _ => Vec::new(),
+                    };
+                    ok(
+                        id,
+                        &ReviewResult {
+                            marks: marks
+                                .into_iter()
+                                .map(|(start, len)| ReviewMark { start, len })
+                                .collect(),
+                            text,
+                        },
+                    )
                 }
                 None => unknown_session(id, session),
             },
@@ -724,6 +761,74 @@ mod tests {
 
         let (_, converted) = typed(r#"{"live":true,"live_space":"first"}"#);
         assert_eq!(converted.candidates.unwrap().clause_start, 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn review_marks_a_close_homophone_and_follows_the_settings() {
+        let dir =
+            std::env::temp_dir().join(format!("kinamoci-server-review-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("settings.json");
+        // 天気と転機が、ほとんど同じ点
+        let typed = |conversion: &str| {
+            let text = format!(
+                r#"{{"format":"kinamoci-settings","version":1,"conversion":{conversion}}}"#
+            );
+            std::fs::write(&path, text).unwrap();
+            let state = ServerState::new("1", Some(path.clone()));
+            state.set_engine(
+                kinamoci_core::testutil::mini_with(&[("てんき", 1, 1, 3600, "転機")]),
+                Vec::new(),
+            );
+            let mut requests = vec![hello(), Request::CreateSession];
+            requests.extend(chars(1, "kyouhaiitenkidesune"));
+            requests.push(Request::Review(SessionParams { session: 1 }));
+            requests.push(send(1, Key::Space));
+            requests.push(Request::Review(SessionParams { session: 1 }));
+            let responses = run(&state, &requests);
+            let n = responses.len();
+            let review = |r: &ResponseMessage| -> ReviewResult {
+                serde_json::from_value(result_of(r).clone()).unwrap()
+            };
+            (
+                output(&responses[n - 4]),
+                review(&responses[n - 3]),
+                output(&responses[n - 2]),
+                review(&responses[n - 1]),
+            )
+        };
+
+        // 既定: オン、0.8 秒
+        let (shown, review, converted, again) = typed("{}");
+        assert_eq!(shown.review_after_ms, Some(800));
+        assert_eq!(review.text, shown.preedit.unwrap().text);
+        assert_eq!(review.marks.len(), 1);
+        let mark = review.marks[0];
+        let marked: String = review
+            .text
+            .chars()
+            .skip(mark.start)
+            .take(mark.len)
+            .collect();
+        assert!(marked.contains("天気"), "{marked}");
+        // Space で変換したら、すぐ
+        assert_eq!(converted.review_after_ms, Some(0));
+        assert_eq!(again.marks, review.marks);
+
+        let (shown, review, _, _) = typed(r#"{"review_delay_ms":1500}"#);
+        assert_eq!(shown.review_after_ms, Some(1500));
+        assert_eq!(review.marks.len(), 1);
+
+        // 裏の値で、境目を変えられる
+        let (_, review, _, _) = typed(r#"{"review_margin":0}"#);
+        assert!(review.marks.is_empty());
+
+        // オフなら、時間を付けず、聞かれても印を返さない
+        let (shown, review, converted, _) = typed(r#"{"review_notice":false}"#);
+        assert_eq!(shown.review_after_ms, None);
+        assert_eq!(converted.review_after_ms, None);
+        assert!(review.marks.is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
