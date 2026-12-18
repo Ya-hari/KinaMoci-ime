@@ -15,6 +15,7 @@ use crate::alnum;
 use crate::bunsetsu;
 use crate::learning::{self, Committed, Learning, SharedLearning};
 use crate::live::{self, LiveClause, LiveConversion};
+use crate::more_candidates;
 use crate::predict;
 use crate::review::{self, ReviewRule};
 use crate::romaji::{Composer, RomajiTable};
@@ -912,8 +913,10 @@ fn clause_with_first(
             candidates.push(candidate);
         }
     }
+    let mut candidates = alnum::arrange(&reading, candidates);
+    more_candidates::append(converter, &reading, &mut candidates);
     Clause {
-        candidates: alnum::arrange(&reading, candidates),
+        candidates,
         reading,
         selected: 0,
         learned: None,
@@ -958,6 +961,7 @@ fn with_shown_buffer(shown: &[LiveClause], buffer: &InputBuffer) -> String {
 /// 長さを決めた 1 つの文節(その読みだけを変換した候補)。
 fn single_clause(converter: &Converter, reading: &str, learning: Option<&Learning>) -> Clause {
     let mut candidates = alnum::arrange(reading, candidate_list(converter, reading));
+    more_candidates::append(converter, reading, &mut candidates);
     let promoted = learning.is_some_and(|l| l.promote(None, reading, &mut candidates));
     let mut clause = Clause {
         reading: reading.to_string(),
@@ -2886,8 +2890,10 @@ mod tests {
         assert_eq!(p.text, "今日は");
         let (list, selected) = s.candidates().unwrap();
         assert_eq!(selected, 0);
-        // N-best のあとに、読みのひらがなと、カタカナが続く
-        assert_eq!(&list[list.len() - 2..], ["きょうは", "キョウハ"]);
+        // N-best のあとに、読みのひらがなと、カタカナが続く。最後は、足した文字の形(半角カタカナ)
+        let kana = list.iter().position(|c| c == "きょうは").unwrap();
+        assert_eq!(list[kana + 1], "キョウハ");
+        assert_eq!(list.last().map(String::as_str), Some("ｷｮｳﾊ"));
         let total = list.len();
 
         // Space で次、一周して最初に戻る
@@ -2910,7 +2916,7 @@ mod tests {
             ),
             Some(&engine),
         );
-        assert_eq!(preedit_text(&out), "キョウハ");
+        assert_eq!(preedit_text(&out), "ｷｮｳﾊ");
         // ↑ でさらに前、↓ で次
         key(&mut s, Key::Up, Some(&engine));
         assert_eq!(s.candidates().unwrap().1, total - 2);
@@ -3223,8 +3229,7 @@ mod tests {
 
     /// いま選んでいる文節の読み(候補の一覧の、最後から 2 番目がひらがな)。
     fn focused_reading(s: &Session) -> String {
-        let (list, _) = s.candidates().unwrap();
-        list[list.len() - 2].clone()
+        s.clause_reading().unwrap().to_string()
     }
 
     #[test]
@@ -3250,14 +3255,15 @@ mod tests {
         type_str(&mut s, "kyou", Some(&engine));
         key(&mut s, Key::Space, Some(&engine));
         let list = s.candidates().unwrap().0.to_vec();
-        assert!((2..9).contains(&list.len()));
+        assert!((2..=12).contains(&list.len()), "{list:?}");
 
         let out = type_str(&mut s, "2", Some(&engine));
         assert!(out.consumed && out.committed.is_none());
         assert_eq!(preedit_text(&out), list[1]);
         assert_eq!(s.candidates().unwrap().1, 1);
 
-        // その番号の候補がないときは、何も変えない
+        // その番号の候補がないとき(1 ページ 5 件で、9)は、何も変えない
+        s.set_page_size(5);
         let out = type_str(&mut s, "9", Some(&engine));
         assert!(out.consumed && out.committed.is_none());
         assert_eq!(preedit_text(&out), list[1]);
@@ -3475,7 +3481,9 @@ mod tests {
         let (list, _) = s.candidates().unwrap();
         assert_eq!(list[..expected.len()], expected[..]);
         assert!(list.contains(&"はし".to_string()));
-        assert_eq!(list.last().map(String::as_str), Some("ハシ"));
+        assert!(list.contains(&"ハシ".to_string()));
+        // 最後は、足した文字の形(半角カタカナ)
+        assert_eq!(list.last().map(String::as_str), Some("ﾊｼ"));
     }
 
     #[test]
@@ -3495,6 +3503,8 @@ mod tests {
                 expected.push(candidate);
             }
         }
+        // そのあとに、足した候補(辞書の同じ読みの語・文字の形)
+        more_candidates::append(&engine, "はし", &mut expected);
         assert_eq!(list, expected);
     }
 
