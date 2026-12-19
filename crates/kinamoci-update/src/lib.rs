@@ -5,10 +5,12 @@
 //! - [`download_and_verify`]: setup.exe をダウンロードし、ハッシュと来歴の証明で本物かを確かめる
 //! - [`State`]: 1 日 1 回、同じ版は 1 回、「あとで」の記録
 //! - [`parse_link`]: 通知のボタンから届く `kinamoci:` のリンク
+//! - [`background::run`]: サインインのときの確かめの流れ(1 日 1 回・同じ版は 1 回)
 //!
 //! 入れる(setup.exe を動かす)のは、画面で持ち主が押したときだけ。この crate は動かさない。
 //! 計画は docs/update.md。
 
+pub mod background;
 pub mod channel;
 pub mod http;
 pub mod link;

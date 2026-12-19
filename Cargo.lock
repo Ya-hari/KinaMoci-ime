@@ -4139,6 +4139,7 @@ dependencies = [
  "kinamoci-core",
  "kinamoci-ipc",
  "kinamoci-server",
+ "kinamoci-update",
  "serde_json",
  "windows 0.62.2",
 ]
