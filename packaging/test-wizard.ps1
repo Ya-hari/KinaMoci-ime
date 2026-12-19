@@ -44,11 +44,14 @@ try {
             if (-not $shown.Contains($full)) { throw "$page の中身が、$name と違います" }
         }
     }
-    & $Iscc /Q "/DAppVersion=0.0.0" "/DPackageDir=$pkg" "/O$WorkDir" (Join-Path $PSScriptRoot 'kinamoci.iss')
-    if ($LASTEXITCODE -ne 0) { throw "コンパイルに失敗しました(終了コード $LASTEXITCODE)" }
-    $setup = Join-Path $WorkDir 'KinaMoci-0.0.0-setup.exe'
-    # setup.exe の版の情報
-    & (Join-Path $PSScriptRoot 'check-version-info.ps1') -Version 0.0.0 -Files $setup
+    # 正式な版と、先行版(数字の欄に「-alpha.1」を入れられない)の、どちらの名前でも作れること
+    foreach ($version in '0.0.1-alpha.1', '0.0.0') {
+        & $Iscc /Q "/DAppVersion=$version" "/DPackageDir=$pkg" "/O$WorkDir" (Join-Path $PSScriptRoot 'kinamoci.iss')
+        if ($LASTEXITCODE -ne 0) { throw "$version のコンパイルに失敗しました(終了コード $LASTEXITCODE)" }
+        $setup = Join-Path $WorkDir "KinaMoci-$version-setup.exe"
+        # setup.exe の版の情報
+        & (Join-Path $PSScriptRoot 'check-version-info.ps1') -Version $version -Files $setup
+    }
     $env:KINAMOCI_WIZARD_RESULT = Join-Path $WorkDir 'result.txt'
     # install.ps1 の終了コードごとに、ウィザードが成功とするか。7 は、Inno Setup の「準備の段階で、続けられないと分かった」。
     # あわせて、言語と追加のタスクが install.ps1 に渡ること(/TASKS がなければ渡さず、前の選択を引き継がせる)

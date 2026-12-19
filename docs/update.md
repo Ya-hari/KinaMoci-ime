@@ -23,7 +23,7 @@
 | `download_and_verify` | `<置き場所>\<版>\` に setup.exe をダウンロードし、`SHA256SUMS.txt` のハッシュと、証明の束(`KinaMoci-<版>.sigstore.json`)で確かめる。通らなければ消す。setup.exe は動かさない |
 | `State` | `update-state.json` に、確かめた時刻・知らせた版・「あとで」の版を書く。1 日 1 回、同じ版は 1 回 |
 | `parse_link` | `kinamoci:` のリンクを読む。決まりの外のものは何もしない |
-| `current_version` | 今の版。先行版のビルドでは、`KINAMOCI_VERSION`(`0.6.0-beta.1` など)を使う |
+| `current_version` | 今の版(Cargo の版)。先行版のビルドでは、`scripts/release/set-version.sh` が `0.6.0-beta.1` などに替える |
 
 - **版の順:** semver の順(`0.6.0-alpha.3` < `0.6.0-beta.1` < `0.6.0`)。先行版の印は `alpha.N` と `beta.N` だけを認める
 - **通道:** Stable は正式な版だけ、Beta は正式と Beta、Alpha は全部
@@ -39,5 +39,5 @@
 
 | 担当 | すること |
 |---|---|
-| リリース | 先行版のワークフロー(`prerelease.yml`)と、版の名前を外から渡す仕組み。インストーラー(サインインのときの `--check-update`、`kinamoci:` の登録、通知に使うアプリの ID、「更新を確かめる」のチェック欄、解除のときに全部外す)。README のプライバシーの文、docs/install.md |
+| リリース | (先行版のワークフロー `prerelease.yml` はできた。[release.md](release.md) の「先行版」)インストーラー(サインインのときの `--check-update`、`kinamoci:` の登録、通知に使うアプリの ID、「更新を確かめる」のチェック欄、解除のときに全部外す)。README のプライバシーの文、docs/install.md |
 | 設定画面(GPUI) | 「更新」のページ(通道、確かめない、今すぐ確かめる、新しい版の説明、ダウンロードして入れる)。`--check-update`(画面を出さない。打っている最中は通知を待つ)。Windows の通知。`kinamoci:` のリンクを受けたときの動き |

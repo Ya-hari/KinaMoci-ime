@@ -17,6 +17,8 @@
   #error PackageDir を指定してください
 #endif
 
+#define NumericVersion (Pos("-", AppVersion) > 0 ? Copy(AppVersion, 1, Pos("-", AppVersion) - 1) : AppVersion)
+
 [Setup]
 AppName=KinaMoci
 AppVersion={#AppVersion}
@@ -27,9 +29,10 @@ AppCopyright=Copyright (c) ya-hari
 VersionInfoProductName=KinaMoci
 VersionInfoDescription=KinaMoci セットアップ
 VersionInfoCopyright=Copyright (c) ya-hari
-VersionInfoVersion={#AppVersion}
+; 数字の欄には、先行版の「-alpha.1」などを入れられない。文字の欄(TextVersion)には、そのまま入れる
+VersionInfoVersion={#NumericVersion}
 VersionInfoTextVersion={#AppVersion}
-VersionInfoProductVersion={#AppVersion}
+VersionInfoProductVersion={#NumericVersion}
 VersionInfoProductTextVersion={#AppVersion}
 OutputBaseFilename=KinaMoci-{#AppVersion}-setup
 PrivilegesRequired=lowest
