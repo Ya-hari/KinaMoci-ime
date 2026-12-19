@@ -1,6 +1,7 @@
 import { useEffect, useReducer } from 'react'
 import { ActionButton } from '../components/Button'
 import { Header } from '../components/Header'
+import { Notice } from '../components/Notice'
 import type { Step } from '../typing/align'
 import { saveResult } from '../typing/result'
 import { remainingKeys } from '../typing/romaji'
@@ -61,6 +62,7 @@ export function Typing() {
     <>
       <Header current="typing" />
       <main className={styles.main}>
+        <Notice />
         <div className={styles.heading}>
           <div className={styles.title}>
             <h1>急ぎ打ち</h1>
