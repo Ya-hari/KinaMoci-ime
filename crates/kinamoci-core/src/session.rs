@@ -2171,6 +2171,7 @@ impl Session {
                     reading,
                     selected: 0,
                     learned: None,
+                    marks: HashSet::new(),
                 },
             };
             self.corrected = false;
