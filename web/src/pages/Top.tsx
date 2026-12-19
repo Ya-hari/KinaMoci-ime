@@ -3,7 +3,6 @@ import { REPOSITORY_URL, type SiteData } from '../../shared/releases'
 import { LinkButton } from '../components/Button'
 import { Footer } from '../components/Footer'
 import { Header } from '../components/Header'
-import { Notice } from '../components/Notice'
 import { ReleaseCard } from '../components/ReleaseCard'
 import { Reveal } from '../components/Reveal'
 import { TypingDemo } from '../components/TypingDemo'
@@ -22,9 +21,6 @@ export function Top() {
     <>
       <Header top />
       <main>
-        <div className={styles.notice}>
-          <Notice />
-        </div>
         <Hero />
         <Features />
         <Privacy />

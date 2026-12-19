@@ -32,6 +32,7 @@ function setup(github: (url: string) => Response) {
       get: async (key: string) => store.get(key) ?? null,
       put: async (key: string, value: string) => void store.set(key, value),
     },
+    TYPING: { prepare: () => ({ bind: () => null }), batch: async () => [] },
     ASSETS: {
       fetch: async (request: Request) => {
         assetRequests.push(request)
