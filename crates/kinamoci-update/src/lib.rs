@@ -113,6 +113,25 @@ pub fn download_and_verify(
     result
 }
 
+/// `dir\<版>\` のうち、`current` 以下の版(もう要らない setup.exe)を消す。
+/// 名前が版として読めないものと、フォルダでないもの(リンクも)には触らない。
+/// 使用中で消せないものは残す(次に呼ばれたときに、また消す)
+pub fn remove_installed(dir: &Path, current: &Version) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let installed = entry
+            .file_name()
+            .to_str()
+            .and_then(|name| Version::parse(name).ok())
+            .is_some_and(|v| v <= *current);
+        if installed && entry.file_type().is_ok_and(|t| t.is_dir()) {
+            let _ = std::fs::remove_dir_all(entry.path());
+        }
+    }
+}
+
 /// 書いたバイト数を知らせながら、`inner` に書く
 struct Counted<'a, W> {
     inner: W,
@@ -185,6 +204,36 @@ mod tests {
     fn 今の版を読める() {
         let v = current_version();
         assert!(v.major > 0 || v.minor > 0);
+    }
+
+    #[test]
+    fn 入れた版までの_setup_だけを消す() {
+        let root = std::env::temp_dir().join(format!("kinamoci-update-old-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        // フォルダがなくても、何も起きない
+        let current = Version::parse("0.6.0").unwrap();
+        remove_installed(&root, &current);
+        for name in [
+            "0.5.2",
+            "0.6.0-beta.1",
+            "0.6.0",
+            "0.6.1-alpha.1",
+            "0.6.1",
+            "メモ",
+        ] {
+            std::fs::create_dir_all(root.join(name)).unwrap();
+            std::fs::write(root.join(name).join("setup.exe"), "x").unwrap();
+        }
+        std::fs::write(root.join("0.1.0"), "フォルダではない").unwrap();
+        remove_installed(&root, &current);
+        let mut left: Vec<_> = std::fs::read_dir(&root)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        left.sort();
+        assert_eq!(left, ["0.1.0", "0.6.1", "0.6.1-alpha.1", "メモ"]);
+        assert!(root.join("0.6.1").join("setup.exe").is_file());
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

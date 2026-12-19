@@ -60,7 +60,8 @@ pub struct UpdatePage {
 }
 
 impl UpdatePage {
-    /// 設定画面を開いたときに作る。確かめる設定で、前の確かめから 1 日たっていれば、ここで確かめる。
+    /// 設定画面を開いたときに作る。もう入れた版の setup.exe を消す。
+    /// 確かめる設定で、前の確かめから 1 日たっていれば、ここで確かめる。
     pub fn new(commands: Sender<Command>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         // 通知の「あとで」などで記録が変わったぶんは、この窓に戻ったときに読み直す
         cx.observe_window_activation(window, |page, window, cx| {
@@ -70,6 +71,7 @@ impl UpdatePage {
             }
         })
         .detach();
+        std::thread::spawn(update_check::remove_old_setups);
         let mut page = Self {
             enabled: update_check::enabled(),
             channel: update_check::channel(),
@@ -316,15 +318,18 @@ impl UpdatePage {
                     .child(install),
             ),
         ];
-        if let Install::Failed(failure) = &self.install {
-            rows.push(error_note(if failure.manual {
-                format!(
-                    "{}「GitHub で見る」から、手で入れてください。",
-                    failure.text
-                )
-            } else {
-                failure.text.clone()
-            }));
+        // 行の説明は 1 行だけなので、長い文は行の下に出す
+        match &self.install {
+            Install::Idle => {}
+            Install::Downloading(_) | Install::Verifying => {
+                rows.push(hint("この画面を閉じると、やめます"));
+            }
+            Install::Opened => rows.push(hint("終わったら、設定画面を開き直してください")),
+            Install::Failed(failure) if failure.manual => rows.push(error_note(format!(
+                "{}「GitHub で見る」から、手で入れてください。",
+                failure.text
+            ))),
+            Install::Failed(failure) => rows.push(error_note(failure.text.clone())),
         }
         let notes = shown_notes(&c.notes);
         if !notes.is_empty() {
@@ -357,6 +362,14 @@ fn error_note(text: String) -> AnyElement {
     div()
         .px(px(10.))
         .child(note(text, theme::bad()))
+        .into_any_element()
+}
+
+/// 行の下に出す、補足の文。
+fn hint(text: &'static str) -> AnyElement {
+    div()
+        .px(px(10.))
+        .child(note(text, theme::text_sub()))
         .into_any_element()
 }
 
@@ -401,14 +414,11 @@ fn install_text(install: &Install, total: u64) -> String {
         Install::Idle | Install::Failed(_) => {
             format!("約 {total} MB。本物か確かめてから、インストーラーを開きます")
         }
-        Install::Downloading(n) => format!(
-            "ダウンロードしています… {} / {total} MB(この画面を閉じると、やめます)",
-            megabytes(*n)
-        ),
-        Install::Verifying => "本物か確かめています…".into(),
-        Install::Opened => {
-            "インストーラーを開きました。終わったら、設定画面を開き直してください".into()
+        Install::Downloading(n) => {
+            format!("ダウンロードしています… {} / {total} MB", megabytes(*n))
         }
+        Install::Verifying => "本物か確かめています…".into(),
+        Install::Opened => "インストーラーを開きました".into(),
     }
 }
 

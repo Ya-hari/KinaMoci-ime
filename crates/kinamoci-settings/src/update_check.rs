@@ -98,6 +98,18 @@ pub fn refresh(channel: Channel) -> Result<State, UpdateError> {
     kinamoci_update::background::refresh(&path, now(), || kinamoci_update::check(&current, channel))
 }
 
+/// ダウンロードした setup.exe の置き場所(`%LOCALAPPDATA%\KinaMoci\updates`)
+fn updates_dir() -> Option<PathBuf> {
+    state_path().map(|path| path.with_file_name("updates"))
+}
+
+/// 今入っている版以下の、ダウンロードした setup.exe を消す
+pub fn remove_old_setups() {
+    if let Some(dir) = updates_dir() {
+        kinamoci_update::remove_installed(&dir, &kinamoci_update::current_version());
+    }
+}
+
 /// 入れられなかったわけ
 #[derive(Debug)]
 pub enum InstallError {
@@ -114,9 +126,7 @@ pub fn download_and_open(
     candidate: &Candidate,
     on_progress: &mut dyn FnMut(u64),
 ) -> Result<(), InstallError> {
-    let dir = state_path()
-        .ok_or(InstallError::NoFolder)?
-        .with_file_name("updates");
+    let dir = updates_dir().ok_or(InstallError::NoFolder)?;
     let setup = kinamoci_update::download_and_verify(candidate, &dir, on_progress)
         .map_err(InstallError::Update)?;
     // 昇格はしない(インストーラーが、要るときに確認を出す)。前の選択は、インストーラーが引き継ぐ
