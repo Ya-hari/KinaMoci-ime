@@ -21,6 +21,8 @@ use crate::worker::Command;
 
 /// ページに出す、リリースの説明文の見出し。`scripts/release/build-notes.sh` が作る見出しと同じにする
 const SHOWN_SECTIONS: [&str; 3] = ["新しいもの", "直したもの", "気をつけてください"];
+/// Alpha の変更の一覧の見出し(「v0.5.2 からの変更」)の終わり。`scripts/release/prerelease-notes.sh` と同じにする
+const ALPHA_CHANGES: &str = " からの変更";
 
 /// 新しい版の説明の欄の高さ。はじめの窓の大きさで、ページをスクロールしなくても全部見える
 const NOTES_HEIGHT: f32 = 240.;
@@ -460,13 +462,14 @@ fn failure(error: &InstallError) -> Failure {
     Failure { text, manual }
 }
 
-/// リリースの説明文から、ページに出すところ(はじめの文と `SHOWN_SECTIONS`)だけを取り出す。
+/// リリースの説明文から、ページに出すところ(はじめの文と、`SHOWN_SECTIONS`・`ALPHA_CHANGES` の節)だけを取り出す。
 fn shown_notes(notes: &str) -> String {
     let mut shown = true;
     let mut out = String::new();
     for line in notes.lines() {
         if let Some(title) = line.strip_prefix("## ") {
-            shown = SHOWN_SECTIONS.contains(&title.trim());
+            let title = title.trim();
+            shown = SHOWN_SECTIONS.contains(&title) || title.ends_with(ALPHA_CHANGES);
         } else if line.starts_with("# ") {
             // 題は「KinaMoci 0.6.0」。行の名前と同じなので出さない
             continue;
@@ -481,7 +484,10 @@ fn shown_notes(notes: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{Install, ago, failure, install_text, last_check_text, shown_notes};
+    use super::{
+        ALPHA_CHANGES, Install, SHOWN_SECTIONS, ago, failure, install_text, last_check_text,
+        shown_notes,
+    };
     use crate::update_check::InstallError;
     use kinamoci_update::{State, UpdateError, VerifyError};
 
@@ -494,6 +500,27 @@ mod tests {
         );
         assert_eq!(shown_notes(""), "");
         assert_eq!(shown_notes("見出しのない文"), "見出しのない文");
+    }
+
+    #[test]
+    fn alpha_の変更の一覧も出す() {
+        let notes = "# KinaMoci 0.6.0-alpha.2\n\n> **これは先行版(Alpha)です。**\n\n## v0.6.0-alpha.1 からの変更\n\n- fix: あ (#1)\n\n## 気をつけてください\n\n- い\n\n## 入れ方\n1. う\n\n## 変更の一覧\n[CHANGELOG](x)\n";
+        assert_eq!(
+            shown_notes(notes),
+            "> **これは先行版(Alpha)です。**\n\n## v0.6.0-alpha.1 からの変更\n\n- fix: あ (#1)\n\n## 気をつけてください\n\n- い"
+        );
+    }
+
+    #[test]
+    fn 見出しは説明文を作るスクリプトと同じ() {
+        // スクリプトの見出しを変えたときに、ページから抜けたままにしない
+        let stable = include_str!("../../../scripts/release/build-notes.sh");
+        for title in SHOWN_SECTIONS {
+            assert!(stable.contains(&format!("echo '## {title}'")), "{title}");
+        }
+        let alpha = include_str!("../../../scripts/release/prerelease-notes.sh");
+        assert!(alpha.contains(&format!("echo \"## $previous{ALPHA_CHANGES}\"")));
+        assert!(alpha.contains("echo '## 気をつけてください'"));
     }
 
     #[test]
