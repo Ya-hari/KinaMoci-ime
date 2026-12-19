@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { ActionButton, LinkButton } from '../components/Button'
 import { Header } from '../components/Header'
+import { Consent } from '../components/Consent'
 import { Reveal } from '../components/Reveal'
 import { saveMapImage, type KeyLook } from '../typing/image'
 import {
@@ -55,7 +56,7 @@ export function TypingResult() {
         </div>
 
         <Reveal>
-          <Consent />
+          <Consent result={result} />
         </Reveal>
 
         <div className={styles.actions}>
@@ -70,9 +71,7 @@ export function TypingResult() {
           </a>
         </div>
         <p className={styles.small}>
-          送った記録の取り消しは、
-          {/* 送る仕組みと一緒に作る。それまでは押せない */}
-          <a aria-disabled="true">こちら</a>から。
+          送った記録の取り消しは、<a href="/typing/withdraw">こちら</a>から。
         </p>
       </main>
     </>
@@ -133,69 +132,5 @@ function Numbers({ result }: { result: Result }) {
         </span>
       </div>
     </>
-  )
-}
-
-/**
- * 送る前の確認。記録を送る仕組みはまだないので、「送る」は押せないままにしておく。
- * チェックの状態も、どこにも使っていない
- */
-function Consent() {
-  return (
-    <section aria-labelledby="give" className={styles.consent}>
-      <div className={styles.consentHeading}>
-        <h2 id="give">送る前の確認</h2>
-        <span>同意の文 版 1.0(草案)</span>
-      </div>
-      <p>
-        結果を送ると、KinaMoci の打ち間違いの直し方を良くするために使います。送るかどうかは、あなたが決めてください。送らなくても、結果はこのまま見られます。
-      </p>
-      <p className={styles.warning}>研究に使えるように、公開することがあります。公開したあとは、取り消せません。</p>
-      <details className={styles.details}>
-        <summary>送るものと、知っておいてほしいこと</summary>
-        <div className={styles.detailsBody}>
-          <div>
-            <h3>送るもの</h3>
-            <ul>
-              <li>文ごとのキーの記録(どのキーを、いつ押して、いつ離したか)</li>
-              <li>最初の質問の答え(答えたものだけ)</li>
-              <li>OS の種類</li>
-              <li>参加ごとのランダムな番号</li>
-            </ul>
-            <p>
-              キーの記録から、打った文字はわかります。打つのは、お手本の文だけです。名前、メールアドレス、アカウントは、受け取りません。
-            </p>
-          </div>
-          <div>
-            <h3>知っておいてほしいこと</h3>
-            <ul>
-              <li>研究に使えるように、公開することがあります。公開したあとは、取り消せません。</li>
-              <li>公開する前なら、送ったときと同じブラウザからだけ、取り消せます。</li>
-              <li>受け取ってから、最長 3 年で消します(公開した分は残ります)。</li>
-              <li>送るときの IP アドレスは、送りすぎを防ぐためだけに使い、1 日で消します。</li>
-            </ul>
-          </div>
-        </div>
-      </details>
-      <div className={styles.checks}>
-        <label>
-          <input type="checkbox" />
-          内容を読んで、送ることにした
-        </label>
-        <label>
-          <input type="checkbox" />
-          18 歳以上です。または、保護者の了解をもらっています
-        </label>
-      </div>
-      <div className={styles.send}>
-        <div className={styles.robot}>ロボットでないかの確認</div>
-        <button type="button" disabled>
-          送る
-        </button>
-      </div>
-      <p className={styles.small}>
-        詳しくは、<a href="/privacy">プライバシーポリシー</a>を見てください。
-      </p>
-    </section>
   )
 }

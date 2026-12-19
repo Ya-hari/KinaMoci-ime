@@ -12,7 +12,6 @@ const CODE_KEYS: Record<string, string> = { Comma: ',', Period: '.', Minus: '-' 
 
 /** 打つのに使うキーなら、その文字。ほかのキーは null */
 function typedKey(event: KeyboardEvent): string | null {
-  if (event.ctrlKey || event.metaKey || event.altKey || event.repeat) return null
   // 日本語入力がオンのままだと、どのキーも「Process」になることがあるので、キーの場所から読む
   const key = event.key === 'Process' ? (CODE_KEYS[event.code] ?? event.code.replace(/^Key/, '')) : event.key
   return /^[a-z,.-]$/i.test(key) ? key.toLowerCase() : null
@@ -24,19 +23,26 @@ export function Typing() {
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
+      if (event.ctrlKey || event.metaKey || event.altKey || event.repeat) return
       const key = typedKey(event)
       if (key === null) return
       event.preventDefault()
       dispatch({ type: 'key', key, now: performance.now() })
+    }
+    const onKeyUp = (event: KeyboardEvent) => {
+      const key = typedKey(event)
+      if (key !== null) dispatch({ type: 'release', key, now: performance.now() })
     }
     // 結果から「戻る」で来たときに、打ち終わった画面のままにしない
     const onPageShow = (event: PageTransitionEvent) => {
       if (event.persisted) dispatch({ type: 'restart' })
     }
     window.addEventListener('keydown', onKeyDown)
+    window.addEventListener('keyup', onKeyUp)
     window.addEventListener('pageshow', onPageShow)
     return () => {
       window.removeEventListener('keydown', onKeyDown)
+      window.removeEventListener('keyup', onKeyUp)
       window.removeEventListener('pageshow', onPageShow)
     }
   }, [])

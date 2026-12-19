@@ -22,6 +22,7 @@ export function LinkButton({ children, look, className = '', href }: ButtonProps
 
 interface ActionButtonProps extends ButtonProps {
   onClick: () => void
+  disabled?: boolean
   'aria-expanded'?: boolean
   'aria-controls'?: string
 }
