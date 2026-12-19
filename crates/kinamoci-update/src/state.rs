@@ -7,7 +7,9 @@
 use std::path::Path;
 
 use semver::Version;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
+
+use crate::{Candidate, Channel};
 
 /// 1 日(秒)
 pub const CHECK_INTERVAL_SECS: u64 = 24 * 60 * 60;
@@ -23,6 +25,14 @@ pub struct State {
     /// 「あとで」を押した版
     #[serde(default)]
     pub snoozed: Option<String>,
+    /// 最後に確かめたときに見つけた版。同じ日に設定画面を開き直しても、つながずに案内を出せるように残す
+    #[serde(default, deserialize_with = "lenient")]
+    pub found: Option<Candidate>,
+}
+
+/// 読めない形(ほかの版の KinaMoci が書いたものなど)なら、ないものとする。「あとで」などの、ほかの記録は捨てない
+fn lenient<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Candidate>, D::Error> {
+    Ok(serde_json::from_value(serde_json::Value::deserialize(d)?).unwrap_or_default())
 }
 
 impl State {
@@ -56,8 +66,17 @@ impl State {
         }
     }
 
-    pub fn mark_checked(&mut self, now: u64) {
+    /// 一覧を読めたときの記録。確かめた時刻と、見つけた版(なければ `None`)
+    pub fn mark_checked(&mut self, now: u64, found: Option<Candidate>) {
         self.last_check = Some(now);
+        self.found = found;
+    }
+
+    /// 記録にある、見つけた版。もう入れた版と、今の通道で知らせない版は除く
+    pub fn known(&self, current: &Version, channel: Channel) -> Option<&Candidate> {
+        self.found
+            .as_ref()
+            .filter(|c| c.version > *current && channel.accepts(&c.version))
     }
 
     /// Windows の通知を出してよいか(その版をまだ知らせておらず、「あとで」も押していない)
@@ -94,7 +113,7 @@ mod tests {
     fn 一日に一回() {
         let mut s = State::default();
         assert!(s.check_due(1000));
-        s.mark_checked(1000);
+        s.mark_checked(1000, None);
         assert!(!s.check_due(1000 + CHECK_INTERVAL_SECS - 1));
         assert!(s.check_due(1000 + CHECK_INTERVAL_SECS));
         // 時計が戻った
@@ -128,12 +147,33 @@ mod tests {
         let path = dir.join("update-state.json");
         assert_eq!(State::load(&path), State::default());
         let mut s = State::default();
-        s.mark_checked(5);
+        s.mark_checked(5, Some(Candidate::for_test("0.6.0-beta.1")));
         s.snooze(&v("0.6.0-beta.1"));
         s.save(&path).unwrap();
         assert_eq!(State::load(&path), s);
         std::fs::write(&path, "{壊れた").unwrap();
         assert_eq!(State::load(&path), State::default());
+        // 見つけた版だけが読めない形なら、ほかの記録は残す
+        std::fs::write(
+            &path,
+            r#"{"last_check":5,"snoozed":"0.6.0","found":{"x":1}}"#,
+        )
+        .unwrap();
+        let s = State::load(&path);
+        assert_eq!((s.last_check, s.found.as_ref()), (Some(5), None));
+        assert!(!s.show_in_settings(&v("0.6.0")));
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn 見つけた版は_入れたあとと通道の外では出さない() {
+        let mut s = State::default();
+        s.mark_checked(1, Some(Candidate::for_test("0.6.0-beta.1")));
+        assert!(s.known(&v("0.5.2"), Channel::Beta).is_some());
+        assert!(s.known(&v("0.5.2"), Channel::Stable).is_none());
+        assert!(s.known(&v("0.6.0-beta.1"), Channel::Beta).is_none());
+        assert!(s.known(&v("0.6.0"), Channel::Beta).is_none());
+        s.mark_checked(2, None);
+        assert!(s.known(&v("0.5.2"), Channel::Beta).is_none());
     }
 }

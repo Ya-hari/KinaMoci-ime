@@ -1,4 +1,4 @@
-//! サインインのときの確かめ(設定画面の `--check-update`)の流れ。
+//! サインインのときの確かめ(設定画面の `--check-update`)と、設定画面の中での確かめの流れ。
 //!
 //! つなぐ(リリースの一覧を読む)のと、知らせる(Windows の通知)のは、呼ぶ側が渡す。
 //! ここは、記録(`update-state.json`)を読んで、1 日 1 回・同じ版は 1 回の決まりを守るだけ。
@@ -49,7 +49,7 @@ pub fn run(
         Ok(found) => found,
         Err(e) => return Outcome::Failed(e),
     };
-    let outcome = match found {
+    let outcome = match found.clone() {
         None => Outcome::UpToDate,
         Some(c) if !state.should_notify(&c.version) => Outcome::AlreadyNotified,
         Some(c) if notify(&c) => Outcome::Notified(c),
@@ -57,12 +57,28 @@ pub fn run(
         Some(c) => return Outcome::NotShown(c),
     };
     let mut state = State::load(state_path);
-    state.mark_checked(now);
+    state.mark_checked(now, found);
     if let Outcome::Notified(c) = &outcome {
         state.mark_notified(&c.version);
     }
     let _ = state.save(state_path);
     outcome
+}
+
+/// 設定画面の中で確かめて、記録を書き、書いたあとの記録を返す。Windows の通知は出さない。
+/// 1 日 1 回かどうか([`State::check_due`])は、呼ぶ側が先に見る(「確かめる」を押したときは、見ない)。
+///
+/// 一覧を読めなかったときは、何も書かない。記録を書けなくても、確かめた結果は返す
+pub fn refresh(
+    state_path: &Path,
+    now: u64,
+    check: impl FnOnce() -> Result<Option<Candidate>, UpdateError>,
+) -> Result<State, UpdateError> {
+    let found = check()?;
+    let mut state = State::load(state_path);
+    state.mark_checked(now, found);
+    let _ = state.save(state_path);
+    Ok(state)
 }
 
 #[cfg(test)]
@@ -81,20 +97,7 @@ mod tests {
     }
 
     fn candidate(v: &str) -> Candidate {
-        let asset = |name: &str| crate::release::Asset {
-            name: name.to_owned(),
-            size: 1,
-            browser_download_url: String::new(),
-        };
-        Candidate {
-            version: Version::parse(v).unwrap(),
-            tag: format!("v{v}"),
-            page_url: crate::RELEASES_PAGE.to_owned(),
-            notes: String::new(),
-            setup: asset("setup.exe"),
-            sums: asset("SHA256SUMS.txt"),
-            bundle: asset("bundle"),
-        }
+        Candidate::for_test(v)
     }
 
     #[test]
@@ -216,5 +219,35 @@ mod tests {
             |_| panic!("知らせてはいけない"),
         );
         assert!(matches!(o, Outcome::AlreadyNotified));
+    }
+
+    #[test]
+    fn 知らせた版を設定画面のために残す() {
+        let path = temp_state("found");
+        run(&path, 1000, || Ok(Some(candidate("0.6.0"))), |_| true);
+        assert_eq!(State::load(&path).found, Some(candidate("0.6.0")));
+        run(
+            &path,
+            1000 + CHECK_INTERVAL_SECS,
+            || Ok(None),
+            |_| panic!("知らせてはいけない"),
+        );
+        assert_eq!(State::load(&path).found, None);
+    }
+
+    #[test]
+    fn 設定画面で確かめても_あとでと通知の記録は残る() {
+        let path = temp_state("refresh");
+        let mut s = State::default();
+        s.snooze(&Version::parse("0.6.0").unwrap());
+        s.save(&path).unwrap();
+        let s = refresh(&path, 1000, || Ok(Some(candidate("0.6.0")))).unwrap();
+        assert_eq!(s, State::load(&path));
+        assert_eq!(s.last_check, Some(1000));
+        assert_eq!(s.found, Some(candidate("0.6.0")));
+        assert!(!s.show_in_settings(&Version::parse("0.6.0").unwrap()));
+        // 読めなかったときは、前の記録のまま
+        assert!(refresh(&path, 2000, || Err(UpdateError::Parse("x".into()))).is_err());
+        assert_eq!(State::load(&path), s);
     }
 }

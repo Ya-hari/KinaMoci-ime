@@ -32,7 +32,7 @@ fn main() {
         return;
     };
     let t = std::time::Instant::now();
-    match download_and_verify(&c, std::path::Path::new(dir)) {
+    match download_and_verify(&c, std::path::Path::new(dir), &mut |_| {}) {
         Ok(p) => println!("確かめた: {}({} ms)", p.display(), t.elapsed().as_millis()),
         Err(e) => {
             eprintln!("NG: {e}(手で入れる案内: {})", e.suggests_manual_install());
