@@ -10,12 +10,12 @@ export default defineConfig({
     workersDev: false,
     previewUrls: false,
     assets: {
-      // トップ(リリースの情報を HTML に入れる)と、ダウンロードの短い URL だけ Worker を通す。ほかは静的なファイルのまま配る
-      runWorkerFirst: ['/', '/download/*'],
+      // トップ(リリースの情報を HTML に入れる)と、ダウンロードの短い URL と、急ぎ打ちの記録の受け取りだけ Worker を通す。ほかは静的なファイルのまま配る
+      runWorkerFirst: ['/', '/download/*', '/api/*'],
       htmlHandling: 'auto-trailing-slash',
       notFoundHandling: '404-page',
     },
-    // 1 時間ごとに GitHub のリリースを読む
+    // 1 時間ごとに、GitHub のリリースを読み、期限の過ぎた急ぎ打ちの記録を消す
     triggers: [triggers.scheduled({ schedule: '17 * * * *' })],
     // 見た人の記録を残さない(プライバシーポリシーの「公式サイト」)
     observability: { enabled: false, logs: { enabled: false }, traces: { enabled: false } },
@@ -24,6 +24,10 @@ export default defineConfig({
       ASSETS: bindings.assets(),
       // リリースの情報とダウンロード数の置き場所。id を書かないと、画面で設定を変えたあとの公開が止まる
       SITE_DATA: bindings.kv({ id: 'a69a662e4bbe46eaa2a9fa1de07c7cdb' }),
+      // 急ぎ打ちの記録。表は migrations/ で作る
+      TYPING: bindings.d1({ id: 'e00b376b-94e0-45e3-98ba-09c121885b68', name: 'kinamoci-typing' }),
+      TURNSTILE_SECRET: bindings.secret(),
+      IP_HASH_SECRET: bindings.secret(),
     },
   },
 })

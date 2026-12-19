@@ -1,22 +1,29 @@
 import type { Mistake } from './align'
+import type { SentenceRecord } from './record'
 
 export interface TypingResult {
   mistakes: Mistake[]
   milliseconds: number
   /** 打ったかなの数 */
   kana: number
+  /** 文ごとのキーの記録。本人が「送る」を押すまで、どこにも送らない */
+  sentences: SentenceRecord[]
+  sent: boolean
 }
 
 const STORAGE_KEY = 'kinamoci-typing-result'
 
-/** 結果は、このタブの中だけに置く。どこにも送らない */
+/** 結果は、このタブの中だけに置く */
 export function saveResult(result: TypingResult): void {
   sessionStorage.setItem(STORAGE_KEY, JSON.stringify(result))
 }
 
 export function loadResult(): TypingResult | null {
   const saved = sessionStorage.getItem(STORAGE_KEY)
-  return saved === null ? null : (JSON.parse(saved) as TypingResult)
+  if (saved === null) return null
+  const result = JSON.parse(saved) as TypingResult
+  // 前の版のサイトで打った結果には、キーの記録がない
+  return result.sentences ? result : null
 }
 
 export const KEYBOARD_ROWS = ['qwertyuiop', 'asdfghjkl', 'zxcvbnm'] as const

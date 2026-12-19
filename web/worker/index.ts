@@ -1,6 +1,7 @@
 import { buildDownloads, buildSiteData, findDownload, REPOSITORY, REPOSITORY_URL, type GitHubRelease } from '../shared/releases'
+import { purge, typingApi, type TypingEnv } from './typing'
 
-interface Env {
+interface Env extends TypingEnv {
   ASSETS: Fetcher
   SITE_DATA: KVNamespace
   /** あれば使う(公開の情報を読むだけのトークン)。なくても動くが、GitHub の回数の制限にかかりやすい */
@@ -62,9 +63,11 @@ async function download(request: Request, env: Env): Promise<Response> {
 }
 
 export default {
-  // トップと /download/ だけがここに来る(cloudflare.config.ts の runWorkerFirst)
+  // トップと /download/ と /api/ だけがここに来る(cloudflare.config.ts の runWorkerFirst)
   async fetch(request, env, ctx) {
-    if (new URL(request.url).pathname.startsWith('/download/')) return download(request, env)
+    const { pathname } = new URL(request.url)
+    if (pathname.startsWith('/download/')) return download(request, env)
+    if (pathname.startsWith('/api/')) return typingApi(request, env)
 
     // トップ。保存してある情報を HTML に入れて返す
     // HTML が同じでも中の情報は変わるので、「変わっていない(304)」を返さないようにする
@@ -92,6 +95,8 @@ export default {
   },
 
   async scheduled(_controller, env) {
-    await refresh(env)
+    // 片方が失敗しても、もう片方は行う
+    const results = await Promise.allSettled([refresh(env), purge(env.TYPING, Date.now())])
+    for (const result of results) if (result.status === 'rejected') throw result.reason
   },
 } satisfies ExportedHandler<Env>
