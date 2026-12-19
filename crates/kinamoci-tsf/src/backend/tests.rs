@@ -1626,3 +1626,124 @@ fn without_a_server_the_mode_keys_work_locally() {
     let out = b.send_mode_key(Mode::Hiragana).unwrap();
     assert_eq!(out.mode, Some(Mode::Hiragana));
 }
+
+// ---- 割り当てを変えられるキー(変換・無変換・Ctrl+Space)-----------------------------------
+
+fn ctrl_space() -> KeyEvent {
+    KeyEvent::with(
+        Key::Space,
+        Modifiers {
+            ctrl: true,
+            ..Modifiers::default()
+        },
+    )
+}
+
+fn mode_out_with_popup(mode: &str) -> Value {
+    let mut out = mode_out(mode);
+    out["mode_popup"] = serde_json::to_value(ime::WindowLook::default()).unwrap();
+    out
+}
+
+#[test]
+fn assignable_keys_are_always_asked_of_the_server() {
+    for mode in ["hiragana", "direct"] {
+        for event in [
+            KeyEvent::new(Key::Henkan),
+            KeyEvent::new(Key::Muhenkan),
+            ctrl_space(),
+        ] {
+            let world = new_world();
+            world.borrow_mut().create_mode = mode;
+            let mut b = backend(&world);
+            assert!(b.test_key(&event), "{mode} {event:?}");
+            assert_eq!(calls(&world), ["Hello", "CreateSession", "TestKey"]);
+            // 設定が「アプリに渡す」なら、サーバーが「受け取らない」と答える
+            world.borrow_mut().eat = false;
+            assert!(!b.test_key(&event), "{mode} {event:?}");
+        }
+    }
+}
+
+#[test]
+fn other_keys_in_direct_mode_are_still_not_asked() {
+    let world = new_world();
+    world.borrow_mut().create_mode = "direct";
+    let mut b = backend(&world);
+    b.test_key(&key('a'));
+    let before = calls(&world).len();
+    let shift_henkan = KeyEvent::with(
+        Key::Henkan,
+        Modifiers {
+            shift: true,
+            ..Modifiers::default()
+        },
+    );
+    for event in [key('a'), KeyEvent::new(Key::Enter), shift_henkan] {
+        assert!(!b.test_key(&event), "{event:?}");
+    }
+    assert_eq!(calls(&world).len(), before);
+}
+
+#[test]
+fn a_mode_change_by_an_assigned_key_shows_the_popup_and_is_kept() {
+    let world = new_world();
+    let mut b = backend(&world);
+    let henkan = KeyEvent::new(Key::Henkan);
+    let muhenkan = KeyEvent::new(Key::Muhenkan);
+    world
+        .borrow_mut()
+        .outputs
+        .push_back(mode_out_with_popup("direct"));
+    b.send_key(&muhenkan);
+    assert_eq!(b.take_mode_popup().map(|(m, _)| m), Some(Mode::Direct));
+    assert_eq!(b.mode(), Mode::Direct);
+    // すでに英語: 知らせは出さない
+    world.borrow_mut().outputs.push_back(mode_out("direct"));
+    b.send_key(&muhenkan);
+    assert!(b.take_mode_popup().is_none());
+    // つなぎ直しても、利用者のモードに合わせる
+    assert!(b.user_toggled);
+    // 知らせの見た目は、モードが変わらなかった答えでは消えない
+    assert!(b.popup_look.is_some());
+    // 設定で知らせがオフなら、出さない
+    world.borrow_mut().outputs.push_back(mode_out("hiragana"));
+    b.send_key(&henkan);
+    assert_eq!(b.mode(), Mode::Hiragana);
+    assert!(b.take_mode_popup().is_none());
+}
+
+#[test]
+fn without_a_server_the_assignable_keys_use_the_defaults() {
+    let world = new_world();
+    world.borrow_mut().reachable = false;
+    let mut b = backend(&world);
+    let henkan = KeyEvent::new(Key::Henkan);
+    let muhenkan = KeyEvent::new(Key::Muhenkan);
+    assert!(b.test_key(&muhenkan));
+    b.send_key(&muhenkan);
+    assert_eq!(b.mode(), Mode::Direct);
+    assert!(!b.test_key(&ctrl_space()));
+    assert!(b.test_key(&henkan));
+    b.send_key(&henkan);
+    assert_eq!(b.mode(), Mode::Hiragana);
+    // 入力中の無変換は、サーバーがなくてもカタカナになる
+    b.send_key(&key('k'));
+    b.send_key(&key('a'));
+    assert!(b.test_key(&muhenkan));
+    let out = b.send_key(&muhenkan);
+    assert_eq!(out.preedit.unwrap().text, "カ");
+    assert_eq!(b.mode(), Mode::Hiragana);
+}
+
+#[test]
+fn a_server_error_on_muhenkan_commits_but_does_not_switch_the_mode() {
+    let world = new_world();
+    let mut b = composing_ka(&world);
+    fail_next(&world, "SendKey", "internal");
+    let out = b.send_key(&KeyEvent::new(Key::Muhenkan));
+    assert_eq!(out.committed.as_deref(), Some("か"));
+    // 空のサーバーに送り直すと、英語になってしまうので、送り直さない
+    assert_eq!(last_calls(&world, 2), ["SendKey", "Reset"]);
+    assert_eq!(b.mode(), Mode::Hiragana);
+}
