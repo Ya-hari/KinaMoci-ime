@@ -1032,7 +1032,7 @@ impl SettingsView {
         vec![
             group("KinaMoci"),
             info("概要", "Windows 用の日本語入力(IME)"),
-            info("版", concat!("v", env!("CARGO_PKG_VERSION"))),
+            info("版", env!("CARGO_PKG_VERSION")),
             info("ライセンス", env!("CARGO_PKG_LICENSE")),
             info("設定フォルダ", settings_dir),
             info("ログフォルダ", log_dir),
@@ -1091,7 +1091,7 @@ impl SettingsView {
                     .when(self.note_failed, |note| note.text_color(theme::bad()))
                     .child(self.note.clone()),
             )
-            .child(concat!("v", env!("CARGO_PKG_VERSION")))
+            .child(env!("CARGO_PKG_VERSION"))
     }
 }
 
@@ -1232,13 +1232,23 @@ fn group_h(height: f32, text: &'static str) -> AnyElement {
 }
 
 /// 名前と値を並べるだけの行(読み取り専用)。
-pub(crate) fn info(label: impl Into<SharedString>, value: impl Into<SharedString>) -> AnyElement {
+fn info(label: impl Into<SharedString>, value: impl Into<SharedString>) -> AnyElement {
     info_colored(label, value, theme::text())
 }
 
 /// 値の色を決めた、名前と値の行。
 fn info_colored(
     label: impl Into<SharedString>,
+    value: impl Into<SharedString>,
+    color: Hsla,
+) -> AnyElement {
+    info_row(label, theme::text_sub(), value, color)
+}
+
+/// 名前と値の、どちらの色も決めた行。
+pub(crate) fn info_row(
+    label: impl Into<SharedString>,
+    label_color: Hsla,
     value: impl Into<SharedString>,
     color: Hsla,
 ) -> AnyElement {
@@ -1253,7 +1263,7 @@ fn info_colored(
                 .w(px(160.))
                 .flex_none()
                 .truncate()
-                .text_color(theme::text_sub())
+                .text_color(label_color)
                 .child(label.into()),
         )
         .child(

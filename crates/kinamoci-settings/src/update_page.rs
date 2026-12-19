@@ -16,11 +16,14 @@ use kinamoci_update::{Candidate, Channel, State, UpdateError, Version};
 use crate::controls::{self, Click};
 use crate::theme;
 use crate::update_check::{self, InstallError};
-use crate::window::{group, info, note, row};
+use crate::window::{group, info_row, note, row};
 use crate::worker::Command;
 
 /// ページに出す、リリースの説明文の見出し。`scripts/release/build-notes.sh` が作る見出しと同じにする
 const SHOWN_SECTIONS: [&str; 3] = ["新しいもの", "直したもの", "気をつけてください"];
+
+/// 新しい版の説明の欄の高さ。はじめの窓の大きさで、ページをスクロールしなくても全部見える
+const NOTES_HEIGHT: f32 = 240.;
 
 /// 入れるまでの進み具合。
 enum Install {
@@ -273,9 +276,12 @@ impl UpdatePage {
         if let Some(Err(error)) = &self.message {
             rows.push(error_note(error.clone()));
         }
-        rows.push(info(
+        // ほかの行の名前と同じ色にする
+        rows.push(info_row(
             "今の版",
-            format!("v{}", kinamoci_update::current_version()),
+            theme::text(),
+            kinamoci_update::current_version().to_string(),
+            theme::text(),
         ));
         rows
     }
@@ -336,8 +342,20 @@ impl UpdatePage {
             let id = SharedString::from(format!("update-notes-{}", c.version));
             rows.push(
                 div()
-                    .px(px(10.))
-                    .pt(px(6.))
+                    .id(id.clone())
+                    .mx(px(10.))
+                    .mt(px(6.))
+                    .h(px(NOTES_HEIGHT))
+                    .flex_none()
+                    .px(px(12.))
+                    .py(px(8.))
+                    .overflow_y_scroll()
+                    // この上でホイールを回したとき、後ろのページまで一緒に動かさない
+                    .occlude()
+                    .border_1()
+                    .border_color(theme::border())
+                    .rounded(px(6.))
+                    .bg(theme::control_face())
                     .text_size(px(13.))
                     .child(TextView::markdown(id, notes).selectable(true))
                     .into_any_element(),
