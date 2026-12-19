@@ -1,7 +1,7 @@
 //! GitHub のリリースの一覧(`GET /repos/{owner}/{repo}/releases`)を読み、知らせる版を選ぶ。
 
 use semver::Version;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use crate::channel::{Channel, Stage, version_from_tag};
 
@@ -30,7 +30,7 @@ pub struct Release {
 }
 
 /// 添付のファイル
-#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub struct Asset {
     pub name: String,
     pub size: u64,
@@ -38,7 +38,7 @@ pub struct Asset {
 }
 
 /// 知らせる版と、入れるのに要るファイル
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub struct Candidate {
     pub version: Version,
     pub tag: String,
@@ -98,6 +98,27 @@ fn candidate(r: &Release, channel: Channel) -> Option<Candidate> {
         tag: r.tag_name.clone(),
         version,
     })
+}
+
+#[cfg(test)]
+impl Candidate {
+    /// テスト用の、中身のない版
+    pub(crate) fn for_test(v: &str) -> Self {
+        let asset = |name: &str| Asset {
+            name: name.to_owned(),
+            size: 1,
+            browser_download_url: String::new(),
+        };
+        Self {
+            version: Version::parse(v).unwrap(),
+            tag: format!("v{v}"),
+            page_url: RELEASES_PAGE.to_owned(),
+            notes: String::new(),
+            setup: asset("setup.exe"),
+            sums: asset("SHA256SUMS.txt"),
+            bundle: asset("bundle"),
+        }
+    }
 }
 
 #[cfg(test)]

@@ -1,16 +1,19 @@
-//! 更新の確かめの入り口(画面を出さない)。決まりは docs/update.md。
+//! 更新の確かめの入り口と、「更新」のページ(`update_page.rs`)が使う、画面に依存しない処理。決まりは docs/update.md。
 //!
 //! - `--check-update`: サインインのときに動く(インストーラーが Run に登録する)。
 //!   本人の `HKCU\Software\KinaMoci` の `UpdateCheck` が 0 なら、つながずに終わる。
 //!   新しい版があれば、打っている最中が終わるのを待ってから、Windows の通知で知らせる
 //! - `--link <リンク>`: 通知のボタン(`kinamoci:open?v=…`・`kinamoci:later?v=…`)。
-//!   リンクはどのアプリからも開けるので、1 つ目の引数が `--link` のときだけ受け付け、2 つ目だけを読む
+//!   リンクはどのアプリからも開けるので、1 つ目の引数が `--link` のときだけ受け付け、2 つ目だけを読む。
+//!   「開く」は「更新」のページを開くだけで、入れる操作はしない
 
 use std::ffi::OsString;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use kinamoci_update::{Channel, Link, RELEASES_PAGE, Version};
+use kinamoci_update::{Candidate, Channel, Link, RELEASES_PAGE, State, UpdateError, Version};
+
+use crate::open::Page;
 
 /// 通知に出すアプリの ID(インストーラーが `AppUserModelId\Ya-hari.KinaMoci` に名前とアイコンを登録する)
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -50,22 +53,81 @@ pub fn from_args(mut args: impl Iterator<Item = OsString>) -> Option<Request> {
     None
 }
 
-pub fn run(request: Request) {
+/// 行う。設定画面を開くときは、開くページを返す
+pub fn run(request: Request) -> Option<Page> {
     match request {
         Request::CheckUpdate => check_update(),
-        Request::Link(Link::Open(version)) => open_release_page(version.as_ref()),
-        Request::Link(Link::Later(version)) => {
-            let Some(path) = state_path() else { return };
-            let mut state = kinamoci_update::State::load(&path);
-            state.snooze(&version);
-            let _ = state.save(&path);
-        }
+        // 版は使わない。ページは、記録にある版か、開いたときに確かめた版を出す
+        Request::Link(Link::Open(_)) => return Some(Page::Update),
+        Request::Link(Link::Later(version)) => snooze(&version),
         Request::Ignore => {}
     }
+    None
+}
+
+/// 「あとで」を記録する。次の版が出るまで、その版は知らせない
+pub fn snooze(version: &Version) {
+    let Some(path) = state_path() else { return };
+    let mut state = State::load(&path);
+    state.snooze(version);
+    let _ = state.save(&path);
+}
+
+/// 今の UNIX 時刻(秒)
+pub fn now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
+/// 確かめる設定か(`HKCU\Software\KinaMoci` の `UpdateCheck`)
+pub fn enabled() -> bool {
+    platform::update_check_enabled()
+}
+
+/// 確かめるかどうかを書く。インストーラーのチェック欄と同じ値
+pub fn set_enabled(enabled: bool) -> Result<(), String> {
+    platform::set_update_check(enabled)
+}
+
+/// つないで確かめて、記録を書く。書いたあとの記録を返す
+pub fn refresh(channel: Channel) -> Result<State, UpdateError> {
+    let current = kinamoci_update::current_version();
+    // 場所が分からないときは、書けないだけで、確かめた結果は返る
+    let path = state_path().unwrap_or_default();
+    kinamoci_update::background::refresh(&path, now(), || kinamoci_update::check(&current, channel))
+}
+
+/// 入れられなかったわけ
+#[derive(Debug)]
+pub enum InstallError {
+    /// 置き場所が分からない
+    NoFolder,
+    Update(UpdateError),
+    /// 確かめは通ったが、setup.exe を動かせなかった
+    Open(std::io::Error),
+}
+
+/// setup.exe をダウンロードし、本物かを確かめて、通ったときだけ動かす。
+/// 呼ぶのは、「ダウンロードして入れる」が押されたときだけ
+pub fn download_and_open(
+    candidate: &Candidate,
+    on_progress: &mut dyn FnMut(u64),
+) -> Result<(), InstallError> {
+    let dir = state_path()
+        .ok_or(InstallError::NoFolder)?
+        .with_file_name("updates");
+    let setup = kinamoci_update::download_and_verify(candidate, &dir, on_progress)
+        .map_err(InstallError::Update)?;
+    // 昇格はしない(インストーラーが、要るときに確認を出す)。前の選択は、インストーラーが引き継ぐ
+    std::process::Command::new(setup)
+        .spawn()
+        .map(drop)
+        .map_err(InstallError::Open)
 }
 
 /// `%LOCALAPPDATA%\KinaMoci\update-state.json`
-fn state_path() -> Option<PathBuf> {
+pub fn state_path() -> Option<PathBuf> {
     std::env::var_os("LOCALAPPDATA").map(|dir| {
         PathBuf::from(dir)
             .join("KinaMoci")
@@ -74,29 +136,27 @@ fn state_path() -> Option<PathBuf> {
 }
 
 /// 設定の `update.channel`。ない・読めないときは Stable
-fn channel() -> Channel {
+pub fn channel() -> Channel {
     kinamoci_ipc::settings::default_path()
-        .and_then(|path| std::fs::read_to_string(path).ok())
-        .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
-        .and_then(|root| {
-            root.get("update")?
-                .get("channel")?
-                .as_str()
-                .and_then(Channel::parse)
-        })
+        .and_then(|path| channel_in(&path))
         .unwrap_or_default()
 }
 
-/// リリースのページ。版が分かれば、その版のページ(版は `parse_link` で確かめた semver)
-fn release_page(version: Option<&Version>) -> String {
-    match version {
-        Some(v) => format!("{RELEASES_PAGE}/tag/v{v}"),
-        None => RELEASES_PAGE.to_owned(),
-    }
+pub(crate) fn channel_in(settings: &Path) -> Option<Channel> {
+    let text = std::fs::read_to_string(settings).ok()?;
+    // 手で直したファイルには、BOM が付いていることがある(`kinamoci_ipc::settings::load` と同じ)
+    let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
+    let root: serde_json::Value = serde_json::from_str(text).ok()?;
+    Channel::parse(root.get("update")?.get("channel")?.as_str()?)
 }
 
-/// 「開く」。今は、リリースのページを既定のブラウザで開く(設定画面の「更新」のページは、これから)
-fn open_release_page(version: Option<&Version>) {
+/// その版のリリースのページ
+fn release_page(version: &Version) -> String {
+    format!("{RELEASES_PAGE}/tag/v{version}")
+}
+
+/// リリースのページを、既定のブラウザで開く
+pub fn open_release_page(version: &Version) {
     let _ = std::process::Command::new("explorer.exe")
         .arg(release_page(version))
         .spawn();
@@ -107,14 +167,11 @@ fn check_update() {
         return;
     }
     let Some(path) = state_path() else { return };
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs());
     let current = kinamoci_update::current_version();
     let channel = channel();
     let _ = kinamoci_update::background::run(
         &path,
-        now,
+        now(),
         || kinamoci_update::check(&current, channel),
         |c| platform::wait_until_idle() && platform::notify(&c.version),
     );
@@ -157,7 +214,9 @@ mod platform {
     use windows::Data::Xml::Dom::XmlDocument;
     use windows::UI::Notifications::{ToastNotification, ToastNotificationManager};
     use windows::Win32::Foundation::ERROR_SUCCESS;
-    use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
+    use windows::Win32::System::Registry::{
+        HKEY_CURRENT_USER, REG_DWORD, RRF_RT_REG_DWORD, RegGetValueW, RegSetKeyValueW,
+    };
     use windows::Win32::System::SystemInformation::GetTickCount;
     use windows::Win32::System::WinRT::{RO_INIT_MULTITHREADED, RoInitialize};
     use windows::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
@@ -182,6 +241,23 @@ mod platform {
             )
         };
         status != ERROR_SUCCESS || value != 0
+    }
+
+    /// `UpdateCheck` を書く(キーがなければ作る)
+    pub fn set_update_check(enabled: bool) -> Result<(), String> {
+        let value = u32::from(enabled);
+        // SAFETY: 渡すのは u32 1 つで、大きさも渡している
+        let status = unsafe {
+            RegSetKeyValueW(
+                HKEY_CURRENT_USER,
+                w!("Software\\KinaMoci"),
+                w!("UpdateCheck"),
+                REG_DWORD.0,
+                Some((&raw const value).cast()),
+                std::mem::size_of::<u32>() as u32,
+            )
+        };
+        status.ok().map_err(|e| e.to_string())
     }
 
     /// 最後にキーボードかマウスを使ってからの時間
@@ -246,6 +322,10 @@ mod platform {
         false
     }
 
+    pub fn set_update_check(_enabled: bool) -> Result<(), String> {
+        Err("Windows だけの設定です".into())
+    }
+
     pub fn wait_until_idle() -> bool {
         false
     }
@@ -308,10 +388,19 @@ mod tests {
     #[test]
     fn リリースのページ() {
         assert_eq!(
-            release_page(Some(&v("0.6.0-beta.1"))),
+            release_page(&v("0.6.0-beta.1")),
             format!("{RELEASES_PAGE}/tag/v0.6.0-beta.1")
         );
-        assert_eq!(release_page(None), RELEASES_PAGE);
+    }
+
+    #[test]
+    fn 開くリンクは更新のページを開く() {
+        assert_eq!(
+            run(Request::Link(Link::Open(Some(v("0.6.0"))))),
+            Some(Page::Update)
+        );
+        assert_eq!(run(Request::Link(Link::Open(None))), Some(Page::Update));
+        assert_eq!(run(Request::Ignore), None);
     }
 
     #[test]

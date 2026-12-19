@@ -19,6 +19,7 @@ use crate::controls::{self, Click};
 use crate::model::{self, AppearanceView};
 use crate::open::{self, Page};
 use crate::theme;
+use crate::update_page::UpdatePage;
 use crate::user_words_page::UserWordsPage;
 use crate::worker::{self, Command, Event, StatusView, Worker};
 
@@ -106,6 +107,7 @@ struct SettingsView {
     /// 打ち間違いの記録を消すボタンを押して、確認を出しているか
     confirm_clear_typo: bool,
     user_words: Entity<UserWordsPage>,
+    update: Entity<UpdatePage>,
     /// 色の一式に反映した、(ダークか、アクセントの色)
     applied: Option<(bool, String)>,
 }
@@ -152,9 +154,13 @@ impl SettingsView {
         if page == Page::UserWords {
             user_words.update(cx, |p, cx| p.reload(cx));
         }
+        // 新しい版が見つかったら、左の一覧とホームも描き直す
+        let update = cx.new(|cx| UpdatePage::new(commands.clone(), window, cx));
+        cx.observe(&update, |_, _, cx| cx.notify()).detach();
         Self {
             page,
             user_words,
+            update,
             settings,
             radius_bounds: Rc::default(),
             font_bounds: Rc::default(),
@@ -239,6 +245,7 @@ impl SettingsView {
     }
 
     fn sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let update_found = self.update.read(cx).announced().is_some();
         v_flex()
             .w(px(210.))
             .flex_none()
@@ -266,6 +273,10 @@ impl SettingsView {
                     })
                     .when(!selected, |item| item.hover(|s| s.bg(theme::hover())))
                     .child(page.title())
+                    .when(page == Page::Update && update_found, |item| {
+                        item.child(div().flex_1())
+                            .child(div().size(px(6.)).rounded(px(3.)).bg(theme::accent()))
+                    })
                     .on_click(cx.listener(move |view, _, _, cx| {
                         view.page = page;
                         view.confirm_clear = false;
@@ -280,7 +291,26 @@ impl SettingsView {
     fn home(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let s = &self.status;
         let running = s.engine_kind != 0;
-        let mut rows = vec![group("エンジン"), info("状態", s.engine_text.clone())];
+        let mut rows = Vec::new();
+        let found = self.update.read(cx).announced().map(ToString::to_string);
+        if let Some(version) = found {
+            rows.push(group("更新"));
+            rows.push(row(
+                format!("新しい版 {version} があります"),
+                "",
+                controls::button(
+                    "home-update",
+                    "見る",
+                    false,
+                    Self::tap(cx, |view, cx| {
+                        view.page = Page::Update;
+                        cx.notify();
+                    }),
+                ),
+            ));
+        }
+        rows.push(group("エンジン"));
+        rows.push(info("状態", s.engine_text.clone()));
         if running {
             rows.push(info("サーバーの版", s.server_version.clone()));
             rows.push(info("稼働時間", s.uptime.clone()));
@@ -1085,6 +1115,7 @@ impl Render for SettingsView {
             Page::Dictionaries => self.dictionaries(),
             Page::UserWords => vec![self.user_words.clone().into_any_element()],
             Page::Learning => self.learning(cx),
+            Page::Update => vec![self.update.clone().into_any_element()],
             Page::About => self.about(),
         };
         let reset = (self.page == Page::Appearance).then(|| {
@@ -1184,7 +1215,7 @@ impl Render for SettingsView {
 const NOT_YET: &str = "この機能はまだ使えません。ここに並べた項目と値は仮の表示で、対応する機能ができたときに設定できるようになります。";
 
 /// まとまりの見出し。
-fn group(text: &'static str) -> AnyElement {
+pub(crate) fn group(text: &'static str) -> AnyElement {
     group_h(40., text)
 }
 
@@ -1201,7 +1232,7 @@ fn group_h(height: f32, text: &'static str) -> AnyElement {
 }
 
 /// 名前と値を並べるだけの行(読み取り専用)。
-fn info(label: impl Into<SharedString>, value: impl Into<SharedString>) -> AnyElement {
+pub(crate) fn info(label: impl Into<SharedString>, value: impl Into<SharedString>) -> AnyElement {
     info_colored(label, value, theme::text())
 }
 
@@ -1237,7 +1268,7 @@ fn info_colored(
 }
 
 /// 左に名前と説明、右に操作の部品。
-fn row(
+pub(crate) fn row(
     label: impl Into<SharedString>,
     sub: impl Into<SharedString>,
     control: impl IntoElement,
@@ -1295,7 +1326,7 @@ fn keys(label: &'static str, sub: &'static str, keys: &[&'static str]) -> AnyEle
 }
 
 /// 折り返す、説明の文。
-fn note(text: impl Into<SharedString>, color: Hsla) -> AnyElement {
+pub(crate) fn note(text: impl Into<SharedString>, color: Hsla) -> AnyElement {
     div()
         .text_size(px(13.))
         .text_color(color)

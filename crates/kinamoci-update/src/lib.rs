@@ -6,6 +6,7 @@
 //! - [`State`]: 1 日 1 回、同じ版は 1 回、「あとで」の記録
 //! - [`parse_link`]: 通知のボタンから届く `kinamoci:` のリンク
 //! - [`background::run`]: サインインのときの確かめの流れ(1 日 1 回・同じ版は 1 回)
+//! - [`background::refresh`]: 設定画面の中での確かめ(1 日 1 回かどうかは、呼ぶ側が見る)
 //!
 //! 入れる(setup.exe を動かす)のは、画面で持ち主が押したときだけ。この crate は動かさない。
 //! 計画は docs/update.md。
@@ -96,18 +97,47 @@ pub fn check(current: &Version, channel: Channel) -> Result<Option<Candidate>, U
 }
 
 /// `dir\<版>\` に setup.exe をダウンロードし、確かめる。確かめが通ったときだけ、setup.exe の場所を返す。
-/// 通らなければ、ダウンロードしたものを消す
-pub fn download_and_verify(c: &Candidate, dir: &Path) -> Result<PathBuf, UpdateError> {
+/// 通らなければ、ダウンロードしたものを消す。
+/// `on_progress` には、setup.exe の受け取ったバイト数が届く(`c.setup.size` になったら、そこから確かめる)
+pub fn download_and_verify(
+    c: &Candidate,
+    dir: &Path,
+    on_progress: &mut dyn FnMut(u64),
+) -> Result<PathBuf, UpdateError> {
     let dir = dir.join(c.version.to_string());
     std::fs::create_dir_all(&dir)?;
-    let result = download_into(c, &dir);
+    let result = download_into(c, &dir, on_progress);
     if result.is_err() {
         let _ = std::fs::remove_dir_all(&dir);
     }
     result
 }
 
-fn download_into(c: &Candidate, dir: &Path) -> Result<PathBuf, UpdateError> {
+/// 書いたバイト数を知らせながら、`inner` に書く
+struct Counted<'a, W> {
+    inner: W,
+    written: u64,
+    on_progress: &'a mut dyn FnMut(u64),
+}
+
+impl<W: std::io::Write> std::io::Write for Counted<'_, W> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        let n = self.inner.write(buf)?;
+        self.written += n as u64;
+        (self.on_progress)(self.written);
+        Ok(n)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.inner.flush()
+    }
+}
+
+fn download_into(
+    c: &Candidate,
+    dir: &Path,
+    on_progress: &mut dyn FnMut(u64),
+) -> Result<PathBuf, UpdateError> {
     let sums = fetch_text(&c.sums.browser_download_url)?;
     let bundle = fetch_text(&c.bundle.browser_download_url)?;
 
@@ -116,7 +146,11 @@ fn download_into(c: &Candidate, dir: &Path) -> Result<PathBuf, UpdateError> {
     }
     let part = dir.join(format!("{}.part", c.setup.name));
     {
-        let mut file = std::io::BufWriter::new(std::fs::File::create(&part)?);
+        let mut file = Counted {
+            inner: std::io::BufWriter::new(std::fs::File::create(&part)?),
+            written: 0,
+            on_progress,
+        };
         let n = http::get(
             &c.setup.browser_download_url,
             "application/octet-stream",
@@ -151,5 +185,24 @@ mod tests {
     fn 今の版を読める() {
         let v = current_version();
         assert!(v.major > 0 || v.minor > 0);
+    }
+
+    #[test]
+    fn 書いた数を知らせる() {
+        let mut seen = Vec::new();
+        let mut out = Vec::new();
+        {
+            let mut w = Counted {
+                inner: &mut out,
+                written: 0,
+                on_progress: &mut |n| seen.push(n),
+            };
+            std::io::Write::write_all(&mut w, b"abc").unwrap();
+            std::io::Write::write_all(&mut w, b"de").unwrap();
+        }
+        assert_eq!(
+            (out.as_slice(), seen.as_slice()),
+            (&b"abcde"[..], &[3, 5][..])
+        );
     }
 }
