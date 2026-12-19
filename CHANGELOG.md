@@ -1,5 +1,23 @@
 # Changelog
 
+## [0.6.0](https://github.com/Ya-hari/KinaMoci-ime/compare/v0.5.2...v0.6.0) (2026-12-19)
+
+
+### 追加
+
+* Space で変換したときの候補に、記号・絵文字・顔文字・単漢字・異体字と、打ったローマ字の英数字を足す ([#254](https://github.com/Ya-hari/KinaMoci-ime/issues/254)) ([32ba845](https://github.com/Ya-hari/KinaMoci-ime/commit/32ba845e114d7835ac44e64f1db97b5a5b604024))
+* Space で変換したときの候補の一覧に、辞書の同じ読みの語と半角カタカナを足す ([#242](https://github.com/Ya-hari/KinaMoci-ime/issues/242)) ([18b7a2c](https://github.com/Ya-hari/KinaMoci-ime/commit/18b7a2cd845125f9f1209ad90bbcb769117d3ce3))
+* インストーラーに「更新を確かめる」を足し、確かめの登録と解除を行う ([#256](https://github.com/Ya-hari/KinaMoci-ime/issues/256)) ([cd51821](https://github.com/Ya-hari/KinaMoci-ime/commit/cd5182165ec0a3ac12e8529abf4fe831c329b2e5))
+* 変換・無変換キーで日本語と英語を切り替え、入力中は変換とカタカナに使えるようにする ([#253](https://github.com/Ya-hari/KinaMoci-ime/issues/253)) ([79cc57b](https://github.com/Ya-hari/KinaMoci-ime/commit/79cc57b085ade0bafc4229d1e836ca1abb286bd2))
+* 更新の確かめの部品(kinamoci-update)を足す。リリースの一覧を読み、版を選び、ダウンロードしてハッシュと来歴で確かめる ([#239](https://github.com/Ya-hari/KinaMoci-ime/issues/239)) ([06adad0](https://github.com/Ya-hari/KinaMoci-ime/commit/06adad0aec623867bd00469319a1384a475a3fb3))
+* 設定画面に、画面を出さない更新の確かめ・Windows の通知・通知のボタンのリンクを足す ([#266](https://github.com/Ya-hari/KinaMoci-ime/issues/266)) ([b9c4677](https://github.com/Ya-hari/KinaMoci-ime/commit/b9c46770cc759d00899e728c49f6165e57655574))
+* 設定画面に「更新」のページを足す ([#267](https://github.com/Ya-hari/KinaMoci-ime/issues/267)) ([3da00e2](https://github.com/Ya-hari/KinaMoci-ime/commit/3da00e23c4f019eccad1e1fcd2ac191bae38b165))
+
+
+### 修正
+
+* 「更新」のページに、Alpha の変更の一覧も出す ([#268](https://github.com/Ya-hari/KinaMoci-ime/issues/268)) ([c95a47c](https://github.com/Ya-hari/KinaMoci-ime/commit/c95a47c312b3db4b758e4a664bb0988fe517fbfa))
+
 ## [0.5.2](https://github.com/Ya-hari/KinaMoci-ime/compare/v0.5.1...v0.5.2) (2026-12-18)
 
 
