@@ -250,10 +250,6 @@ function News() {
 const QUESTIONS = [
   { question: 'お金はかかりますか?', answer: 'かかりません。無料で、ソースも公開しています。' },
   {
-    question: 'Mac や Linux では使えますか?',
-    answer: '今は Windows だけです。ほかの OS は、1.0 のあとに考えています。',
-  },
-  {
     question: '日本語が打てなくなったら?',
     answer: 'Win+Space で Microsoft IME に戻すか、スタートメニューの「KinaMoci の復旧」を使ってください。',
   },
@@ -275,7 +271,7 @@ function Questions() {
       </Reveal>
       <div className={styles.questionGrid}>
         {QUESTIONS.map(({ question, answer }, i) => (
-          <Reveal key={question} order={i % 2} className={styles.question}>
+          <Reveal key={question} order={i} className={styles.question}>
             <h3>{question}</h3>
             <p>{answer}</p>
           </Reveal>
