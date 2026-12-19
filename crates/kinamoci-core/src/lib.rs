@@ -28,6 +28,7 @@ pub mod align;
 mod alnum;
 pub mod app_modes;
 pub mod bunsetsu;
+pub mod candidate_data;
 pub mod converter;
 pub mod lattice;
 pub mod learning;
