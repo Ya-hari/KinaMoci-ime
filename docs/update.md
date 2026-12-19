@@ -1,6 +1,6 @@
 # 更新の確かめと、更新の通道(0.6.0)
 
-**状態:** 部品(`kinamoci-update`)、先行版の出し方、設定画面の `--check-update`・通知・`--link` までできた。インストーラーの登録と、設定画面の「更新」のページは、まだ。
+**状態:** 部品(`kinamoci-update`)、先行版の出し方、設定画面の `--check-update`・通知・`--link`、インストーラーの登録までできた。設定画面の「更新」のページは、まだ。
 
 ## 決まり(持ち主の決定、2026-12-17)
 
@@ -48,9 +48,26 @@
   - 「開く」: 今は、その版のリリースのページを既定のブラウザで開く(「更新」のページができたら、そちらにする)
   - 「あとで」: その版を `update-state.json` の「あとで」に書く。次の版まで知らせない
 
+## インストーラーが登録するもの
+
+`install.ps1` が登録し、`uninstall.ps1` が外す(`scripts/windows/appentry.ps1`)。3 つの登録は、管理者で書く全員用。確かめるかどうかは、本人用。
+
+| 場所 | 中身 |
+|---|---|
+| `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Run` の `KinaMociUpdateCheck` | `"<設定画面>" --check-update`。サインインのときに動く |
+| `HKLM\SOFTWARE\Classes\kinamoci` | `kinamoci:` のリンク。`"<設定画面>" --link "%1"` |
+| `HKLM\SOFTWARE\Classes\AppUserModelId\Ya-hari.KinaMoci` | 通知に出すアプリの名前(KinaMoci)とアイコン。通知を出すときの ID は `Ya-hari.KinaMoci` |
+| `HKCU\Software\KinaMoci` の `UpdateCheck`(DWORD) | 1 = 確かめる、0 = 確かめない。**値がなければ「確かめる」** |
+
+設定画面の側の決まり:
+
+- **`UpdateCheck` が、ただ 1 つの設定。** インストーラーのチェック欄と、設定画面の「確かめない」は、どちらもこの値を読み書きする(設定画面の `settings.json` には置かない。2 か所にあると食い違う)
+- **`--check-update` は、最初に `UpdateCheck` を見る。** 0 なら、つながず、すぐ終わる。Run の登録は、オフでも残る(設定画面でオンに戻すときに、管理者の確認が要らないように)。画面は出さない
+- **`--link` は、1 つ目の引数のときだけ受け付け、2 つ目だけを `parse_link` で読み、残りは捨てる。** ほかの引数(`--uninstall`、`--register-word`、`--page`)より先に調べる。リンクはどのアプリからも開けるので、引用符を入れて引数を足されることがある
+- ダウンロードした setup.exe の置き場所は `%LOCALAPPDATA%\KinaMoci\updates\<版>\`、記録は `%LOCALAPPDATA%\KinaMoci\update-state.json`。解除で「学習の記録なども消す」を選ぶと、どちらも消える。`UpdateCheck` は、ほかの設定と同じく残る
+
 ## これから
 
 | 担当 | すること |
 |---|---|
-| リリース | (先行版のワークフロー `prerelease.yml` はできた。[release.md](release.md) の「先行版」)インストーラー(サインインのときの `--check-update`、`kinamoci:` の登録、通知に使うアプリの ID、「更新を確かめる」のチェック欄、解除のときに全部外す)。README のプライバシーの文、docs/install.md |
 | 設定画面(GPUI) | 「更新」のページ(通道、確かめない、今すぐ確かめる、新しい版の説明、ダウンロードして入れる)。できたら、リンクの「開く」を、リリースのページではなく「更新」のページにする |
