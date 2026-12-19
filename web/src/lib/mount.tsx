@@ -2,6 +2,7 @@ import '@fontsource/ibm-plex-mono/latin-500.css'
 import '@fontsource/rethink-sans/latin-700.css'
 import '@fontsource/rethink-sans/latin-800.css'
 import 'lenis/dist/lenis.css'
+import '../../.fonts/fonts.css'
 import '../styles/global.css'
 import { MotionConfig } from 'motion/react'
 import { StrictMode, useLayoutEffect, type ReactNode } from 'react'
@@ -24,6 +25,6 @@ export function mount(page: ReactNode): void {
     </StrictMode>,
   )
   startInertia()
-  // 日本語のフォントは、字の範囲の一覧だけでも大きいので、表示を待たせない
+  // 絞ったフォントにない字(あとから出たリリースの説明など)のため。字の範囲の一覧だけでも大きいので、表示を待たせない
   void import('../styles/japanese-font')
 }

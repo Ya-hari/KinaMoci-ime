@@ -5,14 +5,22 @@ import type { Plugin } from 'vite'
 const WEB = resolve(import.meta.dirname, '..')
 const FONTS = ['zen-kaku-gothic-new', 'rethink-sans', 'ibm-plex-mono']
 
-/** 今のブラウザはどれも woff2 を読めるので、同じ字の woff は配らない */
-export function woff2Only(): Plugin {
+/**
+ * 今のブラウザはどれも woff2 を読めるので、同じ字の woff は配らない。
+ * 読み込むまでの間は、代わりのフォントを出さない(あとで差し替わって、文字の形が変わって見えるため)
+ */
+export function fontsourceCss(): Plugin {
   return {
-    name: 'kinamoci:woff2-only',
+    name: 'kinamoci:fontsource-css',
     enforce: 'pre',
     transform: {
       filter: { id: /@fontsource[\\/].*\.css$/ },
-      handler: (code) => ({ code: code.replace(/,\s*url\([^)]*\.woff\)\s*format\(['"]woff['"]\)/g, ''), map: null }),
+      handler: (code) => ({
+        code: code
+          .replace(/,\s*url\([^)]*\.woff\)\s*format\(['"]woff['"]\)/g, '')
+          .replaceAll('font-display: swap', 'font-display: block'),
+        map: null,
+      }),
     },
   }
 }
