@@ -25,6 +25,8 @@ function git(...args: string[]): string {
 
 /** いちばん新しい正式な版のタグ。まだ出ていない機能を載せないように、文書はこの版のものを読む */
 function latestTag(): string {
+  // Cloudflare の自動の公開(Workers Builds)では、タグが手元にあるとは限らないので、取ってくる
+  if (process.env['WORKERS_CI']) git('fetch', '--depth=1', `${REPOSITORY_URL}.git`, '+refs/tags/v*:refs/tags/v*')
   const tag = git('tag', '--list', 'v*', '--sort=-v:refname')
     .split(/\r?\n/)
     .find((name) => /^v\d+\.\d+\.\d+$/.test(name))

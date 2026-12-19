@@ -34,15 +34,17 @@ bun preview          # 公開するものと同じ形で見る(先に build す�
 - **ダウンロード:** ボタンはサイトの短い URL につなぎ、`worker/index.ts` が GitHub のリリースのファイルそのものへ 302 で飛ばす。行き先は、上の情報と一緒に KV に保存する。回数は GitHub が数える
   - `/download/windows`、`/download/windows-zip`: 最新の正式な版(先行版は含まない)の setup.exe と zip
   - `/download/0.5.2/windows`、`/download/0.5.2/windows-zip`: その版のもの
-- **使い方:** ビルドのときに、最新の正式な版のタグから `docs/` の文書を読む。`main` から読まないのは、まだ出ていない機能を載せないため。新しい版を出したら、サイトも公開し直すと、文書が新しくなる
+- **使い方:** ビルドのときに、最新の正式な版のタグから `docs/` の文書を読む。`main` から読まないのは、まだ出ていない機能を載せないため。新しい版を出しただけでは自動の公開は動かないので、出したあとに Cloudflare の画面でもう一度ビルドすると、文書が新しくなる
 - **プライバシーポリシー:** ビルドのときに、リポジトリの直下の `PRIVACY.md` から作る。ないときは `bun run deploy` が止まる
 - **急ぎ打ち:** 打った記録と結果は、ブラウザのタブの中(`sessionStorage`)だけに置く。送る仕組みはない
 
-見た人の情報は集めない。フォントも自分で配り、ほかの会社のサーバーからは何も読み込まない(`public/_headers` の Content-Security-Policy で、ブラウザにも止めさせる)。
+見た人の情報は集めない。フォントも自分で配り、ほかの会社のサーバーからは何も読み込まない(`public/_headers` の Content-Security-Policy で、ブラウザにも止めさせる)。Cloudflare がページにスクリプトを差し込まないように、`Cache-Control` に `no-transform` も付ける。
 
 ## 公開する
 
-**持ち主が行う。** Cloudflare に `bunx cf auth login` でログインしてから、次を実行する。
+`web/` か `PRIVACY.md` の変更が `main` に入ると、Cloudflare の Workers Builds が自動で公開する(ルートは `web`、ビルドは `bun install --frozen-lockfile && bun run build`、デプロイは `bun run deploy`)。
+
+手で公開するのは、自動の公開が使えないときだけ。**持ち主が行うか、持ち主に確かめてから行う。** `bunx cf auth login` でログインし、最新の `main` で次を実行する。終わったら `bunx cf auth logout` でログインの情報を消す。
 
 ```sh
 bun run deploy
