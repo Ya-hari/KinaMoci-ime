@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 import { createMarkdown } from '../shared/markdown'
-import { buildSiteData, countDownloads, type GitHubRelease } from '../shared/releases'
+import { buildDownloads, buildSiteData, countDownloads, findDownload, type GitHubRelease } from '../shared/releases'
 
 const release = (tag: string, extra: Partial<GitHubRelease> = {}): GitHubRelease => ({
   tag_name: tag,
@@ -45,7 +45,10 @@ describe('更新情報', () => {
   test('日付は日本時間、ファイルとハッシュを分ける', () => {
     const [item] = buildSiteData([release('v0.5.0')]).releases
     expect(item).toMatchObject({ date: '2026.12.19', hashUrl: 'https://example.com/sums', provenanceUrl: null })
-    expect(item!.files.map(({ format }) => format)).toEqual(['.exe', '.zip'])
+    expect(item!.files.map(({ format, url }) => [format, url])).toEqual([
+      ['.exe', '/download/0.5.0/windows'],
+      ['.zip', '/download/0.5.0/windows-zip'],
+    ])
   })
   test('要約は、紹介文か、最初の箇条書き', () => {
     const summary = (body: string) => buildSiteData([release('v0.5.0', { body })]).releases[0]!.summary
@@ -57,6 +60,45 @@ describe('更新情報', () => {
     const [item] = buildSiteData([release('v0.5.0', { body: '# KinaMoci 0.5.0\n\n## 関わった人\n\n@Ya-hari a@b.example `@x`' })]).releases
     expect(item!.html).toBe(
       '<h4>関わった人</h4>\n<p><a href="https://github.com/Ya-hari">@Ya-hari</a> a@b.example <code>@x</code></p>\n',
+    )
+  })
+})
+
+describe('短い URL', () => {
+  const files = (tag: string, published_at: string, extra: Partial<GitHubRelease> = {}) =>
+    release(tag, {
+      published_at,
+      assets: ['setup.exe', 'windows-x64.zip', 'windows-x64.zip.sigstore.json'].map((name) => ({
+        name: `KinaMoci-${tag.slice(1)}-${name}`,
+        size: 1,
+        download_count: 0,
+        browser_download_url: `${tag}/${name}`,
+      })),
+      ...extra,
+    })
+  const downloads = buildDownloads([
+    files('v0.6.0-alpha.1', '2026-12-05T00:00:00Z', { prerelease: true }),
+    files('v0.4.0', '2026-12-03T00:00:00Z'),
+    files('v0.5.0', '2026-12-04T00:00:00Z'),
+    model,
+  ])
+  const find = (path: string) => findDownload(downloads, path)
+  test('最新は、先行版を含めない', () => {
+    expect(find('/download/windows')).toBe('v0.5.0/setup.exe')
+    expect(find('/download/windows-zip')).toBe('v0.5.0/windows-x64.zip')
+  })
+  test('版ごと', () => {
+    expect(find('/download/0.4.0/windows')).toBe('v0.4.0/setup.exe')
+    expect(find('/download/0.4.0/windows-zip')).toBe('v0.4.0/windows-x64.zip')
+  })
+  test('ないもの', () => {
+    for (const path of ['', 'macos', '9.9.9/windows', '0.6.0-alpha.1/windows', '0.5.0/constructor', '0.5.0/windows/x'])
+      expect(find(`/download/${path}`)).toBeNull()
+  })
+  test('ファイルがまだない版は、最新にしない', () => {
+    const uploading = files('v0.5.1', '2026-12-06T00:00:00Z', { assets: [] })
+    expect(findDownload(buildDownloads([uploading, files('v0.5.0', '2026-12-04T00:00:00Z')]), '/download/windows')).toBe(
+      'v0.5.0/setup.exe',
     )
   })
 })

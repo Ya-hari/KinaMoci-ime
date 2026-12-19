@@ -1,7 +1,7 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
   "extends": ["config:recommended"],
-  "enabledManagers": ["cargo", "github-actions"],
+  "enabledManagers": ["bun", "cargo", "github-actions"],
   "semanticCommits": "enabled",
   "semanticCommitType": "chore",
   "timezone": "Asia/Tokyo",
@@ -18,6 +18,12 @@
       "groupName": "cargo の依存(マイナー・パッチ)"
     },
     {
+      "description": "公式サイト(web/)のマイナー・パッチ更新は1つの PR にまとめる",
+      "matchManagers": ["bun"],
+      "matchUpdateTypes": ["minor", "patch"],
+      "groupName": "web の依存(マイナー・パッチ)"
+    },
+    {
       "description": "GitHub Actions の更新は1つの PR にまとめる",
       "matchManagers": ["github-actions"],
       "groupName": "GitHub Actions"
@@ -30,7 +36,7 @@
     },
     {
       "description": "依存の更新の PR の題は、いつも chore(deps): にする(config:recommended は、依存を fix(deps): にする。fix: だと版が上がり、「リリースに載せる一文」の検査にもかかる)。最後に置いて、ほかの決まりより優先する",
-      "matchManagers": ["cargo", "github-actions"],
+      "matchManagers": ["bun", "cargo", "github-actions"],
       "semanticCommitType": "chore"
     }
   ]

@@ -58,15 +58,10 @@
   gap: 10px;
 }
 
-.os,
-.osPlanned {
+.os {
   flex: 0 0 88px;
   font-size: 13px;
   font-weight: 700;
-}
-
-.osPlanned {
-  color: var(--muted);
 }
 
 .file,
@@ -97,23 +92,6 @@
 .size {
   font-weight: 400;
   color: var(--muted);
-}
-
-.planned {
-  display: inline-flex;
-  align-items: center;
-  gap: 10px;
-  min-height: 40px;
-  padding: 0 14px;
-  border: 1.5px dashed var(--line-strong);
-  border-radius: 6px;
-  font-size: 14px;
-  color: var(--muted);
-}
-
-.plannedFormat {
-  font-family: var(--font-mono);
-  font-size: 12px;
 }
 
 .proofs {

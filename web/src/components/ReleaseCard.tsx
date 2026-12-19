@@ -9,11 +9,11 @@ import { usePress } from './usePress'
 
 const CARD_DEPTH = 5
 
-/** OS の枠。planned は、まだファイルがないときに、最新の版のカードに出しておく形式 */
-const PLATFORMS: { platform: Platform; label: string; planned: string[] }[] = [
-  { platform: 'windows', label: 'Windows', planned: [] },
-  { platform: 'macos', label: 'macOS', planned: ['.dmg'] },
-  { platform: 'linux', label: 'Linux', planned: ['.deb', '.rpm', 'AppImage'] },
+/** OS の枠。shown を true にすると、その OS のファイルがある版のカードに出る */
+const PLATFORMS: { platform: Platform; label: string; shown: boolean }[] = [
+  { platform: 'windows', label: 'Windows', shown: true },
+  { platform: 'macos', label: 'macOS', shown: false },
+  { platform: 'linux', label: 'Linux', shown: false },
 ]
 
 const FILE_LABELS: Record<string, string> = { '.exe': 'インストーラー', '.zip': 'zip 版' }
@@ -35,25 +35,15 @@ export function ReleaseCard({ release, latest }: { release: Release; latest: boo
       {release.summary && <p className={styles.summary}>{release.summary}</p>}
 
       <div className={styles.files}>
-        {PLATFORMS.map(({ platform, label, planned }) => {
+        {PLATFORMS.map(({ platform, label, shown }) => {
           const files = release.files.filter((file) => file.platform === platform)
-          if (files.length === 0 && !(latest && planned.length > 0)) return null
+          if (!shown || files.length === 0) return null
           return (
             <div key={platform} className={styles.platform}>
-              <span className={files.length > 0 ? styles.os : styles.osPlanned}>{label}</span>
+              <span className={styles.os}>{label}</span>
               {files.map((file) => (
                 <FileLink key={file.url} file={file} />
               ))}
-              {files.length === 0 && (
-                <span className={styles.planned}>
-                  {planned.map((format) => (
-                    <span key={format} className={styles.plannedFormat}>
-                      {format}
-                    </span>
-                  ))}
-                  1.0 のあと
-                </span>
-              )}
             </div>
           )
         })}

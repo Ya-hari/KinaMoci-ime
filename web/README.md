@@ -31,6 +31,9 @@ bun preview          # 公開するものと同じ形で見る(先に build す�
 ## 中身の作り方
 
 - **累計ダウンロード数と更新情報:** `worker/index.ts` が、1 時間ごとに GitHub のリリースを読んで KV に保存し、トップを開いたときに HTML に入れる。数えるのは、`v` で始まるタグのリリース(先行版も含む)の setup.exe と zip だけ。カードに出すのは、正式な版の新しい 3 つ。GitHub を読めなかったときは、前に保存したものを出す
+- **ダウンロード:** ボタンはサイトの短い URL につなぎ、`worker/index.ts` が GitHub のリリースのファイルそのものへ 302 で飛ばす。行き先は、上の情報と一緒に KV に保存する。回数は GitHub が数える
+  - `/download/windows`、`/download/windows-zip`: 最新の正式な版(先行版は含まない)の setup.exe と zip
+  - `/download/0.5.2/windows`、`/download/0.5.2/windows-zip`: その版のもの
 - **使い方:** ビルドのときに、最新の正式な版のタグから `docs/` の文書を読む。`main` から読まないのは、まだ出ていない機能を載せないため。新しい版を出したら、サイトも公開し直すと、文書が新しくなる
 - **プライバシーポリシー:** ビルドのときに、リポジトリの直下の `PRIVACY.md` から作る。ないときは `bun run deploy` が止まる
 - **急ぎ打ち:** 打った記録と結果は、ブラウザのタブの中(`sessionStorage`)だけに置く。送る仕組みはない
@@ -55,6 +58,8 @@ GitHub の API は、トークンなしだと、同じ IP アドレスからの�
 
 - `release-please-config.json` の `exclude-paths` で、`web/` だけを変えたコミットを、版の計算から外している
 - `web/` の外のファイルも一緒に変えた PR には、これが効かない。そのため、サイトの PR の題は `chore(web):` にする(`feat:` と `fix:` は、IME のリリースの説明文にも使われる)
+
+依存の更新は、IME のほかの依存と同じく Renovate が週に 1 回 PR を作る(`renovate.json`)。
 
 ## ライセンス
 

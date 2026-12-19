@@ -10,6 +10,7 @@ const SHOWN_RELEASES = 3
 export type Platform = 'windows' | 'macos' | 'linux'
 
 export interface ReleaseFile {
+  /** サイトの短い URL があるものは、それ(/download/0.5.2/windows) */
   url: string
   size: number
   platform: Platform
@@ -36,6 +37,9 @@ export interface SiteData {
   releases: Release[]
 }
 
+/** 短い URL(/download/…)の行き先。版は新しい順に並べておく */
+export type Downloads = { version: string; files: Record<string, string> }[]
+
 /** GitHub の API が返すもののうち、使うところだけ */
 export interface GitHubRelease {
   tag_name: string
@@ -47,10 +51,10 @@ export interface GitHubRelease {
   assets: { name: string; size: number; download_count: number; browser_download_url: string }[]
 }
 
-/** 将来のファイルも、足されたらそのまま並ぶように、形式と OS の組を決めておく */
-const FORMATS: { pattern: RegExp; platform: Platform; format: string }[] = [
-  { pattern: /-setup\.exe$/i, platform: 'windows', format: '.exe' },
-  { pattern: /-windows-[^/]*\.zip$/i, platform: 'windows', format: '.zip' },
+/** ファイルの形式と OS の組。path は、短い URL の最後の部分 */
+const FORMATS: { pattern: RegExp; platform: Platform; format: string; path?: string }[] = [
+  { pattern: /-setup\.exe$/i, platform: 'windows', format: '.exe', path: 'windows' },
+  { pattern: /-windows-[^/]*\.zip$/i, platform: 'windows', format: '.zip', path: 'windows-zip' },
   { pattern: /\.dmg$/i, platform: 'macos', format: '.dmg' },
   { pattern: /\.deb$/i, platform: 'linux', format: '.deb' },
   { pattern: /\.rpm$/i, platform: 'linux', format: '.rpm' },
@@ -96,26 +100,62 @@ function toRelease(release: GitHubRelease): Release {
 
   const asset = (pattern: RegExp) =>
     release.assets.find(({ name }) => pattern.test(name))?.browser_download_url ?? null
+  const version = release.tag_name.slice(1)
   return {
-    version: release.tag_name.slice(1),
+    version,
     date: japanDate(release.published_at ?? new Date(0).toISOString()),
     summary: summarize(tokens),
     html: marked.parser(tokens),
     url: release.html_url,
-    files: FORMATS.flatMap(({ pattern, platform, format }) =>
+    files: FORMATS.flatMap(({ pattern, platform, format, path }) =>
       release.assets
         .filter(({ name }) => pattern.test(name))
-        .map(({ size, browser_download_url: url }) => ({ url, size, platform, format })),
+        .map(({ size, browser_download_url }) => ({
+          url: path ? `/download/${version}/${path}` : browser_download_url,
+          size,
+          platform,
+          format,
+        })),
     ),
     hashUrl: asset(/^SHA256SUMS\.txt$/),
     provenanceUrl: asset(/\.sigstore\.json$/),
   }
 }
 
-export function buildSiteData(releases: readonly GitHubRelease[]): SiteData {
-  const shown = releases
+/** 正式な版(先行版は入れない)を、新しい順に */
+function officialReleases(releases: readonly GitHubRelease[]): GitHubRelease[] {
+  return releases
     .filter((release) => isAppRelease(release) && !release.prerelease && release.published_at !== null)
     .sort((a, b) => Date.parse(b.published_at!) - Date.parse(a.published_at!))
-    .slice(0, SHOWN_RELEASES)
+}
+
+export function buildSiteData(releases: readonly GitHubRelease[]): SiteData {
+  const shown = officialReleases(releases).slice(0, SHOWN_RELEASES)
   return { downloads: countDownloads(releases), releases: shown.map(toRelease) }
+}
+
+export function buildDownloads(releases: readonly GitHubRelease[]): Downloads {
+  return officialReleases(releases).map((release) => ({
+    version: release.tag_name.slice(1),
+    files: Object.fromEntries(
+      FORMATS.flatMap(({ pattern, path }) => {
+        const asset = release.assets.find(({ name }) => pattern.test(name))
+        return path && asset ? [[path, asset.browser_download_url]] : []
+      }),
+    ),
+  }))
+}
+
+/**
+ * /download/windows(最新)か /download/0.5.2/windows の行き先。なければ null。
+ * 最新は、そのファイルがある版のうちで選ぶ(公開してすぐの、ファイルがまだそろっていない版を避ける)
+ */
+export function findDownload(downloads: Downloads, pathname: string): string | null {
+  const match = /^\/download\/(?:([^/]+)\/)?([^/]+)$/.exec(pathname)
+  if (!match) return null
+  const [, version, path] = match
+  const release = downloads.find(
+    (item) => Object.hasOwn(item.files, path!) && (version === undefined || item.version === version),
+  )
+  return release?.files[path!] ?? null
 }

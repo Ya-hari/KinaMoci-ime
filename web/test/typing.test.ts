@@ -64,6 +64,10 @@ describe('結果', () => {
   test('くせと、キーごとの数', () => {
     expect(describeHabit(mistakes)).toEqual(['「e」と「g」を', 'よく入れ替える'])
     expect(describeHabit([])).toBeNull()
+    const habit = (reading: string, typed: string) => describeHabit(run(reading, typed).mistakes)?.join('')
+    expect(habit('かさ', 'kssa')).toBe('「a」と「s」をよく押し間違える')
+    expect(habit('かさ', 'asa')).toBe('「k」をよく抜かす')
+    expect(habit('かさ', 'kasxa')).toBe('「x」をよく余計に打つ')
     const counts = countByKey(mistakes)
     expect([...counts]).toEqual([['e', 2], ['g', 2], ['u', 1]])
     expect(describeMap(counts)).toBe('キーボードの図。e と g がいちばん濃く、u がその次に濃い')

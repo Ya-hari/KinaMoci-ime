@@ -1,4 +1,4 @@
-import { buildSiteData, REPOSITORY, type GitHubRelease } from '../shared/releases'
+import { buildDownloads, buildSiteData, findDownload, REPOSITORY, REPOSITORY_URL, type GitHubRelease } from '../shared/releases'
 
 interface Env {
   ASSETS: Fetcher
@@ -8,6 +8,7 @@ interface Env {
 }
 
 const DATA_KEY = 'releases'
+const DOWNLOADS_KEY = 'downloads'
 const LOCK_KEY = 'refreshing'
 const PAGE_SIZE = 100
 
@@ -34,7 +35,10 @@ async function fetchReleases(env: Env): Promise<GitHubRelease[]> {
 
 /** 読めなかったときは例外になり、前に保存したものが残る */
 async function refresh(env: Env): Promise<void> {
-  await env.SITE_DATA.put(DATA_KEY, JSON.stringify(buildSiteData(await fetchReleases(env))))
+  const releases = await fetchReleases(env)
+  // 行き先を先に保存する(トップに出たカードの URL が、まだ引けないときがないように)
+  await env.SITE_DATA.put(DOWNLOADS_KEY, JSON.stringify(buildDownloads(releases)))
+  await env.SITE_DATA.put(DATA_KEY, JSON.stringify(buildSiteData(releases)))
 }
 
 /** 公開してすぐ、最初の Cron が動く前だけ使う。続けて見られても、読みに行くのは 1 分に 1 回 */
@@ -44,9 +48,25 @@ async function refreshOnce(env: Env): Promise<void> {
   await refresh(env)
 }
 
+/** 短い URL から、GitHub のリリースのファイルそのものへ飛ばす。回数は GitHub が数える */
+async function download(request: Request, env: Env): Promise<Response> {
+  let saved = await env.SITE_DATA.get(DOWNLOADS_KEY)
+  if (saved === null) {
+    await refreshOnce(env).catch(() => {})
+    saved = await env.SITE_DATA.get(DOWNLOADS_KEY)
+  }
+  // 行き先をまだ知らないときは、GitHub のページで選んでもらう
+  const target = saved === null ? `${REPOSITORY_URL}/releases/latest` : findDownload(JSON.parse(saved), new URL(request.url).pathname)
+  if (target === null) return env.ASSETS.fetch(request) // 404 のページ
+  return new Response(null, { status: 302, headers: { location: target, 'cache-control': 'no-store' } })
+}
+
 export default {
-  // トップだけがここに来る(wrangler.jsonc の run_worker_first)。保存してある情報を HTML に入れて返す
+  // トップと /download/ だけがここに来る(cloudflare.config.ts の runWorkerFirst)
   async fetch(request, env, ctx) {
+    if (new URL(request.url).pathname.startsWith('/download/')) return download(request, env)
+
+    // トップ。保存してある情報を HTML に入れて返す
     // HTML が同じでも中の情報は変わるので、「変わっていない(304)」を返さないようにする
     const headers = new Headers(request.headers)
     headers.delete('if-none-match')

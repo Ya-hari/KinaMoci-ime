@@ -9,7 +9,8 @@ import { TypingDemo } from '../components/TypingDemo'
 import { usePress } from '../components/usePress'
 import styles from './Top.module.css'
 
-const DOWNLOAD_URL = `${REPOSITORY_URL}/releases/latest`
+/** 最新の setup.exe。worker/index.ts が GitHub のファイルへ飛ばす */
+const DOWNLOAD_URL = '/download/windows'
 
 /** worker/index.ts が HTML に入れた、リリースの情報。まだないとき(公開してすぐなど)は null */
 const data: SiteData | null = JSON.parse(document.getElementById('site-data')?.textContent || 'null')

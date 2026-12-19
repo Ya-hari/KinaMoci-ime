@@ -58,11 +58,11 @@ function describe(mistake: Mistake): [string, [string, string]] {
       const pair = [mistake.expected, mistake.typed].sort().join('')
       return [`swap:${pair}`, [`「${mistake.expected}」と「${mistake.typed}」を`, 'よく入れ替える']]
     }
-    case 'wrong':
-      return [
-        `wrong:${mistake.expected}${mistake.typed}`,
-        [`「${mistake.expected}」を「${mistake.typed}」と`, 'よく押し間違える'],
-      ]
+    case 'wrong': {
+      // 文に向きがないので、a を s と打ったときも、s を a と打ったときも、同じくせとして数える
+      const pair = [mistake.expected, mistake.typed].sort().join('')
+      return [`wrong:${pair}`, [`「${mistake.expected}」と「${mistake.typed}」を`, 'よく押し間違える']]
+    }
     case 'missed':
       return [`missed:${mistake.expected}`, [`「${mistake.expected}」を`, 'よく抜かす']]
     case 'extra':

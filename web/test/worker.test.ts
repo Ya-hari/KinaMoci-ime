@@ -14,7 +14,7 @@ const release = (tag: string) => ({
   published_at: '2026-12-18T00:00:00Z',
   html_url: 'https://example.com',
   body: '</script><script>alert(1)</script>',
-  assets: [{ name: `KinaMoci-${tag.slice(1)}-setup.exe`, size: 1, download_count: 1, browser_download_url: 'https://example.com' }],
+  assets: [{ name: `KinaMoci-${tag.slice(1)}-setup.exe`, size: 1, download_count: 1, browser_download_url: `https://example.com/${tag}.exe` }],
 })
 
 /** Cloudflare の代わりの、最小限の環境 */
@@ -35,6 +35,7 @@ function setup(github: (url: string) => Response) {
     ASSETS: {
       fetch: async (request: Request) => {
         assetRequests.push(request)
+        if (new URL(request.url).pathname !== '/') return new Response('', { status: 404 })
         return new Response('<script type="application/json" id="site-data"></script>', {
           headers: { 'content-type': 'text/html; charset=utf-8', etag: '"a"' },
         })
@@ -49,8 +50,8 @@ function setup(github: (url: string) => Response) {
     store,
     requested,
     assetRequests,
-    open: async () => {
-      const request = new Request('https://example.com/', { headers: { 'if-none-match': '"a"' } })
+    open: async (path = '/') => {
+      const request = new Request(`https://example.com${path}`, { headers: { 'if-none-match': '"a"' } })
       const response = await run.fetch(request, env, { waitUntil: (promise: Promise<unknown>) => waiting.push(promise) })
       await Promise.allSettled(waiting)
       return response
@@ -86,4 +87,24 @@ test('まだ情報がないときも表示でき、読みに行くのは続け�
   expect((await site.open()).status).toBe(200)
   await site.open()
   expect(site.requested).toHaveLength(1)
+})
+
+test('短い URL は、保存した行き先へ 302 で飛ばす', async () => {
+  const site = setup(() => Response.json([release('v0.2.0')]))
+  await site.cron()
+  for (const path of ['/download/windows', '/download/0.2.0/windows']) {
+    const response = await site.open(path)
+    expect([response.status, response.headers.get('location')]).toEqual([302, 'https://example.com/v0.2.0.exe'])
+  }
+  expect((await site.open('/download/9.9.9/windows')).status).toBe(404)
+  expect(site.requested).toHaveLength(1)
+})
+
+test('まだ情報がないときの短い URL は、その場で読み、読めなければリリースのページへ飛ばす', async () => {
+  const location = async (github: () => Response) =>
+    (await setup(github).open('/download/windows')).headers.get('location')
+  expect(await location(() => Response.json([release('v0.2.0')]))).toBe('https://example.com/v0.2.0.exe')
+  expect(await location(() => new Response('', { status: 403 }))).toBe(
+    'https://github.com/Ya-hari/KinaMoci-ime/releases/latest',
+  )
 })

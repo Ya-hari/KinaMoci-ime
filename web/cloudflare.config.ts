@@ -10,8 +10,8 @@ export default defineConfig({
     workersDev: false,
     previewUrls: false,
     assets: {
-      // トップだけ Worker を通す(リリースの情報を HTML に入れるため)。ほかは静的なファイルのまま配る
-      runWorkerFirst: ['/'],
+      // トップ(リリースの情報を HTML に入れる)と、ダウンロードの短い URL だけ Worker を通す。ほかは静的なファイルのまま配る
+      runWorkerFirst: ['/', '/download/*'],
       htmlHandling: 'auto-trailing-slash',
       notFoundHandling: '404-page',
     },
