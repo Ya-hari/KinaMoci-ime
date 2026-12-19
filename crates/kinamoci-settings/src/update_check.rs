@@ -1,0 +1,328 @@
+//! 更新の確かめの入り口(画面を出さない)。決まりは docs/update.md。
+//!
+//! - `--check-update`: サインインのときに動く(インストーラーが Run に登録する)。
+//!   本人の `HKCU\Software\KinaMoci` の `UpdateCheck` が 0 なら、つながずに終わる。
+//!   新しい版があれば、打っている最中が終わるのを待ってから、Windows の通知で知らせる
+//! - `--link <リンク>`: 通知のボタン(`kinamoci:open?v=…`・`kinamoci:later?v=…`)。
+//!   リンクはどのアプリからも開けるので、1 つ目の引数が `--link` のときだけ受け付け、2 つ目だけを読む
+
+use std::ffi::OsString;
+use std::path::PathBuf;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use kinamoci_update::{Channel, Link, RELEASES_PAGE, Version};
+
+/// 通知に出すアプリの ID(インストーラーが `AppUserModelId\Ya-hari.KinaMoci` に名前とアイコンを登録する)
+#[cfg_attr(not(windows), allow(dead_code))]
+const APP_ID: &str = "Ya-hari.KinaMoci";
+
+/// キーボードとマウスが、これだけ止まっていたら「打っている最中ではない」とみなす
+#[cfg_attr(not(windows), allow(dead_code))]
+const IDLE_FOR: Duration = Duration::from_secs(10);
+/// 打っている最中が、これより長く続いたら、今回は知らせない(次のサインインで、また知らせる)
+#[cfg_attr(not(windows), allow(dead_code))]
+const WAIT_AT_MOST: Duration = Duration::from_secs(30 * 60);
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Request {
+    CheckUpdate,
+    /// 読めたリンク。決まりの外のものは `Ignore`
+    Link(Link),
+    /// `--link` だったが、読めないリンク。何もしない
+    Ignore,
+}
+
+/// 引数を読む。どちらも 1 つ目の引数のときだけ。ほかの引数(`--uninstall` など)より先に調べる
+pub fn from_args(mut args: impl Iterator<Item = OsString>) -> Option<Request> {
+    let first = args.next()?;
+    if first == "--check-update" {
+        return Some(Request::CheckUpdate);
+    }
+    if first == "--link" {
+        // 2 つ目だけを読み、残りは捨てる
+        let link = args.next().and_then(|a| a.into_string().ok());
+        return Some(
+            link.as_deref()
+                .and_then(kinamoci_update::parse_link)
+                .map_or(Request::Ignore, Request::Link),
+        );
+    }
+    None
+}
+
+pub fn run(request: Request) {
+    match request {
+        Request::CheckUpdate => check_update(),
+        Request::Link(Link::Open(version)) => open_release_page(version.as_ref()),
+        Request::Link(Link::Later(version)) => {
+            let Some(path) = state_path() else { return };
+            let mut state = kinamoci_update::State::load(&path);
+            state.snooze(&version);
+            let _ = state.save(&path);
+        }
+        Request::Ignore => {}
+    }
+}
+
+/// `%LOCALAPPDATA%\KinaMoci\update-state.json`
+fn state_path() -> Option<PathBuf> {
+    std::env::var_os("LOCALAPPDATA").map(|dir| {
+        PathBuf::from(dir)
+            .join("KinaMoci")
+            .join("update-state.json")
+    })
+}
+
+/// 設定の `update.channel`。ない・読めないときは Stable
+fn channel() -> Channel {
+    kinamoci_ipc::settings::default_path()
+        .and_then(|path| std::fs::read_to_string(path).ok())
+        .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+        .and_then(|root| {
+            root.get("update")?
+                .get("channel")?
+                .as_str()
+                .and_then(Channel::parse)
+        })
+        .unwrap_or_default()
+}
+
+/// リリースのページ。版が分かれば、その版のページ(版は `parse_link` で確かめた semver)
+fn release_page(version: Option<&Version>) -> String {
+    match version {
+        Some(v) => format!("{RELEASES_PAGE}/tag/v{v}"),
+        None => RELEASES_PAGE.to_owned(),
+    }
+}
+
+/// 「開く」。今は、リリースのページを既定のブラウザで開く(設定画面の「更新」のページは、これから)
+fn open_release_page(version: Option<&Version>) {
+    let _ = std::process::Command::new("explorer.exe")
+        .arg(release_page(version))
+        .spawn();
+}
+
+fn check_update() {
+    if !platform::update_check_enabled() {
+        return;
+    }
+    let Some(path) = state_path() else { return };
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    let current = kinamoci_update::current_version();
+    let channel = channel();
+    let _ = kinamoci_update::background::run(
+        &path,
+        now,
+        || kinamoci_update::check(&current, channel),
+        |c| platform::wait_until_idle() && platform::notify(&c.version),
+    );
+}
+
+/// 通知の中身(XML)。版は semver なので記号は `.`・`-`・`+` だけだが、念のため直す
+#[cfg_attr(not(windows), allow(dead_code))]
+fn toast_xml(version: &Version) -> String {
+    let v = escape(&version.to_string());
+    format!(
+        r#"<toast launch="kinamoci:open?v={v}" activationType="protocol">
+  <visual>
+    <binding template="ToastGeneric">
+      <text>KinaMoci {v} が出ました</text>
+      <text>「開く」で、変わったところを見られます。入れるのは、自分で入れたときだけです。</text>
+    </binding>
+  </visual>
+  <actions>
+    <action content="開く" activationType="protocol" arguments="kinamoci:open?v={v}"/>
+    <action content="あとで" activationType="protocol" arguments="kinamoci:later?v={v}"/>
+  </actions>
+</toast>"#
+    )
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+fn escape(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&apos;")
+}
+
+#[cfg(windows)]
+mod platform {
+    use std::time::{Duration, Instant};
+
+    use kinamoci_update::Version;
+    use windows::Data::Xml::Dom::XmlDocument;
+    use windows::UI::Notifications::{ToastNotification, ToastNotificationManager};
+    use windows::Win32::Foundation::ERROR_SUCCESS;
+    use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
+    use windows::Win32::System::SystemInformation::GetTickCount;
+    use windows::Win32::System::WinRT::{RO_INIT_MULTITHREADED, RoInitialize};
+    use windows::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
+    use windows::core::{HSTRING, w};
+
+    use super::{APP_ID, IDLE_FOR, WAIT_AT_MOST, toast_xml};
+
+    /// `HKCU\Software\KinaMoci` の `UpdateCheck`。値がない・読めないときは「確かめる」
+    pub fn update_check_enabled() -> bool {
+        let mut value = 0u32;
+        let mut size = std::mem::size_of::<u32>() as u32;
+        // SAFETY: 書き先は u32 1 つで、大きさも渡している
+        let status = unsafe {
+            RegGetValueW(
+                HKEY_CURRENT_USER,
+                w!("Software\\KinaMoci"),
+                w!("UpdateCheck"),
+                RRF_RT_REG_DWORD,
+                None,
+                Some((&raw mut value).cast()),
+                Some(&raw mut size),
+            )
+        };
+        status != ERROR_SUCCESS || value != 0
+    }
+
+    /// 最後にキーボードかマウスを使ってからの時間
+    fn idle_time() -> Option<Duration> {
+        let mut info = LASTINPUTINFO {
+            cbSize: std::mem::size_of::<LASTINPUTINFO>() as u32,
+            dwTime: 0,
+        };
+        // SAFETY: cbSize を入れた LASTINPUTINFO を渡す
+        if !unsafe { GetLastInputInfo(&mut info) }.as_bool() {
+            return None;
+        }
+        // SAFETY: 引数のない関数。どちらも 49.7 日で一周するので、差は wrapping で取る
+        let now = unsafe { GetTickCount() };
+        Some(Duration::from_millis(u64::from(
+            now.wrapping_sub(info.dwTime),
+        )))
+    }
+
+    /// 打っている最中が終わるまで待つ。長く続いたら `false`(今回は知らせない)
+    pub fn wait_until_idle() -> bool {
+        let start = Instant::now();
+        loop {
+            match idle_time() {
+                Some(idle) if idle >= IDLE_FOR => return true,
+                // 読めないときは待たない(通知はアプリの邪魔をしない形で出る)
+                None => return true,
+                Some(_) => {}
+            }
+            if start.elapsed() >= WAIT_AT_MOST {
+                return false;
+            }
+            std::thread::sleep(Duration::from_secs(2));
+        }
+    }
+
+    /// Windows の通知を出す。出せたら `true`
+    pub fn notify(version: &Version) -> bool {
+        show(version).is_ok()
+    }
+
+    fn show(version: &Version) -> windows::core::Result<()> {
+        // SAFETY: このスレッドで 1 回だけ。すでに初期化されていてもエラーで返るだけ
+        let _ = unsafe { RoInitialize(RO_INIT_MULTITHREADED) };
+        let doc = XmlDocument::new()?;
+        doc.LoadXml(&HSTRING::from(toast_xml(version)))?;
+        let toast = ToastNotification::CreateToastNotification(&doc)?;
+        ToastNotificationManager::CreateToastNotifierWithId(&HSTRING::from(APP_ID))?
+            .Show(&toast)?;
+        // 出し終える前にプロセスが終わらないように、少しだけ待つ(未確認: 待たなくても出るかもしれない)
+        std::thread::sleep(Duration::from_secs(2));
+        Ok(())
+    }
+}
+
+#[cfg(not(windows))]
+mod platform {
+    use kinamoci_update::Version;
+
+    /// Windows のほかでは、確かめない(更新は Windows のインストーラーだけ)
+    pub fn update_check_enabled() -> bool {
+        false
+    }
+
+    pub fn wait_until_idle() -> bool {
+        false
+    }
+
+    pub fn notify(_version: &Version) -> bool {
+        false
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn args(list: &[&str]) -> impl Iterator<Item = OsString> {
+        list.iter()
+            .map(OsString::from)
+            .collect::<Vec<_>>()
+            .into_iter()
+    }
+
+    fn v(s: &str) -> Version {
+        Version::parse(s).unwrap()
+    }
+
+    #[test]
+    fn 一つ目の引数のときだけ受け付ける() {
+        assert_eq!(
+            from_args(args(&["--check-update"])),
+            Some(Request::CheckUpdate)
+        );
+        assert_eq!(
+            from_args(args(&["--link", "kinamoci:later?v=0.6.0"])),
+            Some(Request::Link(Link::Later(v("0.6.0"))))
+        );
+        assert_eq!(
+            from_args(args(&["--page", "about", "--check-update"])),
+            None
+        );
+        assert_eq!(
+            from_args(args(&["--page", "x", "--link", "kinamoci:open"])),
+            None
+        );
+        assert_eq!(from_args(args(&[])), None);
+    }
+
+    #[test]
+    fn リンクは二つ目だけを読み残りは捨てる() {
+        // 引用符で引数を足されても、`--uninstall` などには進まない
+        assert_eq!(
+            from_args(args(&["--link", "kinamoci:open", "--uninstall", "all"])),
+            Some(Request::Link(Link::Open(None)))
+        );
+        assert_eq!(
+            from_args(args(&["--link", "kinamoci:install?v=0.6.0"])),
+            Some(Request::Ignore)
+        );
+        assert_eq!(from_args(args(&["--link"])), Some(Request::Ignore));
+    }
+
+    #[test]
+    fn リリースのページ() {
+        assert_eq!(
+            release_page(Some(&v("0.6.0-beta.1"))),
+            format!("{RELEASES_PAGE}/tag/v0.6.0-beta.1")
+        );
+        assert_eq!(release_page(None), RELEASES_PAGE);
+    }
+
+    #[test]
+    fn 通知の中身() {
+        let xml = toast_xml(&v("0.6.0"));
+        assert!(xml.contains(r#"arguments="kinamoci:open?v=0.6.0""#));
+        assert!(xml.contains(r#"arguments="kinamoci:later?v=0.6.0""#));
+        // 中身から読み直せるリンクだけを使う
+        for link in ["kinamoci:open?v=0.6.0", "kinamoci:later?v=0.6.0"] {
+            assert!(kinamoci_update::parse_link(link).is_some());
+        }
+        assert_eq!(escape(r#"<a&"'>"#), "&lt;a&amp;&quot;&apos;&gt;");
+    }
+}
