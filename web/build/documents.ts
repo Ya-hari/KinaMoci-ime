@@ -106,6 +106,11 @@ function loadPrivacy(): PrivacyContent | null {
   }
 }
 
+/** 文書のページと、更新情報に出てきそうな字。フォントを絞るときに使う */
+export function documentCharacters(): string {
+  return JSON.stringify([loadGuide(), loadPrivacy()]) + readFileSync(resolve(ROOT, 'CHANGELOG.md'), 'utf8')
+}
+
 /** virtual:guide と virtual:privacy で、リポジトリの Markdown をページに渡す */
 export function documents(): Plugin {
   const loaders: Record<string, () => unknown> = {
