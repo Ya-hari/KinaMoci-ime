@@ -24,10 +24,10 @@ use windows::Win32::Foundation::{
 use windows::Win32::Graphics::Gdi::{
     AC_SRC_ALPHA, AC_SRC_OVER, ANTIALIASED_QUALITY, BI_RGB, BITMAPINFO, BITMAPINFOHEADER,
     BLENDFUNCTION, CreateCompatibleDC, CreateDIBSection, CreateFontIndirectW, DEFAULT_CHARSET,
-    DIB_RGB_COLORS, DeleteDC, DeleteObject, ETO_OPTIONS, ExtTextOutW, GetDC, GetMonitorInfoW,
-    GetTextExtentPoint32W, GetTextMetricsW, HDC, HFONT, LOGFONTW, MONITOR_DEFAULTTONEAREST,
-    MONITORINFO, MonitorFromRect, ReleaseDC, SelectObject, SetBkMode, SetTextAlign, SetTextColor,
-    TA_LEFT, TA_RIGHT, TA_TOP, TEXTMETRICW, TRANSPARENT,
+    DIB_RGB_COLORS, DeleteDC, DeleteObject, ETO_OPTIONS, ExtTextOutW, GdiFlush, GetDC,
+    GetMonitorInfoW, GetTextExtentPoint32W, GetTextMetricsW, HBITMAP, HDC, HFONT, HGDIOBJ,
+    LOGFONTW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromRect, ReleaseDC, SelectObject,
+    SetBkMode, SetTextAlign, SetTextColor, TA_LEFT, TA_RIGHT, TA_TOP, TEXTMETRICW, TRANSPARENT,
 };
 use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
@@ -486,6 +486,82 @@ pub struct CandidateWindow {
     note: Option<&'static str>,
 }
 
+/// DC に選んだ、32 ビットの画像。GDI も同じ画素に描くので、画素の参照(`&mut [u32]`)は作らず、写して読み書きする。
+/// 手放すと、DC から外して消す(途中で失敗しても、残らない)。
+struct Canvas {
+    dc: HDC,
+    bitmap: HBITMAP,
+    /// 前に DC に選んであったもの
+    old: HGDIOBJ,
+    bits: *mut u32,
+    /// 画素の数
+    count: usize,
+}
+
+impl Canvas {
+    /// `dc` に選んだ、`width` × `height` の画像を作る。`dc` は、この画像より長く生きていること。
+    fn new(dc: HDC, width: i32, height: i32) -> Result<Canvas, &'static str> {
+        let info = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: width,
+                // 負なら、上の行から並ぶ
+                biHeight: -height,
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: BI_RGB.0,
+                ..BITMAPINFOHEADER::default()
+            },
+            ..BITMAPINFO::default()
+        };
+        let mut bits: *mut c_void = std::ptr::null_mut();
+        // SAFETY: `info` は有効。`bits` に、画像の画素の場所が入る
+        let bitmap =
+            unsafe { CreateDIBSection(Some(dc), &info, DIB_RGB_COLORS, &mut bits, None, 0) }
+                .map_err(|_| "could not create the bitmap")?;
+        if bits.is_null() {
+            // SAFETY: 上で作ったビットマップ(どの DC にも選んでいない)
+            let _ = unsafe { DeleteObject(bitmap.into()) };
+            return Err("the bitmap has no pixels");
+        }
+        // SAFETY: `dc` と `bitmap` は有効。`drop` で戻す
+        let old = unsafe { SelectObject(dc, bitmap.into()) };
+        Ok(Canvas {
+            dc,
+            bitmap,
+            old,
+            bits: bits.cast(),
+            count: (width * height) as usize,
+        })
+    }
+
+    fn write(&mut self, pixels: &[u32]) {
+        assert_eq!(pixels.len(), self.count);
+        // SAFETY: 溜まっている描画を、先に終わらせるだけ
+        let _ = unsafe { GdiFlush() };
+        // SAFETY: `bits` は、`count` 個の画素の場所(`new` で作った DIB)。`pixels` とは重ならない
+        unsafe { std::ptr::copy_nonoverlapping(pixels.as_ptr(), self.bits, self.count) };
+    }
+
+    fn read(&self, pixels: &mut [u32]) {
+        assert_eq!(pixels.len(), self.count);
+        // SAFETY: 描いた文字が、画素に入るのを待つ(GDI は、描画を溜めることがある)
+        let _ = unsafe { GdiFlush() };
+        // SAFETY: `write` と同じ
+        unsafe { std::ptr::copy_nonoverlapping(self.bits, pixels.as_mut_ptr(), self.count) };
+    }
+}
+
+impl Drop for Canvas {
+    fn drop(&mut self) {
+        // SAFETY: 前のものに戻して、どの DC にも選んでいないビットマップを消す
+        unsafe {
+            SelectObject(self.dc, self.old);
+            let _ = DeleteObject(self.bitmap.into());
+        }
+    }
+}
+
 /// 縁と影が同じになる条件。
 #[derive(PartialEq)]
 struct FrameKey {
@@ -650,131 +726,100 @@ impl CandidateWindow {
         anchor: Option<Rect>,
     ) -> Result<(), &'static str> {
         let (width, height) = (geometry.width, geometry.height);
-        let info = BITMAPINFO {
-            bmiHeader: BITMAPINFOHEADER {
-                biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
-                biWidth: width,
-                // 負なら、上の行から並ぶ
-                biHeight: -height,
-                biPlanes: 1,
-                biBitCount: 32,
-                biCompression: BI_RGB.0,
-                ..BITMAPINFOHEADER::default()
-            },
-            ..BITMAPINFO::default()
+        let mut canvas = Canvas::new(memory, width, height)?;
+        canvas.write(&surface.pixels);
+        draw_texts(memory, &self.fonts, m, p, lines, rows, footer, geometry);
+        // 文字を描いた画素を読み戻す(GDI は、透明度の欄を壊すので、色だけを使う)
+        canvas.read(&mut surface.pixels);
+        for pixel in &mut surface.pixels {
+            *pixel &= 0x00FF_FFFF;
+        }
+        let shadow = Shadow {
+            color: p.shadow,
+            opacity: p.shadow_opacity,
+            blur: m.shadow_blur as f32,
+            dy: m.shadow_dy as f32,
         };
-        let mut bits: *mut c_void = std::ptr::null_mut();
-        // SAFETY: `info` は有効。`bits` に、画像の画素の場所が入る
-        let bitmap =
-            unsafe { CreateDIBSection(Some(memory), &info, DIB_RGB_COLORS, &mut bits, None, 0) }
-                .map_err(|_| "could not create the bitmap")?;
-        let count = (width * height) as usize;
-        let outcome = (|| {
-            if bits.is_null() {
-                return Err("the bitmap has no pixels");
-            }
-            // SAFETY: `bits` は、`width * height` 個の 32 ビットの画素の場所(上で作った DIB)。
-            // このスレッドだけが、`bitmap` を DC から外すまで触る
-            let pixels = unsafe { std::slice::from_raw_parts_mut(bits.cast::<u32>(), count) };
-            pixels.copy_from_slice(&surface.pixels);
-            // SAFETY: 下地を描いたビットマップを DC に選ぶ。下で戻す
-            let old = unsafe { SelectObject(memory, bitmap.into()) };
-            draw_texts(memory, &self.fonts, m, p, lines, rows, footer, geometry);
-            // 文字を描いた画素を読み戻す(GDI は、透明度の欄を壊すので、色だけを使う)
-            for (to, from) in surface.pixels.iter_mut().zip(pixels.iter()) {
-                *to = from & 0x00FF_FFFF;
-            }
-            let shadow = Shadow {
-                color: p.shadow,
-                opacity: p.shadow_opacity,
-                blur: m.shadow_blur as f32,
-                dy: m.shadow_dy as f32,
-            };
-            let key = FrameKey {
-                size: (surface.width, surface.height),
-                body: geometry.body,
-                radius: m.radius,
-                border_width: m.border,
-                border: p.border,
-                background: p.background,
+        let key = FrameKey {
+            size: (surface.width, surface.height),
+            body: geometry.body,
+            radius: m.radius,
+            border_width: m.border,
+            border: p.border,
+            background: p.background,
+            shadow,
+        };
+        if self.frame.as_ref().is_none_or(|(k, _)| *k != key) {
+            let frame = candidate_paint::frame(
+                surface.width,
+                surface.height,
+                key.body,
+                key.radius,
+                key.border,
+                key.border_width,
+                key.background,
                 shadow,
-            };
-            if self.frame.as_ref().is_none_or(|(k, _)| *k != key) {
-                let frame = candidate_paint::frame(
-                    surface.width,
-                    surface.height,
-                    key.body,
-                    key.radius,
-                    key.border,
-                    key.border_width,
-                    key.background,
-                    shadow,
-                );
-                self.frame = Some((key, frame));
+            );
+            self.frame = Some((key, frame));
+        }
+        let finished = match &self.frame {
+            Some((_, frame)) => candidate_paint::compose(frame, surface),
+            None => return Err("no frame"),
+        };
+        canvas.write(&finished);
+        let size = SIZE {
+            cx: width,
+            cy: height,
+        };
+        let source = POINT { x: 0, y: 0 };
+        let blend = BLENDFUNCTION {
+            BlendOp: AC_SRC_OVER as u8,
+            BlendFlags: 0,
+            SourceConstantAlpha: 255,
+            AlphaFormat: AC_SRC_ALPHA as u8,
+        };
+        let destination = anchor.map(|anchor| {
+            let (x, y) = candidate_layout::place(
+                anchor,
+                geometry.body.w,
+                geometry.body.h,
+                work_area(anchor),
+            );
+            // 影の余白の分だけ、外へ
+            POINT {
+                x: x - m.margin,
+                y: y - m.margin,
             }
-            let finished = match &self.frame {
-                Some((_, frame)) => candidate_paint::compose(frame, surface),
-                None => return Err("no frame"),
-            };
-            pixels.copy_from_slice(&finished);
-            let size = SIZE {
-                cx: width,
-                cy: height,
-            };
-            let source = POINT { x: 0, y: 0 };
-            let blend = BLENDFUNCTION {
-                BlendOp: AC_SRC_OVER as u8,
-                BlendFlags: 0,
-                SourceConstantAlpha: 255,
-                AlphaFormat: AC_SRC_ALPHA as u8,
-            };
-            let destination = anchor.map(|anchor| {
-                let (x, y) = candidate_layout::place(
-                    anchor,
-                    geometry.body.w,
-                    geometry.body.h,
-                    work_area(anchor),
-                );
-                // 影の余白の分だけ、外へ
-                POINT {
-                    x: x - m.margin,
-                    y: y - m.margin,
-                }
-            });
-            // SAFETY: 自分の窓に、画像を渡す。引数は、どれもこの呼び出しの間、有効
-            let updated = unsafe {
-                UpdateLayeredWindow(
-                    hwnd,
-                    Some(screen),
-                    destination.as_ref().map(std::ptr::from_ref),
-                    Some(&size),
-                    Some(memory),
-                    Some(&source),
-                    COLORREF(0),
-                    Some(&blend),
-                    ULW_ALPHA,
-                )
-            };
-            // SAFETY: ビットマップを DC から外す
-            unsafe { SelectObject(memory, old) };
-            updated.map_err(|_| "could not update the window")?;
-            // SAFETY: 自分の窓を、フォーカスを取らずに出す(位置と大きさは、そのまま)
-            unsafe {
-                SetWindowPos(
-                    hwnd,
-                    Some(HWND_TOPMOST),
-                    0,
-                    0,
-                    0,
-                    0,
-                    SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW,
-                )
-            }
-            .map_err(|_| "could not show the window")
-        })();
-        // SAFETY: 上で作ったビットマップ(どの DC にも選んでいない)
-        let _ = unsafe { DeleteObject(bitmap.into()) };
-        outcome
+        });
+        // SAFETY: 自分の窓に、画像を渡す。引数は、どれもこの呼び出しの間、有効
+        let updated = unsafe {
+            UpdateLayeredWindow(
+                hwnd,
+                Some(screen),
+                destination.as_ref().map(std::ptr::from_ref),
+                Some(&size),
+                Some(memory),
+                Some(&source),
+                COLORREF(0),
+                Some(&blend),
+                ULW_ALPHA,
+            )
+        };
+        drop(canvas);
+        updated.map_err(|_| "could not update the window")?;
+        // SAFETY: 自分の窓を、フォーカスを取らずに出す(位置と大きさは、そのまま)
+        unsafe {
+            SetWindowPos(
+                hwnd,
+                Some(HWND_TOPMOST),
+                0,
+                0,
+                0,
+                0,
+                SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW,
+            )
+        }
+        .map_err(|_| "could not show the window")
     }
 
     pub fn hide(&mut self) {
