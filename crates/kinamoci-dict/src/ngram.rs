@@ -288,12 +288,18 @@ impl NgramModel {
             .map_err(|_| DictError::format("VOCB が UTF-8 ではありません"))?;
         let mut vocab = HashMap::new();
         let mut count = 0;
+        // 数が合わない・多すぎるファイルは、表を作りきる前に断る(壊れたファイルで、メモリを使いすぎないように)
+        let mismatch = || DictError::format("UNIG の長さが語彙の数と合いません");
+        let limit = (unigrams.len() / 8).min(MAX_VOCAB);
         for (id, word) in vocab_text.split('\n').enumerate() {
+            if count == limit {
+                return Err(mismatch());
+            }
             vocab.insert(Box::from(word), id as u32);
             count += 1;
         }
-        if unigrams.len() != count * 8 || count > MAX_VOCAB {
-            return Err(DictError::format("UNIG の長さが語彙の数と合いません"));
+        if unigrams.len() != count * 8 {
+            return Err(mismatch());
         }
         for range in [&bigrams, &contexts, &trigrams] {
             if range.len() % ENTRY_SIZE != 0 {
@@ -580,6 +586,20 @@ mod tests {
         let total = m.sentence_log10(&[UNK]);
         let class = m.prob(BOS, BOS, UNK).log10() + m.prob(BOS, UNK, EOS).log10();
         assert!((total - (class - 1.0)).abs() < 1e-9);
+    }
+
+    #[test]
+    fn rejects_a_vocabulary_that_does_not_match_the_unigrams() {
+        let build = |change: fn(&mut Vec<String>)| {
+            let vocab = ["<unk>", "<s>", "</s>", "今日\tきょう"].map(String::from);
+            let mut b = NgramBuilder::new(vocab.to_vec()).unwrap();
+            b.set_unk_types(1);
+            change(&mut b.vocab);
+            NgramModel::from_bytes(b.build().unwrap())
+        };
+        assert!(build(|_| {}).is_ok());
+        assert!(build(|v| v.push("は\tは".into())).is_err());
+        assert!(build(|v| drop(v.pop())).is_err());
     }
 
     #[test]

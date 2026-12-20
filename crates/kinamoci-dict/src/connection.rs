@@ -192,19 +192,20 @@ impl ConnectionBuilder {
 }
 
 /// `1-4,7` のような ID の書き方を、ID の一覧にする。読めなければ `None`。
+/// ID は `u16` に入る数だけ。大きすぎる範囲は、一覧を作る前に断る(メモリを使い切らないように)。
 fn parse_ids(text: &str) -> Option<Vec<usize>> {
     let mut ids = Vec::new();
     for part in text.split(',') {
-        match part.split_once('-') {
-            Some((from, to)) => {
-                let (from, to): (usize, usize) = (from.parse().ok()?, to.parse().ok()?);
-                if from > to {
-                    return None;
-                }
-                // `a..=b` は b を含む範囲
-                ids.extend(from..=to);
-            }
-            None => ids.push(part.parse().ok()?),
+        let (from, to) = part.split_once('-').unwrap_or((part, part));
+        let (from, to): (u16, u16) = (from.parse().ok()?, to.parse().ok()?);
+        if from > to {
+            return None;
+        }
+        // `a..=b` は b を含む範囲
+        ids.extend((from..=to).map(usize::from));
+        // 同じ範囲を何度も並べたもの
+        if ids.len() > usize::from(u16::MAX) + 1 {
+            return None;
         }
     }
     Some(ids)
@@ -420,6 +421,11 @@ mod tests {
         assert!(ConnectionBuilder::from_text("pos\t0\tA\ncost\t0\t0\tx\n").is_err());
         assert!(ConnectionBuilder::from_text("pos\t0\tA\ncost\t0-x\t0\t1\n").is_err());
         assert!(ConnectionBuilder::from_text("what\n").is_err());
+        // 大きすぎる範囲は、一覧を作らずに断る
+        for ids in ["0-18446744073709551615", "0-4294967295", "0-65535,0-65535"] {
+            let text = format!("pos\t0\tA\ncost\t{ids}\t0\t1\n");
+            assert!(ConnectionBuilder::from_text(&text).is_err(), "{ids}");
+        }
     }
 
     #[test]
