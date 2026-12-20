@@ -6,7 +6,6 @@
 //! 出せなくても、入力は続ける(失敗は、ログに書くだけ)。
 
 use std::cell::{Cell, RefCell};
-use std::sync::atomic::Ordering;
 
 use kinamoci_core::session::Mode;
 use windows::Win32::Foundation::{E_INVALIDARG, E_NOTIMPL, E_POINTER, POINT, RECT};
@@ -19,7 +18,7 @@ use windows::Win32::UI::TextServices::{
 use windows::Win32::UI::WindowsAndMessaging::HICON;
 use windows::core::{BOOL, BSTR, ComObject, GUID, IUnknown, Interface, Ref, Result, implement};
 
-use crate::com::{OBJECT_COUNT, call, guarded};
+use crate::com::{KeepLoaded, call, guarded};
 use crate::guids::CLSID_KINAMOCI;
 use crate::log::log;
 use crate::mode_icon;
@@ -57,12 +56,7 @@ pub struct ModeButton {
     /// 表示が変わったことを知らせる先(言語バー)
     sink: RefCell<Option<ITfLangBarItemSink>>,
     mode: Cell<Mode>,
-}
-
-impl Drop for ModeButton {
-    fn drop(&mut self) {
-        OBJECT_COUNT.fetch_sub(1, Ordering::SeqCst);
-    }
+    _keep: KeepLoaded,
 }
 
 /// 項目を作って、言語バーに足す。
@@ -72,11 +66,11 @@ pub fn add(
     mode: Mode,
 ) -> Result<ComObject<ModeButton>> {
     let manager: ITfLangBarItemMgr = thread_mgr.cast()?;
-    OBJECT_COUNT.fetch_add(1, Ordering::SeqCst);
     let button = ComObject::new(ModeButton {
         service: RefCell::new(Some(service)),
         sink: RefCell::new(None),
         mode: Cell::new(mode),
+        _keep: KeepLoaded::new(),
     });
     let item: ITfLangBarItemButton = button.to_interface();
     if let Err(e) = call!(manager.AddItem(&item)) {
@@ -131,6 +125,9 @@ impl ModeButton {
 impl ITfLangBarItem_Impl for ModeButton_Impl {
     fn GetInfo(&self, pinfo: *mut TF_LANGBARITEMINFO) -> Result<()> {
         guarded("GetInfo", || {
+            if pinfo.is_null() {
+                return Err(E_POINTER.into());
+            }
             let mut info = TF_LANGBARITEMINFO {
                 clsidService: CLSID_KINAMOCI,
                 guidItem: GUID_LBI_INPUTMODE,
@@ -147,9 +144,9 @@ impl ITfLangBarItem_Impl for ModeButton_Impl {
             {
                 *to = from;
             }
-            // SAFETY: 言語バーが渡す書き込み先。null なら `None`
-            let out = unsafe { pinfo.as_mut() }.ok_or(E_POINTER)?;
-            *out = info;
+            // SAFETY: 言語バーが渡す書き込み先。null でない(上で確かめた)。
+            // 中身は未初期化かもしれないので、参照を作らずに書く
+            unsafe { pinfo.write(info) };
             Ok(())
         })
     }
@@ -233,8 +230,12 @@ impl ITfSource_Impl for ModeButton_Impl {
 
     fn UnadviseSink(&self, dwcookie: u32) -> Result<()> {
         guarded("UnadviseSink", || {
+            // 番号が違うときは、通知先に触らない
+            if dwcookie != SINK_COOKIE {
+                return Err(CONNECT_E_NOCONNECTION.into());
+            }
             let sink = self.sink.try_borrow_mut().ok().and_then(|mut s| s.take());
-            if dwcookie != SINK_COOKIE || sink.is_none() {
+            if sink.is_none() {
                 return Err(CONNECT_E_NOCONNECTION.into());
             }
             Ok(())
@@ -245,15 +246,16 @@ impl ITfSource_Impl for ModeButton_Impl {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use windows::Win32::UI::TextServices::ITfLangBarItemSink_Impl;
 
     /// 言語バーなしで、項目の COM の口を確かめる(登録も、サーバーも要らない)。
     #[test]
     fn the_item_describes_itself_as_the_input_mode_button() {
-        OBJECT_COUNT.fetch_add(1, Ordering::SeqCst);
         let button = ComObject::new(ModeButton {
             service: RefCell::new(None),
             sink: RefCell::new(None),
             mode: Cell::new(Mode::Hiragana),
+            _keep: KeepLoaded::new(),
         });
         let item: ITfLangBarItemButton = button.to_interface();
         let mut info = TF_LANGBARITEMINFO::default();
@@ -265,5 +267,30 @@ mod tests {
         assert_eq!(call!(item.GetText()).unwrap(), "A");
         // 言語バーは、`ITfSource` で通知先を登録する
         assert!(item.cast::<ITfSource>().is_ok());
+    }
+
+    #[implement(ITfLangBarItemSink)]
+    struct Sink;
+
+    impl ITfLangBarItemSink_Impl for Sink_Impl {
+        fn OnUpdate(&self, _dwflags: u32) -> Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_wrong_cookie_does_not_remove_the_sink() {
+        let button = ComObject::new(ModeButton {
+            service: RefCell::new(None),
+            sink: RefCell::new(None),
+            mode: Cell::new(Mode::Hiragana),
+            _keep: KeepLoaded::new(),
+        });
+        let source: ITfSource = button.to_interface();
+        let sink: ITfLangBarItemSink = Sink.into();
+        let cookie = call!(source.AdviseSink(&ITfLangBarItemSink::IID, &sink)).unwrap();
+        assert!(call!(source.UnadviseSink(cookie + 1)).is_err());
+        call!(source.UnadviseSink(cookie)).unwrap();
+        assert!(call!(source.UnadviseSink(cookie)).is_err());
     }
 }

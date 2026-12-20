@@ -43,7 +43,7 @@ use kinamoci_ipc::ime::{Candidates, CandidatesKind, WindowLook};
 use crate::backend::{self, Backend};
 use crate::candidate_layout::{self, Rect, Style};
 use crate::candidate_window::CandidateWindow;
-use crate::com::{OBJECT_COUNT, call, guarded};
+use crate::com::{KeepLoaded, call, guarded};
 use crate::context_state::keyboard_disabled;
 use crate::display_attribute;
 use crate::guids::{
@@ -93,6 +93,17 @@ type Task = Box<dyn FnOnce(u32) -> Result<()>>;
 #[implement(ITfEditSession)]
 struct EditSession {
     task: RefCell<Option<Task>>,
+    _keep: KeepLoaded,
+}
+
+impl EditSession {
+    fn create(task: impl FnOnce(u32) -> Result<()> + 'static) -> ITfEditSession {
+        EditSession {
+            task: RefCell::new(Some(Box::new(task))),
+            _keep: KeepLoaded::new(),
+        }
+        .into()
+    }
 }
 
 impl ITfEditSession_Impl for EditSession_Impl {
@@ -115,10 +126,7 @@ fn run_edit_session(
     when: TF_CONTEXT_EDIT_CONTEXT_FLAGS,
     task: impl FnOnce(u32) -> Result<()> + 'static,
 ) -> Result<()> {
-    let session: ITfEditSession = EditSession {
-        task: RefCell::new(Some(Box::new(task))),
-    }
-    .into();
+    let session = EditSession::create(task);
     let hr = call!(context.RequestEditSession(client_id, &session, when | TF_ES_READWRITE))?;
     hr.ok()
 }
@@ -129,13 +137,10 @@ fn read_private_field(context: &ITfContext, client_id: u32) -> Result<bool> {
     let found = Rc::new(Cell::new(false));
     let out = Rc::clone(&found);
     let inner = context.clone();
-    let session: ITfEditSession = EditSession {
-        task: RefCell::new(Some(Box::new(move |ec| {
-            out.set(input_scope::is_private_field(&inner, ec)?);
-            Ok(())
-        }))),
-    }
-    .into();
+    let session = EditSession::create(move |ec| {
+        out.set(input_scope::is_private_field(&inner, ec)?);
+        Ok(())
+    });
     let hr = call!(context.RequestEditSession(client_id, &session, TF_ES_SYNC | TF_ES_READ))?;
     hr.ok()?;
     Ok(found.get())
@@ -607,6 +612,7 @@ pub struct TextService {
     layout_advise: RefCell<Option<(ITfContext, u32)>>,
     /// 読み直しの結果を、ログに書いたか(1 つのアプリにつき 1 度)
     relocate_logged: Cell<bool>,
+    _keep: KeepLoaded,
 }
 
 /// 候補の窓が、アプリの答えでない位置に出ているとき、位置を読み直すための覚え書き。
@@ -619,7 +625,6 @@ struct Relocate {
 
 impl TextService {
     pub fn new() -> TextService {
-        OBJECT_COUNT.fetch_add(1, Ordering::SeqCst);
         TextService {
             state: RefCell::new(State {
                 thread_mgr: None,
@@ -644,6 +649,7 @@ impl TextService {
             relocate: RefCell::new(None),
             layout_advise: RefCell::new(None),
             relocate_logged: Cell::new(false),
+            _keep: KeepLoaded::new(),
         }
     }
 
@@ -687,12 +693,6 @@ impl TextService {
 impl Default for TextService {
     fn default() -> TextService {
         TextService::new()
-    }
-}
-
-impl Drop for TextService {
-    fn drop(&mut self) {
-        OBJECT_COUNT.fetch_sub(1, Ordering::SeqCst);
     }
 }
 
@@ -1216,15 +1216,12 @@ impl TextService_Impl {
         let found = Rc::new(Cell::new(None));
         let out = Rc::clone(&found);
         let inner = context.clone();
-        let session: ITfEditSession = EditSession {
-            task: RefCell::new(Some(Box::new(move |ec| {
-                let range = call!(composition.GetRange())?;
-                let part = clause.and_then(|c| sub_range(ec, &range, c.start, c.end).ok());
-                out.set(text_position(&inner, ec, part.as_ref().unwrap_or(&range)));
-                Ok(())
-            }))),
-        }
-        .into();
+        let session = EditSession::create(move |ec| {
+            let range = call!(composition.GetRange())?;
+            let part = clause.and_then(|c| sub_range(ec, &range, c.start, c.end).ok());
+            out.set(text_position(&inner, ec, part.as_ref().unwrap_or(&range)));
+            Ok(())
+        });
         let asked = call!(context.RequestEditSession(client_id, &session, TF_ES_SYNC | TF_ES_READ))
             .and_then(|hr| hr.ok());
         let anchor = found.get().filter(|a| a.exact);
@@ -1360,11 +1357,13 @@ impl ITfTextLayoutSink_Impl for TextService_Impl {
 
 impl ITfDisplayAttributeProvider_Impl for TextService_Impl {
     fn EnumDisplayAttributeInfo(&self) -> Result<IEnumTfDisplayAttributeInfo> {
-        Ok(display_attribute::new_enum())
+        guarded("EnumDisplayAttributeInfo", || {
+            Ok(display_attribute::new_enum())
+        })
     }
 
     fn GetDisplayAttributeInfo(&self, guid: *const GUID) -> Result<ITfDisplayAttributeInfo> {
-        display_attribute::find(guid)
+        guarded("GetDisplayAttributeInfo", || display_attribute::find(guid))
     }
 }
 
