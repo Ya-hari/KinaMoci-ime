@@ -2642,6 +2642,21 @@ mod tests {
     }
 
     #[test]
+    fn letters_after_backspace_turned_the_keys_into_kana_do_not_panic() {
+        use crate::testutil::mini_with_english;
+        // かなを Backspace で消すと、打ったキーの記録が、かなになる(`kyou` → `きょ`)。続けて `dd` と打っても、落ちない
+        let engine = mini_with_english("english", &[("ぢｓこｒｄ", "discord")]);
+        let mut s = live_session(SpaceClause::Last);
+        type_str(&mut s, "kyou", Some(&engine));
+        key(&mut s, Key::Backspace, Some(&engine));
+        type_str(&mut s, "dd", Some(&engine));
+        let text = key(&mut s, Key::Enter, Some(&engine))
+            .committed
+            .unwrap_or_default();
+        assert!(!text.is_empty());
+    }
+
+    #[test]
     fn letters_after_kana_from_a_conversion_do_not_panic() {
         use crate::testutil::mini_with_english;
         // 変換から読みに戻すと、打ったキーの中に、かなが入る。そのあとに英字を打っても、落ちない
