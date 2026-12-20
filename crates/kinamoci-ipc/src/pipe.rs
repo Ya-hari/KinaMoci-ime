@@ -28,8 +28,9 @@ pub fn current_user_sid() -> std::io::Result<String> {
     let mut needed = 0u32;
     // SAFETY: `token` は開いたトークン。長さだけを求める呼び出し(バッファは渡さない)
     let _ = unsafe { GetTokenInformation(token, TokenUser, None, 0, &mut needed) };
-    let mut buffer = vec![0u8; needed as usize];
-    // SAFETY: `buffer` は `needed` バイトの有効な書き込み先
+    // `TOKEN_USER` はポインターを含むので、8 バイトの境目に置く(`Vec<u8>` では、置かれる保証がない)
+    let mut buffer = vec![0u64; (needed as usize).div_ceil(size_of::<u64>())];
+    // SAFETY: `buffer` は、`needed` バイト以上の有効な書き込み先
     let result = unsafe {
         GetTokenInformation(
             token,
@@ -43,7 +44,8 @@ pub fn current_user_sid() -> std::io::Result<String> {
     let _ = unsafe { windows::Win32::Foundation::CloseHandle(token) };
     result.map_err(to_io)?;
 
-    // SAFETY: `GetTokenInformation` が、`TOKEN_USER` を `buffer` の先頭に書いた
+    const { assert!(align_of::<TOKEN_USER>() <= align_of::<u64>()) };
+    // SAFETY: `GetTokenInformation` が、`TOKEN_USER` を `buffer` の先頭に書いた。境目も合っている(上で確かめた)
     let user = unsafe { &*buffer.as_ptr().cast::<TOKEN_USER>() };
     let mut text = PWSTR::null();
     // SAFETY: `user.User.Sid` は、`buffer` の中の有効な SID。`text` は有効な書き込み先
