@@ -263,8 +263,8 @@ struct InputBuffer {
     breaks: Vec<usize>,
     /// 比べた読みの組(切らない読み, 切った読み)と、切ったほうが良かったか(打鍵ごとに変換し直さないため)
     break_scores: std::collections::HashMap<(String, String), bool>,
-    /// 引いた(読み, 打ったキー)が、英単語で終わるか
-    english_ends: std::collections::HashMap<(String, String), bool>,
+    /// 引いた(読み, 打ったキー, 続くキーとつながると拗音になるか)が、英単語で終わるか
+    english_ends: std::collections::HashMap<(String, String, bool), bool>,
 }
 
 /// 英単語の切れ目を調べ直す、末尾の打鍵の数。
@@ -607,11 +607,14 @@ impl InputBuffer {
             let keys: String = self.raw[p.saturating_sub(BREAK_CONTEXT)..p]
                 .iter()
                 .collect();
-            let ends = match self.english_ends.get(&(reading.clone(), keys.clone())) {
+            // `tya` `rya` などは、日本語の拗音のローマ字でもある
+            let youon = self.raw[p] == 'y';
+            let word = (reading, keys, youon);
+            let ends = match self.english_ends.get(&word) {
                 Some(&ends) => ends,
                 None => {
-                    let ends = converter.english_word_ends(&reading, &keys);
-                    self.english_ends.insert((reading, keys), ends);
+                    let ends = converter.english_word_ends(&word.0, &word.1, youon);
+                    self.english_ends.insert(word, ends);
                     ends
                 }
             };
@@ -627,7 +630,14 @@ impl InputBuffer {
                     continue;
                 }
             }
-            let end = len.min(p + BREAK_AFTER);
+            // 比べる読みは、ローマ字の途中で終わらせない。途中だと、末尾に残る英字のせいで、英単語に切るほうが
+            // 良く見える(`ごちゃごt` より `gotやごt`)
+            let Some(end) = (p + 1..=len.min(p + BREAK_AFTER))
+                .rev()
+                .find(|&e| !pending[e])
+            else {
+                continue;
+            };
             // 切ったあとに英字が残るなら、英単語の途中(`disc|ord`)。切らない(末尾の保留中のローマ字は数えない)
             let after = compose(&self.table, &self.raw[p..end], &[], 0).kana();
             if after.is_empty() || after.chars().any(|c| c.is_ascii_alphabetic()) {
@@ -2553,6 +2563,44 @@ mod tests {
         let text = typed("discordde");
         assert!(!text.starts_with("discord"), "{text}");
         engine.set_english_enabled(true);
+    }
+
+    #[test]
+    fn kana_with_a_small_ya_is_not_cut_into_an_english_word() {
+        use crate::testutil::mini_with_english;
+        let engine = mini_with_english(
+            "english",
+            &[
+                ("ごｔ", "got"),
+                ("しｒ", "sir"),
+                ("てｓｔ", "test"),
+                ("こっみｔ", "commit"),
+            ],
+        );
+        let typed = |live: bool, text: &str| {
+            let mut s = session();
+            s.set_live(LiveOptions {
+                enabled: live,
+                ..LiveOptions::default()
+            });
+            type_str(&mut s, text, Some(&engine));
+            key(&mut s, Key::Enter, Some(&engine))
+                .committed
+                .unwrap_or_default()
+        };
+        // `tya` `rya` は「ちゃ」「りゃ」。`got|ya` `sir|ya` と切らない
+        assert_eq!(typed(false, "gotyagotya"), "ごちゃごちゃ");
+        assert_eq!(typed(false, "sirya"), "しりゃ");
+        for text in ["gotyagotya", "gotya", "sirya"] {
+            let out = typed(true, text);
+            assert!(!out.chars().any(|c| c.is_ascii()), "{text}: {out}");
+        }
+        // 途中にも英字が残る語(`てｓｔ`)と長い語(`こっみｔ`)は、これまでどおり、切った読みと比べる
+        assert!(engine.english_word_ends("てｓｔ", "test", true));
+        assert!(engine.english_word_ends("こっみｔ", "commit", true));
+        assert!(!engine.english_word_ends("ごｔ", "got", true));
+        // 拗音にならないつながり(`got|de`)も、これまでどおり
+        assert!(engine.english_word_ends("ごｔ", "got", false));
     }
 
     #[test]

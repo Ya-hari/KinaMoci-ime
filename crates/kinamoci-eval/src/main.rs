@@ -150,6 +150,10 @@ struct Cli {
     #[arg(long)]
     english_check: bool,
 
+    /// `--english-check` で、ヘボン式(`cha`)でなく、訓令式(`tya`)で打つ
+    #[arg(long, requires = "english_check")]
+    english_kunrei: bool,
+
     /// 送る前の誤変換の知らせ(0.6)の印を測る。1 位が正解の文に印が付いた割合(誤報)などを、しきい値ごとに出す。
     /// 数だけを出す
     #[arg(long)]
@@ -488,7 +492,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         }
         print!(
             "{}",
-            english_check::report(&converter, &cases, cli.failures)
+            english_check::report(&converter, &cases, cli.english_kunrei, cli.failures)
         );
         return Ok(());
     }
