@@ -5,7 +5,6 @@
 //!   作れない(`AlreadyRunning`)
 //! - 接続ごとに、スレッドで処理する(ブロッキングの読み書き)。管理用パイプが遅くても、IME 用パイプは止まらない(別のパイプ)
 
-use std::ffi::c_void;
 use std::fs::File;
 use std::io;
 use std::os::windows::io::{FromRawHandle, RawHandle};
@@ -20,8 +19,8 @@ use windows::Win32::Security::Authorization::{
 use windows::Win32::Security::{PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES};
 use windows::Win32::Storage::FileSystem::{FILE_FLAG_FIRST_PIPE_INSTANCE, PIPE_ACCESS_DUPLEX};
 use windows::Win32::System::Pipes::{
-    ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, PIPE_READMODE_BYTE,
-    PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES, PIPE_WAIT,
+    ConnectNamedPipe, CreateNamedPipeW, PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS,
+    PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES, PIPE_WAIT,
 };
 use windows::core::PCWSTR;
 
@@ -183,16 +182,13 @@ pub fn run_kind(kind: PipeKind, pipe_path: &str, state: Arc<ServerState>) -> Res
         let raw = handle.0 as usize;
         let state = Arc::clone(&state);
         std::thread::spawn(move || {
-            let handle = HANDLE(raw as *mut c_void);
             // SAFETY: `raw` は、`ConnectNamedPipe` でつながった有効なパイプのハンドル。このスレッドが、持ち主になる
             let mut file = unsafe { File::from_raw_handle(raw as RawHandle) };
             if let Err(e) = kind.serve(&mut file, &state) {
                 log!("connection ended with an error: {e}");
             }
-            // 相手が、応答を読み終わるまで待ってから、切る(待たずに切ると、応答が失われる)
-            let _ = file.sync_all();
-            // SAFETY: `handle` は、まだ開いている有効なパイプのハンドル(`file` が、あとで閉じる)
-            let _ = unsafe { DisconnectNamedPipe(handle) };
+            // 閉じるだけにする。相手は、送った応答を、閉じたあとでも読める。`DisconnectNamedPipe` は、まだ読まれていない
+            // 応答を捨てる。`FlushFileBuffers`(`sync_all`)は、相手が読むまで戻らず、読まない相手がいると、終了できなくなる
             drop(file);
             if state.shutdown_requested() {
                 // 待ち受けの側は、次の接続を待って止まっている。全部のパイプ(管理用・IME 用)に接続して、起こす
