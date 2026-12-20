@@ -103,6 +103,61 @@ fn full_conversation_over_a_real_named_pipe() {
     assert!(ControlClient::connect_to(&pipe).is_err());
 }
 
+/// 応答を読まずに、`Hello` と `Shutdown` を送った接続。
+fn shutdown_without_reading(pipe: &str) -> std::fs::File {
+    use kinamoci_ipc::framing::write_message;
+    use kinamoci_ipc::protocol::{HelloParams, PROTOCOL_VERSION, Request};
+    let mut client = loop {
+        // 直前の接続が、サーバー側で片づくまで、パイプが埋まっていることがある
+        match std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(pipe)
+        {
+            Ok(file) => break file,
+            Err(_) => std::thread::sleep(Duration::from_millis(10)),
+        }
+    };
+    let hello = Request::Hello(HelloParams {
+        protocol: PROTOCOL_VERSION,
+        client: "silent".into(),
+        client_version: "0".into(),
+    });
+    for (id, request) in [(1, hello), (2, Request::Shutdown)] {
+        let body = serde_json::to_vec(&request.to_message(id)).unwrap();
+        write_message(&mut client, &body).unwrap();
+    }
+    client
+}
+
+#[test]
+fn a_client_that_does_not_read_the_answer_cannot_block_the_shutdown() {
+    let pipe = unique_pipe("unread");
+    let state = Arc::new(ServerState::new("0.1.0", None));
+    let server = start(&pipe, &state);
+
+    let mut client = shutdown_without_reading(&pipe);
+    for _ in 0..100 {
+        if server.is_finished() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(
+        server.is_finished(),
+        "応答を読まない接続のせいで、サーバーが終わらない"
+    );
+    assert!(server.join().unwrap().is_ok());
+    // サーバーの側が閉じたあとでも、応答は、失われずに読める
+    for id in [1, 2] {
+        let body = kinamoci_ipc::framing::read_message(&mut client)
+            .unwrap()
+            .expect("応答がある");
+        let answer: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(answer["id"], id);
+    }
+}
+
 #[test]
 fn a_second_server_with_the_same_pipe_name_is_refused() {
     let pipe = unique_pipe("twice");
