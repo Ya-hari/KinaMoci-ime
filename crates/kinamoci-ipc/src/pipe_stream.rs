@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::{
     CloseHandle, ERROR_IO_PENDING, ERROR_PIPE_BUSY, GENERIC_READ, GENERIC_WRITE, HANDLE,
-    WAIT_TIMEOUT,
+    STATUS_PENDING, WAIT_OBJECT_0, WAIT_TIMEOUT,
 };
 use windows::Win32::Storage::FileSystem::{
     CreateFileW, FILE_FLAG_OVERLAPPED, FILE_SHARE_NONE, OPEN_EXISTING, ReadFile, WriteFile,
@@ -110,6 +110,7 @@ impl PipeStream {
 
     /// 始めた非同期 I/O(`started` は、その呼び出しの結果)が終わるまで、時間切れまで待つ。転送したバイト数を返す。
     /// 時間切れなら、取り消して、終わるのを待ってから(バッファを、もう使わないと確かめてから)`TimedOut` を返す。
+    /// 待つこと自体が失敗したときも、同じように、取り消しが終わってから、そのエラーを返す。
     fn finish(
         &self,
         overlapped: &mut OVERLAPPED,
@@ -123,26 +124,47 @@ impl PipeStream {
         let millis = self.timeout.as_millis().min(u128::from(u32::MAX - 1)) as u32;
         // SAFETY: `self.event` は、有効なイベントのハンドル
         let wait = unsafe { WaitForSingleObject(self.event, millis) };
-        let mut transferred = 0u32;
-        if wait == WAIT_TIMEOUT {
-            // SAFETY: `overlapped` は、いま走っている I/O のもの。`handle` は、その I/O を始めたハンドル
-            let _ = unsafe { CancelIoEx(self.handle, Some(overlapped)) };
-            // 取り消しが終わるまで待つ。その間に、終わっていたときは、成功として返す
-            // SAFETY: 同上。`transferred` は有効な書き込み先
-            return match unsafe {
-                GetOverlappedResult(self.handle, overlapped, &mut transferred, true)
-            } {
-                Ok(()) => Ok(transferred as usize),
-                Err(_) => Err(io::Error::new(
+        if wait != WAIT_OBJECT_0 {
+            let error = if wait == WAIT_TIMEOUT {
+                io::Error::new(
                     io::ErrorKind::TimedOut,
                     "管理用パイプの応答が、時間内に返りませんでした",
-                )),
+                )
+            } else {
+                io::Error::last_os_error()
+            };
+            self.cancel(overlapped);
+            // 取り消す前に終わっていたときは、成功として返す
+            let mut transferred = 0u32;
+            // SAFETY: `overlapped` は、終わった I/O のもの。`transferred` は有効な書き込み先
+            return match unsafe {
+                GetOverlappedResult(self.handle, overlapped, &mut transferred, false)
+            } {
+                Ok(()) => Ok(transferred as usize),
+                Err(_) => Err(error),
             };
         }
+        let mut transferred = 0u32;
         // SAFETY: `overlapped` は、終わった I/O のもの。`transferred` は有効な書き込み先
         unsafe { GetOverlappedResult(self.handle, overlapped, &mut transferred, false) }
             .map_err(to_io)?;
         Ok(transferred as usize)
+    }
+
+    /// 走っている I/O を取り消し、終わるまで戻らない。終わる前に戻ると、Windows が、解放した `overlapped` やバッファに書く。
+    fn cancel(&self, overlapped: &mut OVERLAPPED) {
+        // SAFETY: `overlapped` は、いま走っている I/O のもの。`handle` は、その I/O を始めたハンドル
+        let _ = unsafe { CancelIoEx(self.handle, Some(overlapped)) };
+        let mut transferred = 0u32;
+        // SAFETY: 同上。`transferred` は有効な書き込み先
+        let _ = unsafe { GetOverlappedResult(self.handle, overlapped, &mut transferred, true) };
+        // 上の待ちも、イベントを使うので、失敗することがある。終わったことを、状態の欄で確かめる(取り消しは、すぐ終わる)
+        // SAFETY: `Internal` は、I/O が終わったときに、Windows が書き換える。有効な場所を、毎回読み直す
+        while unsafe { std::ptr::read_volatile(&raw const overlapped.Internal) }
+            == STATUS_PENDING.0 as usize
+        {
+            std::thread::sleep(Duration::from_millis(1));
+        }
     }
 }
 
@@ -181,5 +203,66 @@ impl Drop for PipeStream {
             let _ = CloseHandle(self.handle);
             let _ = CloseHandle(self.event);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use windows::Win32::Foundation::INVALID_HANDLE_VALUE;
+    use windows::Win32::Storage::FileSystem::PIPE_ACCESS_DUPLEX;
+    use windows::Win32::System::Pipes::{
+        CreateNamedPipeW, PIPE_READMODE_BYTE, PIPE_TYPE_BYTE, PIPE_WAIT,
+    };
+    use windows::Win32::System::Threading::{
+        CREATE_EVENT_MANUAL_RESET, CreateEventExW, EVENT_MODIFY_STATE,
+    };
+
+    /// 待つこと自体が失敗しても、I/O が走ったまま、バッファと `OVERLAPPED` を手放さない。
+    #[test]
+    fn a_failed_wait_does_not_leave_the_io_running() {
+        let path = format!(r"\\.\pipe\kinamoci-ipc-test-{}-wait", std::process::id());
+        let wide: Vec<u16> = path.encode_utf16().chain(std::iter::once(0)).collect();
+        // SAFETY: `wide` は 0 で終わる文字列。そのほかは、値の引数だけ
+        let server = unsafe {
+            CreateNamedPipeW(
+                PCWSTR(wide.as_ptr()),
+                PIPE_ACCESS_DUPLEX,
+                PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT,
+                1,
+                4096,
+                4096,
+                0,
+                None,
+            )
+        };
+        assert_ne!(server, INVALID_HANDLE_VALUE);
+        let mut stream = PipeStream::connect_to(&path, Duration::from_millis(200)).unwrap();
+        // 待つ権利(SYNCHRONIZE)のないイベントに替える。`WaitForSingleObject` は、WAIT_FAILED を返す
+        // SAFETY: 名前も属性もないイベントを作り、前のイベントを閉じるだけ
+        unsafe {
+            let event = CreateEventExW(
+                None,
+                PCWSTR::null(),
+                CREATE_EVENT_MANUAL_RESET,
+                EVENT_MODIFY_STATE.0,
+            )
+            .unwrap();
+            CloseHandle(std::mem::replace(&mut stream.event, event)).unwrap();
+        }
+        // 直っていないときに、走ったままの I/O が、解放した場所に書かないように、わざと解放しない
+        let buffer: &'static mut [u8] = Box::leak(Box::new([0u8; 16]));
+        let overlapped = Box::leak(Box::new(stream.new_overlapped().unwrap()));
+        // SAFETY: どちらも解放されない。相手は何も書かないので、読み取りは終わらない
+        let started =
+            unsafe { ReadFile(stream.handle, Some(buffer), None, Some(&mut *overlapped)) };
+        let result = stream.finish(overlapped, started);
+        assert!(result.is_err(), "{result:?}");
+        assert_ne!(
+            overlapped.Internal, STATUS_PENDING.0 as usize,
+            "読み取りが、まだ走っている"
+        );
+        // SAFETY: 上で作った、まだ閉じていないハンドル
+        unsafe { CloseHandle(server) }.unwrap();
     }
 }
