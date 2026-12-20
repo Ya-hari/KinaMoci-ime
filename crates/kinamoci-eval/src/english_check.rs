@@ -1,6 +1,6 @@
 //! 日本語と英語の自動の見分けを、`Session` に 1 文字ずつ打って測る(`--english-check`)。
 //!
-//! 読みをローマ字(ヘボン式)にして打ち(半角の英数字は、そのまま打つ)、Enter で確定した文字列を、正解と比べる。
+//! 読みをローマ字(ヘボン式。`--english-kunrei` なら訓令式)にして打ち(半角の英数字は、そのまま打つ)、Enter で確定した文字列を、正解と比べる。
 //! 出すのは数だけで、読みや表記は出さない(自分のテストセットでも、中身が残らないように)。
 //!
 //! - 正解に英字がある問題(英語まじり): 正解どおりに確定した数
@@ -71,13 +71,15 @@ fn romanize_hepburn(kana: &str) -> Option<String> {
 }
 
 /// 読みをキーの並びにする。ひらがな・長音(ヘボン式で打つ)と、半角の英小文字・数字(そのまま打つ)。
-fn typed_keys(reading: &str) -> Option<String> {
+/// `kunrei` なら、かなを訓令式(`tya` `sya` `si`)で打つ。
+fn typed_keys(reading: &str, kunrei: bool) -> Option<String> {
+    let kana_keys = if kunrei { romanize } else { romanize_hepburn };
     let mut out = String::new();
     let mut kana = String::new();
     for c in reading.chars() {
         if c.is_ascii_lowercase() || c.is_ascii_digit() {
             if !kana.is_empty() {
-                out.push_str(&romanize_hepburn(&kana)?);
+                out.push_str(&kana_keys(&kana)?);
                 kana.clear();
             }
             out.push(c);
@@ -86,7 +88,7 @@ fn typed_keys(reading: &str) -> Option<String> {
         }
     }
     if !kana.is_empty() {
-        out.push_str(&romanize_hepburn(&kana)?);
+        out.push_str(&kana_keys(&kana)?);
     }
     Some(out)
 }
@@ -148,13 +150,13 @@ fn commit(
         .unwrap_or_default()
 }
 
-pub fn report(converter: &Converter, cases: &[Case], failures: bool) -> String {
+pub fn report(converter: &Converter, cases: &[Case], kunrei: bool, failures: bool) -> String {
     let table = Arc::new(RomajiTable::builtin());
     let (mut english, mut japanese) = (Count::default(), Count::default());
     let mut skipped = 0;
     let mut times: Vec<f64> = Vec::new();
     for case in cases {
-        let Some(keys) = typed_keys(&case.reading) else {
+        let Some(keys) = typed_keys(&case.reading, kunrei) else {
             skipped += 1;
             continue;
         };
@@ -225,12 +227,19 @@ mod tests {
 
     #[test]
     fn kana_is_typed_in_hepburn_and_letters_as_they_are() {
-        assert_eq!(typed_keys("pushした").as_deref(), Some("pushshita"));
-        assert_eq!(typed_keys("きっちゃてん").as_deref(), Some("kicchatenn"));
+        assert_eq!(typed_keys("pushした", false).as_deref(), Some("pushshita"));
         assert_eq!(
-            typed_keys("きょうはgithub").as_deref(),
+            typed_keys("きっちゃてん", false).as_deref(),
+            Some("kicchatenn")
+        );
+        assert_eq!(
+            typed_keys("きょうはgithub", false).as_deref(),
             Some("kyouhagithub")
         );
-        assert_eq!(typed_keys("ふつう").as_deref(), Some("futsuu"));
+        assert_eq!(typed_keys("ふつう", false).as_deref(), Some("futsuu"));
+        assert_eq!(
+            typed_keys("ごちゃごちゃ", true).as_deref(),
+            Some("gotyagotya")
+        );
     }
 }

@@ -128,6 +128,10 @@ impl Conversion {
     }
 }
 
+/// 続くキーとつながると拗音になるときも、英単語の終わりとみなす読みの長さ(最後の英字を含む)。
+/// これより短いと、日本語の一部と重なりやすい(`got` の `ごｔ`、`sir` の `しｒ`、`hiker` の `ひけｒ`)。
+const LONG_ENGLISH_READING: usize = 4;
+
 /// 変換器。辞書と連接表を持つ。
 pub struct Converter {
     dictionaries: Vec<Dictionary>,
@@ -234,7 +238,11 @@ impl Converter {
 
     /// 読みの末尾が、英単語の辞書の語で終わるか(見出しの読みか、打ったキー `keys` の末尾で引く)。
     /// 英単語の辞書を使わないときは `false`。英単語のすぐあとに日本語を打ったときの、ローマ字の切れ目を探すのに使う。
-    pub(crate) fn english_word_ends(&self, reading: &str, keys: &str) -> bool {
+    ///
+    /// `youon` は、続くキーとつながると拗音になるとき(`got|ya` の `tya`)。日本語の拗音と見分けるため、
+    /// 読みで引く語は、最後の字のほかにも、かなにならない英字が残るもの(`test` の `てｓｔ`)か、
+    /// 読みが [`LONG_ENGLISH_READING`] 字からのもの(`commit` の `こっみｔ`)だけにする。
+    pub(crate) fn english_word_ends(&self, reading: &str, keys: &str, youon: bool) -> bool {
         let Some(dict) = self
             .english
             .filter(|_| self.english_enabled.load(Ordering::Relaxed))
@@ -244,8 +252,14 @@ impl Converter {
         };
         let chars: Vec<char> = reading.chars().collect();
         let by_reading = (2..=chars.len().min(24)).any(|k| {
-            let suffix: String = chars[chars.len() - k..].iter().collect();
-            !dict.lookup(&suffix).is_empty()
+            let suffix = &chars[chars.len() - k..];
+            if youon
+                && k < LONG_ENGLISH_READING
+                && !suffix[..k - 1].iter().any(|c| matches!(c, 'ａ'..='ｚ'))
+            {
+                return false;
+            }
+            !dict.lookup(&suffix.iter().collect::<String>()).is_empty()
         });
         // 打ったキーは、文字で数える(変換から読みに戻すと、かなが入る。バイトで切ると、かなの途中で切れる)
         let keys: Vec<char> = keys.chars().collect();

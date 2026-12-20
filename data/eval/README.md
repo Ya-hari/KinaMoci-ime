@@ -52,7 +52,7 @@ v1(5列目が `note`)のファイルは、先頭に `# reading	expected	tags	lef
 
 [english-sample.tsv](english-sample.tsv) は、日本語の中に英単語を混ぜた作り話の文です(タグ `english`)。読みの半角の英小文字は、そのまま打ったことにします。日本語と英語の自動の見分けを `kinamoci-eval --english-check` で測るためのものです(英単語の辞書 `english.kmdic` を `--dict` で足して比べる)。
 
-[english-unknown-sample.tsv](english-unknown-sample.tsv) は、辞書にない英単語(`neofetch` `kubectl` など)と、かなとして読める部分で始まる英単語(`netflix` `shift` など)を、日本語の中に混ぜた作り話の文です(タグ `english`)。1 語の途中で、かなと英字に分かれないかを `--english-check` で測ります(「英単語が崩れた」の数)。`--english-check` は、かなをヘボン式(`shi` `chi` `tsu` `fu` `ji`)で打ちます。
+[english-unknown-sample.tsv](english-unknown-sample.tsv) は、辞書にない英単語(`neofetch` `kubectl` など)と、かなとして読める部分で始まる英単語(`netflix` `shift` など)を、日本語の中に混ぜた作り話の文です(タグ `english`)。1 語の途中で、かなと英字に分かれないかを `--english-check` で測ります(「英単語が崩れた」の数)。`--english-check` は、かなをヘボン式(`shi` `chi` `tsu` `fu` `ji`)で打ちます。`--english-kunrei` を足すと、訓令式(`si` `ti` `tya` `sya`)で打ちます。`tya` の `t` のように、英単語の終わりと重なる所が変わるので、両方で測ります。
 
 [english-collide-sample.tsv](english-collide-sample.tsv) は、英単語のすぐあとに日本語を打つとローマ字がつながる文(`discordで` の `dd`、`lintは` の `tha`)と、全部かなとして読めるサービス名(`youtube`)の作り話の文です(`--english-check` で測る)。
 
