@@ -14,6 +14,7 @@ use windows::Win32::UI::TextServices::{
 };
 use windows::core::{BSTR, GUID, Result, implement};
 
+use crate::com::{KeepLoaded, guarded};
 use crate::guids::{
     GUID_DISPLAY_ATTRIBUTE_CONVERTED, GUID_DISPLAY_ATTRIBUTE_INPUT, GUID_DISPLAY_ATTRIBUTE_TARGET,
 };
@@ -58,33 +59,38 @@ struct DisplayAttributeInfo {
     guid: GUID,
     description: &'static str,
     attribute: Cell<TF_DISPLAYATTRIBUTE>,
+    _keep: KeepLoaded,
 }
 
 impl ITfDisplayAttributeInfo_Impl for DisplayAttributeInfo_Impl {
     fn GetGUID(&self) -> Result<GUID> {
-        Ok(self.guid)
+        guarded("GetGUID", || Ok(self.guid))
     }
 
     fn GetDescription(&self) -> Result<BSTR> {
-        Ok(BSTR::from(self.description))
+        guarded("GetDescription", || Ok(BSTR::from(self.description)))
     }
 
     fn GetAttributeInfo(&self, pda: *mut TF_DISPLAYATTRIBUTE) -> Result<()> {
-        if pda.is_null() {
-            return Err(E_POINTER.into());
-        }
-        // SAFETY: `pda` は null でない(上で確かめた)。呼び出し側が、有効な領域を渡す約束になっている
-        unsafe { pda.write(self.attribute.get()) };
-        Ok(())
+        guarded("GetAttributeInfo", || {
+            if pda.is_null() {
+                return Err(E_POINTER.into());
+            }
+            // SAFETY: `pda` は null でない(上で確かめた)。呼び出し側が、有効な領域を渡す約束になっている
+            unsafe { pda.write(self.attribute.get()) };
+            Ok(())
+        })
     }
 
     fn SetAttributeInfo(&self, pda: *const TF_DISPLAYATTRIBUTE) -> Result<()> {
-        if pda.is_null() {
-            return Err(E_POINTER.into());
-        }
-        // SAFETY: `pda` は null でない(上で確かめた)。呼び出し側が、有効な領域を渡す約束になっている
-        self.attribute.set(unsafe { pda.read() });
-        Ok(())
+        guarded("SetAttributeInfo", || {
+            if pda.is_null() {
+                return Err(E_POINTER.into());
+            }
+            // SAFETY: `pda` は null でない(上で確かめた)。呼び出し側が、有効な領域を渡す約束になっている
+            self.attribute.set(unsafe { pda.read() });
+            Ok(())
+        })
     }
 
     fn Reset(&self) -> Result<()> {
@@ -100,6 +106,7 @@ fn info_at(index: usize) -> Option<ITfDisplayAttributeInfo> {
                 guid: *guid,
                 description,
                 attribute: Cell::new(*attribute),
+                _keep: KeepLoaded::new(),
             }
             .into()
         })
@@ -123,22 +130,25 @@ pub fn find(guid: *const GUID) -> Result<ITfDisplayAttributeInfo> {
 #[implement(IEnumTfDisplayAttributeInfo)]
 struct EnumDisplayAttributeInfo {
     index: Cell<usize>,
+    _keep: KeepLoaded,
 }
 
-/// 新しい列挙子。
-pub fn new_enum() -> IEnumTfDisplayAttributeInfo {
+fn enum_from(index: usize) -> IEnumTfDisplayAttributeInfo {
     EnumDisplayAttributeInfo {
-        index: Cell::new(0),
+        index: Cell::new(index),
+        _keep: KeepLoaded::new(),
     }
     .into()
 }
 
+/// 新しい列挙子。
+pub fn new_enum() -> IEnumTfDisplayAttributeInfo {
+    enum_from(0)
+}
+
 impl IEnumTfDisplayAttributeInfo_Impl for EnumDisplayAttributeInfo_Impl {
     fn Clone(&self) -> Result<IEnumTfDisplayAttributeInfo> {
-        Ok(EnumDisplayAttributeInfo {
-            index: Cell::new(self.index.get()),
-        }
-        .into())
+        guarded("Clone", || Ok(enum_from(self.index.get())))
     }
 
     fn Next(
@@ -147,30 +157,32 @@ impl IEnumTfDisplayAttributeInfo_Impl for EnumDisplayAttributeInfo_Impl {
         rginfo: *mut Option<ITfDisplayAttributeInfo>,
         pcfetched: *mut u32,
     ) -> Result<()> {
-        if rginfo.is_null() {
-            return Err(E_POINTER.into());
-        }
-        let mut fetched = 0u32;
-        while fetched < ulcount {
-            let Some(info) = info_at(self.index.get()) else {
-                break;
-            };
-            // SAFETY: `rginfo` は、`ulcount` 個分の領域を指す(COM の約束)。`fetched < ulcount` なので範囲の中。
-            // 中身は未初期化かもしれないので、古い値を drop しない `write` で書く
-            unsafe { rginfo.add(fetched as usize).write(Some(info)) };
-            self.index.set(self.index.get() + 1);
-            fetched += 1;
-        }
-        if !pcfetched.is_null() {
-            // SAFETY: `pcfetched` は null でない(上で確かめた)
-            unsafe { pcfetched.write(fetched) };
-        }
-        // 要求した数に足りなかったときは、S_FALSE(失敗ではない)を返す約束
-        if fetched == ulcount {
-            Ok(())
-        } else {
-            Err(S_FALSE.into())
-        }
+        guarded("Next", || {
+            if rginfo.is_null() {
+                return Err(E_POINTER.into());
+            }
+            let mut fetched = 0u32;
+            while fetched < ulcount {
+                let Some(info) = info_at(self.index.get()) else {
+                    break;
+                };
+                // SAFETY: `rginfo` は、`ulcount` 個分の領域を指す(COM の約束)。`fetched < ulcount` なので範囲の中。
+                // 中身は未初期化かもしれないので、古い値を drop しない `write` で書く
+                unsafe { rginfo.add(fetched as usize).write(Some(info)) };
+                self.index.set(self.index.get() + 1);
+                fetched += 1;
+            }
+            if !pcfetched.is_null() {
+                // SAFETY: `pcfetched` は null でない(上で確かめた)
+                unsafe { pcfetched.write(fetched) };
+            }
+            // 要求した数に足りなかったときは、S_FALSE(失敗ではない)を返す約束
+            if fetched == ulcount {
+                Ok(())
+            } else {
+                Err(S_FALSE.into())
+            }
+        })
     }
 
     fn Reset(&self) -> Result<()> {
@@ -179,14 +191,24 @@ impl IEnumTfDisplayAttributeInfo_Impl for EnumDisplayAttributeInfo_Impl {
     }
 
     fn Skip(&self, ulcount: u32) -> Result<()> {
-        self.index.set(self.index.get() + ulcount as usize);
-        Ok(())
+        guarded("Skip", || {
+            let left = attributes().len().saturating_sub(self.index.get());
+            let skipped = left.min(ulcount as usize);
+            self.index.set(self.index.get() + skipped);
+            // 要求した数だけ飛ばせなかったときは、S_FALSE(失敗ではない)を返す約束
+            if skipped == ulcount as usize {
+                Ok(())
+            } else {
+                Err(S_FALSE.into())
+            }
+        })
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use windows::core::Interface;
 
     #[test]
     fn finds_attributes_by_guid() {
@@ -208,5 +230,40 @@ mod tests {
         unsafe { list.Next(&mut items, &mut fetched) }.unwrap();
         assert_eq!(fetched, 3);
         assert!(items[..3].iter().all(Option::is_some) && items[3].is_none());
+    }
+
+    #[test]
+    fn skipping_past_the_end_stops_at_the_end() {
+        use windows::Win32::Foundation::S_OK;
+        let list = new_enum();
+        // S_FALSE と S_OK を見分けるために、COM の関数を直接呼ぶ
+        let skip = |count| {
+            // SAFETY: 有効なインターフェースの、自分の関数の表にある関数を呼ぶ
+            unsafe { (list.vtable().Skip)(list.as_raw(), count) }
+        };
+        assert_eq!(skip(2), S_OK);
+        assert_eq!(skip(1), S_OK);
+        assert_eq!(skip(1), S_FALSE);
+        for _ in 0..2 {
+            assert_eq!(skip(u32::MAX), S_FALSE);
+        }
+    }
+
+    #[test]
+    fn the_dll_stays_loaded_while_an_attribute_or_a_list_is_alive() {
+        use crate::com::DllCanUnloadNow;
+        use windows::Win32::Foundation::S_OK;
+        assert_eq!(DllCanUnloadNow(), S_OK);
+        let info = find(&GUID_DISPLAY_ATTRIBUTE_INPUT).unwrap();
+        assert_eq!(DllCanUnloadNow(), S_FALSE);
+        drop(info);
+        assert_eq!(DllCanUnloadNow(), S_OK);
+        let list = new_enum();
+        // SAFETY: 有効なインターフェースに対する呼び出し
+        let copy = unsafe { list.Clone() }.unwrap();
+        drop(list);
+        assert_eq!(DllCanUnloadNow(), S_FALSE);
+        drop(copy);
+        assert_eq!(DllCanUnloadNow(), S_OK);
     }
 }

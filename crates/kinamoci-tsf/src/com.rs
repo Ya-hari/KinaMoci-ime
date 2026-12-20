@@ -30,8 +30,73 @@ macro_rules! call {
 }
 pub(crate) use call;
 
-/// 作った COM のオブジェクトの数 + LockServer の数。0 のときだけ、DLL を解放してよい。
-pub(crate) static OBJECT_COUNT: AtomicU32 = AtomicU32::new(0);
+/// 生きている COM のオブジェクトの数と、`LockServer(TRUE)` の数。どちらも 0 のときだけ、DLL を解放してよい。
+struct Alive {
+    objects: AtomicU32,
+    locks: AtomicU32,
+}
+
+impl Alive {
+    const fn new() -> Alive {
+        Alive {
+            objects: AtomicU32::new(0),
+            locks: AtomicU32::new(0),
+        }
+    }
+
+    fn lock(&self) {
+        self.locks.fetch_add(1, Ordering::SeqCst);
+    }
+
+    /// 余分に呼ばれても、0 より下げない。
+    fn unlock(&self) {
+        let mut now = self.locks.load(Ordering::SeqCst);
+        while now > 0 {
+            match self
+                .locks
+                .compare_exchange_weak(now, now - 1, Ordering::SeqCst, Ordering::SeqCst)
+            {
+                Ok(_) => return,
+                Err(changed) => now = changed,
+            }
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.objects.load(Ordering::SeqCst) == 0 && self.locks.load(Ordering::SeqCst) == 0
+    }
+}
+
+#[cfg(not(test))]
+fn alive<R>(f: impl FnOnce(&Alive) -> R) -> R {
+    static ALIVE: Alive = Alive::new();
+    f(&ALIVE)
+}
+
+/// テストでは、スレッドごとに数える(並んで走るほかのテストのオブジェクトを、数えないように)。
+#[cfg(test)]
+fn alive<R>(f: impl FnOnce(&Alive) -> R) -> R {
+    thread_local! {
+        static ALIVE: Alive = const { Alive::new() };
+    }
+    ALIVE.with(f)
+}
+
+/// COM のオブジェクトが持つ印。持っている間は、DLL を解放させない。アプリに渡すオブジェクトは、すべてこれを持つこと。
+pub(crate) struct KeepLoaded(());
+
+impl KeepLoaded {
+    pub(crate) fn new() -> KeepLoaded {
+        alive(|a| a.objects.fetch_add(1, Ordering::SeqCst));
+        KeepLoaded(())
+    }
+}
+
+impl Drop for KeepLoaded {
+    fn drop(&mut self) {
+        alive(|a| a.objects.fetch_sub(1, Ordering::SeqCst));
+    }
+}
 
 /// この DLL のモジュールハンドル(`DllMain` で覚える。登録のときに、DLL のパスを調べるのに使う)。
 static MODULE: AtomicUsize = AtomicUsize::new(0);
@@ -90,7 +155,10 @@ pub unsafe extern "system" fn DllGetClassObject(
         if clsid != CLSID_KINAMOCI {
             return CLASS_E_CLASSNOTAVAILABLE;
         }
-        let factory: IClassFactory = ClassFactory.into();
+        let factory: IClassFactory = ClassFactory {
+            _keep: KeepLoaded::new(),
+        }
+        .into();
         // SAFETY: `riid` と `ppv` は有効なポインター(上で確かめた)。`query` は、対応するインターフェースを `ppv` に書く
         unsafe { factory.query(riid, ppv) }
     })
@@ -100,7 +168,7 @@ pub unsafe extern "system" fn DllGetClassObject(
 /// DLL を解放してよいか(作ったオブジェクトが、1つも残っていないか)。
 #[unsafe(no_mangle)]
 pub extern "system" fn DllCanUnloadNow() -> HRESULT {
-    if OBJECT_COUNT.load(Ordering::SeqCst) == 0 {
+    if alive(Alive::is_empty) {
         S_OK
     } else {
         S_FALSE
@@ -134,7 +202,9 @@ pub extern "system" fn DllUnregisterServer() -> HRESULT {
 }
 
 #[implement(IClassFactory)]
-struct ClassFactory;
+struct ClassFactory {
+    _keep: KeepLoaded,
+}
 
 impl IClassFactory_Impl for ClassFactory_Impl {
     fn CreateInstance(
@@ -160,9 +230,9 @@ impl IClassFactory_Impl for ClassFactory_Impl {
 
     fn LockServer(&self, flock: BOOL) -> Result<()> {
         if flock.as_bool() {
-            OBJECT_COUNT.fetch_add(1, Ordering::SeqCst);
+            alive(Alive::lock);
         } else {
-            OBJECT_COUNT.fetch_sub(1, Ordering::SeqCst);
+            alive(Alive::unlock);
         }
         Ok(())
     }
@@ -173,8 +243,7 @@ mod tests {
     use super::*;
     use windows::Win32::UI::TextServices::ITfTextInputProcessorEx;
 
-    /// COM のオブジェクトを作る流れを、登録なしで確かめる(1つのテストにまとめて、順番に動かす。
-    /// オブジェクトの数を数える `OBJECT_COUNT` は、プロセスで共有するため)。
+    /// COM のオブジェクトを作る流れを、登録なしで確かめる。
     #[test]
     fn class_factory_creates_the_text_service() {
         // 知らないクラス ID は断る
@@ -192,6 +261,8 @@ mod tests {
         assert!(!ppv.is_null());
         // SAFETY: `DllGetClassObject` が、IClassFactory のポインターを返した(上で確かめた)。所有権はここに移る
         let factory = unsafe { IClassFactory::from_raw(ppv) };
+        // ファクトリーだけが残っているときも、解放させない
+        assert_eq!(DllCanUnloadNow(), S_FALSE);
 
         {
             // SAFETY: 有効なファクトリーに対する呼び出し
@@ -203,6 +274,28 @@ mod tests {
         }
         drop(factory);
         // 作ったオブジェクトを全部手放したら、DLL を解放してよい
+        assert_eq!(DllCanUnloadNow(), S_OK);
+    }
+
+    #[test]
+    fn locks_are_counted_and_never_go_below_zero() {
+        let factory: IClassFactory = ClassFactory {
+            _keep: KeepLoaded::new(),
+        }
+        .into();
+        // 余分な `LockServer(FALSE)` のあとでも、正しく数える
+        // SAFETY: 有効なファクトリーに対する呼び出し
+        unsafe { factory.LockServer(false) }.unwrap();
+        // SAFETY: 同上
+        unsafe { factory.LockServer(true) }.unwrap();
+        // SAFETY: 同上
+        unsafe { factory.LockServer(true) }.unwrap();
+        // SAFETY: 同上
+        unsafe { factory.LockServer(false) }.unwrap();
+        // ファクトリーを手放しても、ロックが 1 つ残っている
+        drop(factory);
+        assert_eq!(DllCanUnloadNow(), S_FALSE);
+        alive(Alive::unlock);
         assert_eq!(DllCanUnloadNow(), S_OK);
     }
 }
