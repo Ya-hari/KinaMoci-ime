@@ -106,8 +106,32 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  # Linux 版(.tar.zst)。作り方は正式な版と同じ手順(build-linux-package)。こちらも、書き込みの権限を渡さない
+  package-linux:
+    needs: plan
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: 版を、先行版の名前に替える(コミットはしない)
+        env:
+          VERSION: ${{ needs.plan.outputs.version }}
+        run: scripts/release/set-version.sh "$VERSION"
+      - uses: ./.github/actions/build-linux-package
+        with:
+          version: ${{ needs.plan.outputs.version }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: KinaMoci-linux-x86_64
+          path: |
+            dist/*.tar.zst
+            dist/*.tar.zst.sha256
+          if-no-files-found: error
+          retention-days: 7
+
   publish:
-    needs: [plan, package]
+    needs: [plan, package, package-linux]
     if: ${{ inputs.publish && github.ref == 'refs/heads/main' }}
     runs-on: ubuntu-latest
     permissions:
@@ -125,13 +149,19 @@ jobs:
           path: dist
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
+          name: KinaMoci-linux-x86_64
+          path: dist
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
           name: notes
       - name: ファイルがそろっていて、ハッシュが合うこと
         run: |
           set -euo pipefail
           cd dist
           [ -s "KinaMoci-$VERSION-setup.exe" ] && [ -s "KinaMoci-$VERSION-windows-x64.zip" ]
+          [ -s "kinamoci-$VERSION-linux-x86_64.tar.zst" ]
           tr -d '\r' < SHA256SUMS.txt | sha256sum -c -
+          sha256sum -c "kinamoci-$VERSION-linux-x86_64.tar.zst.sha256"
       - name: このリポジトリのワークフローで作られた証明を付ける
         id: attest
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
@@ -139,6 +169,7 @@ jobs:
           subject-path: |
             dist/*.zip
             dist/*-setup.exe
+            dist/*.tar.zst
       # 添付がそろうまでは下書きで、そのあと公開される(gh の動き)。「最新のリリース」にはしない
       - name: 先行リリースを作る
         env:
@@ -148,7 +179,8 @@ jobs:
           cp "$BUNDLE" "dist/KinaMoci-$VERSION.sigstore.json"
           gh release create "v$VERSION" --target "$GITHUB_SHA" --prerelease --latest=false \
             --title "v$VERSION" --notes-file notes.md \
-            dist/*.zip dist/*-setup.exe dist/SHA256SUMS.txt dist/*.sigstore.json
+            dist/*.zip dist/*-setup.exe dist/SHA256SUMS.txt dist/*.sigstore.json \
+            dist/*.tar.zst dist/*.tar.zst.sha256
       # 公開したものを取り直して、確かめる。1 つでも合わなければ、ワークフローが赤になる
       - name: 公開したものを確かめる
         run: |
@@ -159,7 +191,8 @@ jobs:
           cd verify
           ls -l
           tr -d '\r' < SHA256SUMS.txt | sha256sum -c -
-          for f in *.zip *-setup.exe; do
+          sha256sum -c "kinamoci-$VERSION-linux-x86_64.tar.zst.sha256"
+          for f in *.zip *-setup.exe *.tar.zst; do
             gh attestation verify "$f" --repo "$GITHUB_REPOSITORY" --bundle "KinaMoci-$VERSION.sigstore.json" \
               --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/prerelease.yml" --source-ref refs/heads/main
           done
