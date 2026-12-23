@@ -23,6 +23,17 @@ pub struct ReviewClause {
     pub margin: Option<f64>,
     /// 差の一番小さい候補と比べた所の、(1 位の表記, その候補の表記)。区切りが違えば、文節より広い
     pub rival: Option<(String, String)>,
+    /// `rival` で比べた所の、読みの中の位置と、1 位の表記の中の始まり(どちらも文字の数)
+    pub rival_at: Option<RivalAt>,
+}
+
+/// 迷った相手の候補と比べた所。
+#[derive(Debug, Clone, PartialEq)]
+pub struct RivalAt {
+    /// 読みの中の位置(文字の数)
+    pub reading: Range<usize>,
+    /// 1 位の表記(文節をつないだもの)の中の、始まり(文字の数)
+    pub start: usize,
 }
 
 /// 印を付ける決まり。
@@ -116,7 +127,7 @@ fn differs(
     best: (&Conversion, &[Range<usize>]),
     other: (&Conversion, &[Range<usize>]),
     range: &Range<usize>,
-) -> Option<(String, String)> {
+) -> Option<(Range<usize>, String, String)> {
     let mut range = range.clone();
     loop {
         let wider = widen(best.1, &widen(other.1, &range));
@@ -127,7 +138,7 @@ fn differs(
     }
     let mine = surface_in(best.0, best.1, &range);
     let theirs = surface_in(other.0, other.1, &range);
-    (mine != theirs && !is_hiragana(&mine) && has_kanji(&theirs)).then_some((mine, theirs))
+    (mine != theirs && !is_hiragana(&mine) && has_kanji(&theirs)).then_some((range, mine, theirs))
 }
 
 fn is_hiragana(text: &str) -> bool {
@@ -166,13 +177,24 @@ pub fn review(converter: &Converter, reading: &str) -> Vec<ReviewClause> {
                 differs((best, &best_spans), (c, spans), &range).map(|pair| (pair, s - best_score))
             });
             let margin = rival.as_ref().map(|(_, m)| *m);
-            let rival = rival.map(|(pair, _)| pair);
+            let rival_at = rival.as_ref().map(|((at, _, _), _)| RivalAt {
+                reading: at.clone(),
+                start: best
+                    .segments
+                    .iter()
+                    .zip(&best_spans)
+                    .take_while(|(_, span)| span.end <= at.start)
+                    .map(|(segment, _)| segment.surface.chars().count())
+                    .sum(),
+            });
+            let rival = rival.map(|((_, mine, theirs), _)| (mine, theirs));
             ReviewClause {
                 start: range.start,
                 end: range.end,
                 surface,
                 margin,
                 rival,
+                rival_at,
             }
         })
         .collect()
@@ -234,6 +256,7 @@ mod tests {
             surface: surface.to_string(),
             margin,
             rival: None,
+            rival_at: None,
         };
         let clauses = [
             clause("機能", Some(100.0)),

@@ -193,6 +193,26 @@ pub enum PreeditState {
     Converting,
 }
 
+/// 送る前の誤変換の知らせの、1 つの印([`Session::review_notices`])。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReviewMark {
+    /// 印を付ける所(`preedit` の `text` の中の、始まりと長さ。文字の数)
+    pub start: usize,
+    pub len: usize,
+    /// 「もしかして」: 迷った相手の候補(なければ `None`)
+    pub suggestion: Option<ReviewSuggestion>,
+}
+
+/// 「もしかして」に出す、迷った相手の候補。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReviewSuggestion {
+    /// 置き換える所(`preedit` の `text` の中の、始まりと長さ。文字の数)。区切り方が違えば、印より広い
+    pub start: usize,
+    pub len: usize,
+    /// 置き換える表記(「感想を」の印なら「乾燥を」)
+    pub text: String,
+}
+
 /// 画面に出す、入力中(下線つき)の文字列。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Preedit {
@@ -986,6 +1006,18 @@ fn clause_with_first(
     }
 }
 
+/// 見直した文節ごとの、表記の中の始まり(文字の数)。
+fn surface_starts(clauses: &[review::ReviewClause]) -> Vec<usize> {
+    clauses
+        .iter()
+        .scan(0, |at, c| {
+            let start = *at;
+            *at += c.surface.chars().count();
+            Some(start)
+        })
+        .collect()
+}
+
 /// 表示中の文節(`shown`)の表記のあとに、`rest` の残り(`shown` の読みより後ろ)をつなぐ。
 fn with_shown(shown: &[LiveClause], rest: &str) -> String {
     let converted: usize = shown.iter().map(|c| c.reading.chars().count()).sum();
@@ -1669,14 +1701,132 @@ impl Session {
     }
 
     /// 送る前の誤変換の知らせ(`docs/misconversion-notice-plan.md`): 入力中の文字列のうち、間違っていそうな文節の
-    /// 位置(`preedit` の `text` の中の、始まりと長さ。文字の数)。
+    /// 位置(`preedit` の `text` の中の、始まりと長さ。文字の数)。迷った相手の候補も要るときは [`Session::review_notices`]。
+    pub fn review_marks(&self, converter: &Converter, rule: ReviewRule) -> Vec<(usize, usize)> {
+        self.review_notices(converter, rule)
+            .into_iter()
+            .map(|m| (m.start, m.len))
+            .collect()
+    }
+
+    /// 送る前の誤変換の知らせの印と、印ごとの「もしかして」(迷った相手の候補)。
     ///
     /// 見せている文字列が、読み全体の 1 位の変換と同じときだけ出す(途中がかなのまま、英単語や打ち間違いを直した所、
     /// 予測や、選び直した候補を見せているときは、出さない)。変換の結果は変えない。
-    pub fn review_marks(&self, converter: &Converter, rule: ReviewRule) -> Vec<(usize, usize)> {
-        let Some(preedit) = self.preedit() else {
+    pub fn review_notices(&self, converter: &Converter, rule: ReviewRule) -> Vec<ReviewMark> {
+        let Some((_, clauses)) = self.reviewed(converter) else {
             return Vec::new();
         };
+        let starts = surface_starts(&clauses);
+        review::flagged(&clauses, rule)
+            .into_iter()
+            .map(|i| {
+                let clause = &clauses[i];
+                let suggestion = match (&clause.rival, &clause.rival_at) {
+                    (Some((mine, theirs)), Some(at)) => Some(ReviewSuggestion {
+                        start: at.start,
+                        len: mine.chars().count(),
+                        text: theirs.clone(),
+                    }),
+                    _ => None,
+                };
+                ReviewMark {
+                    start: starts[i],
+                    len: clause.surface.chars().count(),
+                    suggestion,
+                }
+            })
+            .collect()
+    }
+
+    /// 「もしかして」を選んだ: その所を含む文節を変換中にして、迷った相手の候補を選んだ状態にする
+    /// (ほかの文節は、見せていた表記のまま)。Enter で確定すれば、候補から選んだのと同じように覚える。
+    ///
+    /// `start` と `text` は、[`Session::review_notices`] が返した [`ReviewSuggestion`] のもの。入力が変わって、
+    /// もう同じ候補が出ないときは、何も変えない。
+    pub fn accept_suggestion(&mut self, converter: &Converter, start: usize, text: &str) -> Output {
+        let corrected =
+            self.corrected || matches!(&self.state, State::Input(b) if !b.fix.is_empty());
+        let found = (!corrected)
+            .then(|| self.reviewed(converter))
+            .flatten()
+            .and_then(|(reading, clauses)| {
+                let at = clauses.iter().find_map(|c| match (&c.rival, &c.rival_at) {
+                    (Some((mine, theirs)), Some(at)) if at.start == start && theirs == text => {
+                        Some((at.reading.clone(), mine.chars().count()))
+                    }
+                    _ => None,
+                })?;
+                Some((reading, clauses, at))
+            });
+        let Some((reading, clauses, (range, mine_len))) = found else {
+            return self.shown();
+        };
+        let chars: Vec<char> = reading.chars().collect();
+        let part = |c: &review::ReviewClause| -> String { chars[c.start..c.end].iter().collect() };
+        // 置き換える所にかかる文節を、1 つにまとめる
+        let (Some(first), Some(last)) = (
+            clauses.iter().position(|c| c.end > range.start),
+            clauses.iter().rposition(|c| c.start < range.end),
+        ) else {
+            return self.shown();
+        };
+        let starts = surface_starts(&clauses);
+        let single = first == 0 && last + 1 == clauses.len();
+        let mut converting = Vec::new();
+        for (i, c) in clauses.iter().enumerate() {
+            if i < first || i > last {
+                converting.push(clause_with_first(
+                    converter,
+                    part(c),
+                    c.surface.clone(),
+                    false,
+                ));
+            } else if i == first {
+                let merged = &clauses[first..=last];
+                let merged_reading: String = chars[merged[0].start..merged[merged.len() - 1].end]
+                    .iter()
+                    .collect();
+                let shown: String = merged.iter().map(|c| c.surface.as_str()).collect();
+                let offset = start - starts[first];
+                let shown_chars: Vec<char> = shown.chars().collect();
+                let suggested: String = shown_chars[..offset]
+                    .iter()
+                    .chain(text.chars().collect::<Vec<_>>().iter())
+                    .chain(shown_chars[offset + mine_len..].iter())
+                    .collect();
+                // 先頭は、見せていた表記のまま(選んだ候補は 2 番目より後ろ。確定すれば「選んだ」と覚える)
+                let mut clause = clause_with_first(converter, merged_reading, shown, single);
+                let selected = match clause.candidates.iter().position(|t| *t == suggested) {
+                    Some(at) => at,
+                    None => {
+                        clause.candidates.insert(1, suggested);
+                        1
+                    }
+                };
+                clause.selected = selected;
+                converting.push(clause);
+            }
+        }
+        self.corrected = false;
+        self.typed_reading = None;
+        self.typed_raw = None;
+        self.typed_keys = None;
+        self.live.clear();
+        self.suggest.clear();
+        self.state = State::Converting {
+            clauses: converting,
+            focus: first,
+        };
+        let mut out = self.shown();
+        out.mode = Some(self.mode);
+        out
+    }
+
+    /// 見せている文字列を見直した結果(読みと、文節ごとの迷い)。見せている文字列が、読み全体の 1 位の変換と
+    /// 違えば `None`。
+    fn reviewed(&self, converter: &Converter) -> Option<(String, Vec<review::ReviewClause>)> {
+        let preedit = self.preedit()?;
         let reading: String = match &self.state {
             State::Input(_) if !self.live.shown.is_empty() => {
                 self.live.shown.iter().map(|c| c.reading.as_str()).collect()
@@ -1684,25 +1834,11 @@ impl Session {
             State::Converting { clauses, .. } => {
                 clauses.iter().map(|c| c.reading.as_str()).collect()
             }
-            _ => return Vec::new(),
+            _ => return None,
         };
         let clauses = review::review(converter, &reading);
         let text: String = clauses.iter().map(|c| c.surface.as_str()).collect();
-        if text != preedit.text {
-            return Vec::new();
-        }
-        let starts: Vec<usize> = clauses
-            .iter()
-            .scan(0, |at, c| {
-                let start = *at;
-                *at += c.surface.chars().count();
-                Some(start)
-            })
-            .collect();
-        review::flagged(&clauses, rule)
-            .into_iter()
-            .map(|i| (starts[i], clauses[i].surface.chars().count()))
-            .collect()
+        (text == preedit.text).then_some((reading, clauses))
     }
 
     /// 割り当てに従う動き。いまのモードのままでよければ、受け取って、何もしない。
@@ -2468,6 +2604,77 @@ mod tests {
         let mut s = live_session(SpaceClause::default());
         type_str(&mut s, "te", Some(&engine));
         assert!(s.review_marks(&engine, rule).is_empty());
+    }
+
+    #[test]
+    fn a_suggestion_names_the_close_homophone_and_choosing_it_is_learned_as_a_pick() {
+        // 天気と転機が、ほとんど同じ点
+        let engine = mini_with(&[("てんき", 1, 1, 3600, "転機")]);
+        let rule = ReviewRule {
+            margin: 800.0,
+            max_flags: 1,
+        };
+        let shared = shared_learning();
+        let mut s = learning_session(&shared);
+        s.set_live(LiveOptions {
+            enabled: true,
+            space: SpaceClause::default(),
+        });
+        type_str(&mut s, "kyouhaiitenkidesune", Some(&engine));
+        let before = s.preedit().unwrap().text;
+        let marks = s.review_notices(&engine, rule);
+        assert_eq!(marks.len(), 1, "{marks:?}");
+        let suggestion = marks[0].suggestion.clone().unwrap();
+        assert!(suggestion.text.contains("転機"), "{suggestion:?}");
+        let shown: String = before
+            .chars()
+            .skip(suggestion.start)
+            .take(suggestion.len)
+            .collect();
+        assert!(shown.contains("天気"), "{shown}");
+        // 古い候補では、何も変わらない
+        s.accept_suggestion(&engine, suggestion.start, "違う");
+        assert!(s.candidates().is_none());
+        assert_eq!(s.preedit().unwrap().text, before);
+        // 選ぶと、その文節を変換中にして、相手の候補を選ぶ。ほかは見せていたまま
+        let out = s.accept_suggestion(&engine, suggestion.start, &suggestion.text);
+        let expected: String = before
+            .chars()
+            .take(suggestion.start)
+            .chain(suggestion.text.chars())
+            .chain(before.chars().skip(suggestion.start + suggestion.len))
+            .collect();
+        assert_eq!(out.preedit.unwrap().text, expected);
+        let (candidates, selected) = s.candidates().unwrap();
+        assert!(selected > 0);
+        assert!(candidates[selected].contains("転機"));
+        let committed = key(&mut s, Key::Enter, Some(&engine)).committed.unwrap();
+        assert_eq!(committed, expected);
+        // 候補から選んだのと同じに覚えたので、次は、はじめから転機
+        type_str(&mut s, "kyouhaiitenkidesune", Some(&engine));
+        assert!(s.preedit().unwrap().text.contains("転機"));
+    }
+
+    #[test]
+    fn a_suggestion_can_be_chosen_after_space_and_is_not_learned_in_a_no_learning_field() {
+        let engine = mini_with(&[("てんき", 1, 1, 3600, "転機")]);
+        let shared = shared_learning();
+        let mut s = learning_session(&shared);
+        s.set_no_learning(true);
+        s.set_live(LiveOptions {
+            enabled: true,
+            space: SpaceClause::default(),
+        });
+        type_str(&mut s, "kyouhaiitenkidesune", Some(&engine));
+        // Space で変換したあとからでも選べる
+        key(&mut s, Key::Space, Some(&engine));
+        let marks = s.review_notices(&engine, ReviewRule::default());
+        let suggestion = marks[0].suggestion.clone().unwrap();
+        s.accept_suggestion(&engine, suggestion.start, &suggestion.text);
+        let (candidates, selected) = s.candidates().unwrap();
+        assert!(candidates[selected].contains("転機"));
+        key(&mut s, Key::Enter, Some(&engine));
+        assert!(learning::read(&shared).is_empty());
     }
 
     #[test]
