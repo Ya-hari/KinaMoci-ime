@@ -40,7 +40,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows::core::{BOOL, ComObject, GUID, IUnknownImpl, Interface, Ref, Result, implement};
 
 use kinamoci_core::app_modes;
-use kinamoci_ipc::ime::{Candidates, CandidatesKind, WindowLook};
+use kinamoci_ipc::ime::{Candidates, CandidatesKind, ReviewSuggestion, WindowLook};
 
 use crate::backend::{self, Backend};
 use crate::candidate_layout::{self, Rect, Style};
@@ -581,6 +581,20 @@ struct Marked {
     marks: Vec<Vec<(i32, i32)>>,
     /// 文書を表示している窓(手前でなくなったら、印を隠す)
     owner: Option<HWND>,
+    /// 迷った相手の候補(「もしかして」)。印を出せたら、候補の窓の一番上に足す
+    suggestion: Option<ReviewSuggestion>,
+    /// 「もしかして」を窓に出した(この間の Tab の 1 回目で、選ぶ)
+    offered: bool,
+}
+
+/// 印の所を読んだ結果。
+struct MarkPlace {
+    /// 印の線(行ごと)
+    segments: Vec<Segment>,
+    /// 文書を表示している窓
+    owner: Option<HWND>,
+    /// 印の文字を囲む四角(候補の窓が出ていないとき、「もしかして」の窓を、この下に出す)
+    area: Rect,
 }
 
 /// 印の所の、画面の上の位置(行ごと)と、文書を表示している窓。アプリが位置を答えなければ `None`。
@@ -590,7 +604,7 @@ fn mark_segments(
     ec: u32,
     range: &ITfRange,
     marks: &[Vec<(i32, i32)>],
-) -> Option<(Vec<Segment>, Option<HWND>)> {
+) -> Option<MarkPlace> {
     let view = call!(context.GetActiveView()).ok()?;
     let owner = call!(view.GetWnd()).ok().filter(|hwnd| !hwnd.is_invalid());
     let ask =
@@ -604,17 +618,44 @@ fn mark_segments(
                 .then_some((rect.left, rect.top, rect.right, rect.bottom))
         };
     let mut segments = Vec::new();
+    let mut area: Option<Rect> = None;
     for chars in marks {
-        let each: Option<Vec<_>> = chars.iter().map(|&(s, e)| ask(s, e)).collect();
-        match each {
-            Some(rects) => segments.extend(review_overlay::group_lines(&rects)),
-            None => {
-                let whole = ask(chars.first()?.0, chars.last()?.1)?;
-                segments.extend(review_overlay::group_lines(&[whole]));
-            }
+        let rects = match chars
+            .iter()
+            .map(|&(s, e)| ask(s, e))
+            .collect::<Option<Vec<_>>>()
+        {
+            Some(rects) => rects,
+            None => vec![ask(chars.first()?.0, chars.last()?.1)?],
+        };
+        segments.extend(review_overlay::group_lines(&rects));
+        for &(left, top, right, bottom) in &rects {
+            area = Some(match area {
+                None => Rect {
+                    left,
+                    top,
+                    right,
+                    bottom,
+                },
+                Some(a) => Rect {
+                    left: a.left.min(left),
+                    top: a.top.min(top),
+                    right: a.right.max(right),
+                    bottom: a.bottom.max(bottom),
+                },
+            });
         }
     }
-    Some((segments, owner))
+    Some(MarkPlace {
+        segments,
+        owner,
+        area: area?,
+    })
+}
+
+/// 修飾キーなしの Tab か(「もしかして」を選ぶキー)。
+fn is_plain_tab(event: &KeyEvent) -> bool {
+    event.key == Key::Tab && event.modifiers == Default::default()
 }
 
 /// `owner` の窓(の一番外の窓)が、いま手前にあるか。
@@ -681,6 +722,8 @@ pub struct TextService {
     review_overlay: RefCell<ReviewOverlay>,
     /// 印の窓を出せなかったことを、ログに書いたか(1 つのアプリにつき 1 度)
     review_error_logged: Cell<bool>,
+    /// 最後に候補の窓に出した見た目(候補がないときに、「もしかして」だけの窓を出すため)
+    last_look: RefCell<Option<WindowLook>>,
     _keep: KeepLoaded,
 }
 
@@ -723,6 +766,7 @@ impl TextService {
             review_marked: RefCell::new(None),
             review_overlay: RefCell::new(ReviewOverlay::default()),
             review_error_logged: Cell::new(false),
+            last_look: RefCell::new(None),
             _keep: KeepLoaded::new(),
         }
     }
@@ -759,14 +803,122 @@ impl TextService {
         self.hide_review();
     }
 
-    /// 印の窓を隠して、印の覚えを捨てる。
+    /// 印の窓を隠して、印の覚えを捨てる。「もしかして」を出していたら、候補の窓から外す。
     fn hide_review(&self) {
         if let Ok(mut overlay) = self.review_overlay.try_borrow_mut() {
             overlay.hide();
         }
-        if let Ok(mut marked) = self.review_marked.try_borrow_mut() {
-            *marked = None;
+        let offered = self
+            .review_marked
+            .try_borrow_mut()
+            .ok()
+            .and_then(|mut marked| marked.take())
+            .is_some_and(|m| m.offered);
+        if offered {
+            self.withdraw_suggestion();
         }
+    }
+
+    /// 候補ウィンドウを触る。**窓の失敗やパニックは、ここで止めて、キーの処理に影響させない。**
+    fn with_candidate_window(&self, f: impl FnOnce(&mut CandidateWindow)) {
+        let _ = guarded("the candidate window", || {
+            if let Ok(mut window) = self.candidate_window.try_borrow_mut() {
+                f(&mut window);
+            }
+            Ok(())
+        });
+    }
+
+    /// 出している「もしかして」(Tab で選べるもの)。
+    fn offered_suggestion(&self) -> Option<ReviewSuggestion> {
+        self.review_marked.try_borrow().ok().and_then(|m| {
+            m.as_ref()
+                .filter(|m| m.offered)
+                .and_then(|m| m.suggestion.clone())
+        })
+    }
+
+    /// 候補の窓の一番上に「もしかして」の行を足す。候補の窓が出ていなければ、`area`(印の文字)の下に、
+    /// この行だけの窓を出す。出せたら `true`。
+    fn offer_suggestion(&self, text: &str, area: Rect, owner: Option<HWND>) -> bool {
+        let candidates = self
+            .with_state(|s| s.backend.candidates().cloned())
+            .flatten();
+        let look = self.last_look.try_borrow().ok().and_then(|l| l.clone());
+        let mut offered = false;
+        self.with_candidate_window(|window| {
+            // 出ている窓は、その場所のまま中身だけ直す
+            let anchor = (!window.is_visible()).then_some(area);
+            window.set_suggestion(Some(text.to_string()));
+            let result = match &candidates {
+                Some(c) => {
+                    let (selected, style) = candidate_layout::selection_and_style(c);
+                    window.show(
+                        &c.items,
+                        selected,
+                        style,
+                        &c.reading,
+                        &c.look.clone().or(look).unwrap_or_default(),
+                        anchor,
+                        owner,
+                    )
+                }
+                None => {
+                    window.set_note(None);
+                    window.show(
+                        &[],
+                        None,
+                        Style::Input {
+                            prediction_start: 0,
+                        },
+                        "",
+                        &look.unwrap_or_default(),
+                        anchor,
+                        owner,
+                    )
+                }
+            };
+            match result {
+                Ok(()) => offered = window.is_visible(),
+                Err(reason) => {
+                    log!("candidate window: {reason}");
+                    window.set_suggestion(None);
+                    window.hide();
+                }
+            }
+        });
+        offered
+    }
+
+    /// 「もしかして」の行を、候補の窓から外す(候補がなければ、窓を隠す)。
+    fn withdraw_suggestion(&self) {
+        let candidates = self
+            .with_state(|s| s.backend.candidates().cloned())
+            .flatten();
+        self.with_candidate_window(|window| {
+            window.set_suggestion(None);
+            if !window.is_visible() {
+                return;
+            }
+            let Some(c) = candidates else {
+                window.hide();
+                return;
+            };
+            let (selected, style) = candidate_layout::selection_and_style(&c);
+            let result = window.show(
+                &c.items,
+                selected,
+                style,
+                &c.reading,
+                &c.look.clone().unwrap_or_default(),
+                None,
+                None,
+            );
+            if let Err(reason) = result {
+                log!("candidate window: {reason}");
+                window.hide();
+            }
+        });
     }
 
     /// 入力が止まった状態に戻す(失敗したときなど)。画面の文字は、そのまま残る。
@@ -902,11 +1054,16 @@ impl ITfKeyEventSink_Impl for TextService_Impl {
             let Some(event) = self.key_event(wparam, lparam) else {
                 return Ok(BOOL::from(false));
             };
-            // 手が動いた。止まってからの知らせは、待ち直す
-            self.stop_review();
             if pic.as_ref().is_some_and(keyboard_disabled) {
+                self.stop_review();
                 return Ok(BOOL::from(false));
             }
+            // 「もしかして」を出している間の Tab は、受け取って選ぶ(印は、OnKeyDown で選ぶまで残す)
+            if is_plain_tab(&event) && self.offered_suggestion().is_some() {
+                return Ok(BOOL::from(true));
+            }
+            // 手が動いた。止まってからの知らせは、待ち直す
+            self.stop_review();
             let eaten = self
                 .with_state(|s| s.backend.test_key(&event))
                 .unwrap_or(false);
@@ -925,6 +1082,9 @@ impl ITfKeyEventSink_Impl for TextService_Impl {
             let Some(event) = self.key_event(wparam, lparam) else {
                 return Ok(BOOL::from(false));
             };
+            let suggestion = is_plain_tab(&event)
+                .then(|| self.offered_suggestion())
+                .flatten();
             self.stop_review();
             if pic.as_ref().is_some_and(keyboard_disabled) {
                 // 入力中の文字が、前の入力欄に残っていれば、こちらの状態は捨てる(画面の文字は、残る)
@@ -933,7 +1093,16 @@ impl ITfKeyEventSink_Impl for TextService_Impl {
                 }
                 return Ok(BOOL::from(false));
             }
-            self.handle_key(pic, &event)
+            match suggestion {
+                // Tab の 1 回目: 「もしかして」を選ぶ。選べなければ、ふつうの Tab
+                Some(suggestion) => self.handle_with(pic, &event, |b| {
+                    Some(
+                        b.accept_suggestion(&suggestion)
+                            .unwrap_or_else(|| b.send_key(&event)),
+                    )
+                }),
+                None => self.handle_key(pic, &event),
+            }
         })
     }
 
@@ -1068,11 +1237,15 @@ impl TextService_Impl {
         if marks.is_empty() {
             return;
         }
+        // 「もしかして」は 1 つ(印のうち、最初に相手が付いたもの)
+        let suggestion = found.marks.iter().find_map(|m| m.suggestion.clone());
         if let Ok(mut marked) = self.review_marked.try_borrow_mut() {
             *marked = Some(Marked {
                 context,
                 marks,
                 owner: None,
+                suggestion,
+                offered: false,
             });
         }
         self.measure_review(key);
@@ -1121,11 +1294,16 @@ impl TextService_Impl {
     }
 
     /// 読んだ位置に、印の窓を出す。位置が分からなければ、隠す(代わりの位置には出さない)。
-    fn place_review(&self, key: u64, found: Option<(Vec<Segment>, Option<HWND>)>) {
+    fn place_review(&self, key: u64, found: Option<MarkPlace>) {
         if self.review_key.get() != key {
             return;
         }
-        let Some((segments, owner)) = found.filter(|(s, _)| !s.is_empty()) else {
+        let Some(MarkPlace {
+            segments,
+            owner,
+            area,
+        }) = found.filter(|p| !p.segments.is_empty())
+        else {
             self.hide_review();
             return;
         };
@@ -1144,10 +1322,27 @@ impl TextService_Impl {
             }
             Err(_) => return,
         }
-        if let Ok(mut marked) = self.review_marked.try_borrow_mut()
-            && let Some(marked) = marked.as_mut()
-        {
-            marked.owner = owner;
+        let offer = match self.review_marked.try_borrow_mut() {
+            Ok(mut marked) => marked.as_mut().and_then(|marked| {
+                marked.owner = owner;
+                // 「もしかして」は、印を初めて出せたときに 1 回だけ足す(読み直しのたびには、足さない)
+                (!marked.offered)
+                    .then(|| marked.suggestion.as_ref().map(|s| s.text.clone()))
+                    .flatten()
+            }),
+            Err(_) => None,
+        };
+        if let Some(text) = offer {
+            let offered = self.offer_suggestion(&text, area, owner);
+            if let Ok(mut marked) = self.review_marked.try_borrow_mut()
+                && let Some(marked) = marked.as_mut()
+            {
+                // 出せなくても、もう一度は試さない(印だけを出す)
+                marked.offered = offered;
+                if !offered {
+                    marked.suggestion = None;
+                }
+            }
         }
         // 出している間は、スクロールや窓の移動に合わせて、ときどき読み直す
         let service = self.to_object();
@@ -1510,16 +1705,6 @@ impl TextService_Impl {
         self.show_candidates(&candidates, Some(anchor), message);
     }
 
-    /// 候補ウィンドウを触る。**窓の失敗やパニックは、ここで止めて、キーの処理に影響させない。**
-    fn with_candidate_window(&self, f: impl FnOnce(&mut CandidateWindow)) {
-        let _ = guarded("the candidate window", || {
-            if let Ok(mut window) = self.candidate_window.try_borrow_mut() {
-                f(&mut window);
-            }
-            Ok(())
-        });
-    }
-
     /// 入力モードを切り替えたことを、カーソルのそばに短く出す。位置が分からなければ、出さない。
     fn show_mode_popup(&self, context: &ITfContext, mode: Mode, look: &WindowLook) {
         let Some(client_id) = self.with_state(|s| s.client_id) else {
@@ -1572,6 +1757,11 @@ impl TextService_Impl {
         message: Option<&'static str>,
     ) {
         let (selected, style) = candidate_layout::selection_and_style(candidates);
+        if let Some(look) = &candidates.look
+            && let Ok(mut last) = self.last_look.try_borrow_mut()
+        {
+            *last = Some(look.clone());
+        }
         self.with_candidate_window(|window| {
             window.set_note(candidate_layout::footer_note(candidates, message));
             let result = window.show(

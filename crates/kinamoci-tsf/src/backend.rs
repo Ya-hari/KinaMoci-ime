@@ -576,6 +576,40 @@ impl<C: Connector> Backend<C> {
         }
     }
 
+    /// 「もしかして」を選ぶ(出ている間の、Tab の 1 回目)。サーバーが、その所を変換中にして、選んだ候補を出した答えを返す。
+    /// 選べなければ(つながっていない、打ち直したあと、サーバーのエラー、時間切れ)`None`。呼んだ側は、ふつうのキーとして送る。
+    /// 時間切れなどで接続が使えなくなったら、キーのときと同じく、逃げ道に移る(画面の文字は、そのまま)。
+    pub fn accept_suggestion(&mut self, suggestion: &ime::ReviewSuggestion) -> Option<Output> {
+        self.forget_review();
+        self.popup_due = false;
+        if self.pending.is_some() || self.restored || self.resync.is_some() || self.shown.is_none()
+        {
+            return None;
+        }
+        let remote = self.remote.as_mut()?;
+        match remote
+            .client
+            .accept_suggestion(remote.session, suggestion.start, &suggestion.text)
+        {
+            Ok(out) => {
+                self.server_errors = 0;
+                self.watch_backspace = None;
+                let out = self.apply_remote(out);
+                // 変換中になった(打ち直せる読みの入力ではない)
+                self.typed = None;
+                Some(out)
+            }
+            Err(ClientError::Server(body)) => {
+                self.log_server_error(&body);
+                None
+            }
+            Err(e) => {
+                self.fail_over(&e, true);
+                None
+            }
+        }
+    }
+
     // ---- 内部 ----------------------------------------------------------------
 
     fn forget_review(&mut self) {
