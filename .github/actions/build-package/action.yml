@@ -6,34 +6,32 @@ description: ビルドして、辞書を作り、zip・setup.exe・SHA256SUMS.tx
 # (kinamoci-update の ALLOWED_SIGNERS は、release.yml と prerelease.yml だけを認める)。
 #
 # RUSTFLAGS は設定しない。設定すると .cargo/config.toml が効かなくなり、C ランタイムが静的に取り込まれない。
-# 配るものなので、ビルドのキャッシュも使わない
+#
+# 時間を縮めるため、2 つのことをしている(docs/release.md の「ビルドのキャッシュ」):
+# - Rust のビルドは、main で作ったキャッシュを読むだけで使う(windows-rust-build)。保存は、main の build-cache.yml だけが行う。
+#   KinaMoci 自身の crate は、毎回ソースからビルドする
+# - 依存している crate のライセンスの一覧は、同じワークフローの licenses の仕事(Linux)が作る。ここでは、それを待って受け取る。
+#   呼ぶ仕事には、actions: read の権限が要る(できたかを調べるため)
 inputs:
   version:
     description: 版。省くと、Cargo.toml の版
     required: false
     default: ''
+  licenses-artifact:
+    description: licenses の仕事が作る、ライセンスの一覧の成果物の名前
+    required: false
+    default: third-party-licenses
+  licenses-job:
+    description: licenses の仕事の名前(失敗していたら、待たずに止めるため)
+    required: false
+    default: licenses
 
 runs:
   using: composite
   steps:
-    - name: Rust と cargo-about を用意する
-      shell: bash
-      env:
-        # cargo-about は、ビルドせず、配布されている実行ファイルを照合して使う。版を替えるときは、ハッシュも一緒に直す
-        ABOUT_VERSION: 0.9.3
-        ABOUT_SHA256: 9e2942533ef1c592c4a70bdb384cae1550a3f5fc9ae40379b6662e3d2f16fe02
-      run: |
-        rustup update stable --no-self-update
-        rustup default stable
-        cd "$(cygpath -u "$RUNNER_TEMP")"
-        name="cargo-about-$ABOUT_VERSION-x86_64-pc-windows-msvc"
-        curl -fsSL --retry 3 -O "https://github.com/EmbarkStudios/cargo-about/releases/download/$ABOUT_VERSION/$name.tar.gz"
-        echo "$ABOUT_SHA256  $name.tar.gz" | sha256sum --check --strict -
-        tar -xzf "$name.tar.gz"
-        cygpath -w "$PWD/$name" >> "$GITHUB_PATH"
-    - name: ビルドする
-      shell: pwsh
-      run: cargo build --release --locked -p kinamoci-tsf -p kinamoci-server -p kinamoci-settings -p kinamoci-dictool
+    - uses: ./.github/actions/windows-rust-build
+      with:
+        mode: restore
     - name: 辞書の元データを取得する
       shell: bash
       run: |
@@ -74,9 +72,30 @@ runs:
       run: |
         gh release download "$LM_TAG" --repo "$GITHUB_REPOSITORY" --pattern lm.kmlm --dir build
         echo "$LM_SHA256  build/lm.kmlm" | sha256sum --check --strict -
-    - name: 依存している crate のライセンスの一覧を作る
-      shell: pwsh
-      run: cargo about generate --workspace --locked --fail -o THIRD-PARTY-LICENSES.html packaging/about.hbs
+    # licenses の仕事(Linux)は、ここに来るまでに終わっていることが多い。終わっていなければ、10 分まで待つ
+    - name: ライセンスの一覧ができるのを待つ
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        NAME: ${{ inputs.licenses-artifact }}
+        JOB: ${{ inputs.licenses-job }}
+      run: |
+        set -euo pipefail
+        api="repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+        for _ in $(seq 60); do
+          n=$(gh api "$api/artifacts?name=$NAME" --jq '.total_count')
+          if [ "$n" -ge 1 ]; then exit 0; fi
+          failed=$(gh api "$api/jobs?per_page=100" --jq "[.jobs[] | select(.name == \"$JOB\" and .status == \"completed\" and .conclusion != \"success\")] | length")
+          [ "$failed" = 0 ] || { echo "::error::$JOB の仕事が失敗しました。ライセンスの一覧がありません"; exit 1; }
+          sleep 10
+        done
+        echo "::error::10 分待っても、ライセンスの一覧($NAME)ができません"
+        exit 1
+    - name: ライセンスの一覧を受け取る
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      with:
+        name: ${{ inputs.licenses-artifact }}
+        path: .
     - name: zip を作る
       shell: powershell
       env:
