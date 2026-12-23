@@ -25,7 +25,7 @@ KinaMoci (KinaMoci-IME) is a free, open-source Japanese input method (IME) for W
 3. Win+Space で「日本語 - KinaMoci」を選びます。サインアウトは要りません
 
 - **必要なもの:** 64 ビット(x64)の Windows 10・11(ARM64 は対象外)。日本語の言語リストに Microsoft IME があること(なければ、何も変えずに止まります)
-- **署名:** ファイルには、まだコード署名がありません(下の[コード署名の方針](#コード署名の方針-code-signing-policy)。申請中です)。Windows が警告を出すことがあります。ダウンロードしたものは、`SHA256SUMS.txt` のハッシュと、ビルドの証明(GitHub の attestation)で確かめられます
+- **署名:** ファイルには、まだコード署名がありません(下の[コード署名の方針](#コード署名の方針-code-signing-policy)。申請の準備をしています)。Windows が警告を出すことがあります。ダウンロードしたものは、`SHA256SUMS.txt` のハッシュと、ビルドの証明(GitHub の attestation)で確かめられます
 - **打てなくなったら:** Win+Space で Microsoft IME に戻すか、スタートメニューの「KinaMoci の復旧」を使います([docs/recovery.md](docs/recovery.md))
 - **解除:** 「設定 > アプリ > インストールされているアプリ」で、KinaMoci の「アンインストール」
 
@@ -33,7 +33,7 @@ zip 版、ハッシュの確かめ方、更新と解除の詳しいことは [do
 
 ## できること
 
-最新の正式な版(0.5.2)でできることです。どの機能も、設定画面でオフにできます。
+最新の正式な版(0.5.2)でできることです。ライブ変換、予測変換、打ち間違いの吸収、日本語と英語の見分け、学習は、設定画面でオフにできます。
 
 - **変換:** ローマ字で打って、Space で文節ごとに変換します。← → で文節を移り、Shift+← → で文節の長さを変えます。候補は数字キー(1〜9)でも選べます
 - **ライブ変換と予測変換:** 打った端から変換して見せます。入力中に予測の候補を出し、Tab で選びます
@@ -197,7 +197,7 @@ Issue と Pull Request を歓迎します。貢献は、MIT OR Apache-2.0 で受
 
 ## コード署名の方針 (Code signing policy)
 
-**今の状態: 申請中です。** [SignPath Foundation](https://signpath.org) に、オープンソース向けの無償のコード署名を申請しています。今、配っているファイルには、まだ署名がありません。承認されたら、次の方針で署名します。
+**今の状態: 申請の準備をしています。** [SignPath Foundation](https://signpath.org) に、オープンソース向けの無償のコード署名を申請する準備をしています。今、配っているファイルには、まだ署名がありません。承認されたら、次の方針で署名します。
 
 Free code signing provided by [SignPath.io](https://about.signpath.io), certificate by [SignPath Foundation](https://signpath.org)
 
@@ -210,4 +210,4 @@ Free code signing provided by [SignPath.io](https://about.signpath.io), certific
   - ほかの人からの変更(Pull Request)は、レビューしてから入れます
 - **プライバシー:** [PRIVACY.md](PRIVACY.md)(プライバシーポリシー)。変換は PC の中だけで動き、入力した内容も利用状況も送りません。0.6.0 からは、新しい版を確かめるために GitHub のリリース一覧を読みます(インストールのときと設定画面で止められます)
 
-In English: we have applied to SignPath Foundation for free code signing, and **the files are not signed yet**. Once accepted, only installers (`setup.exe`), executables and DLLs built by GitHub Actions from the source in this repository will be signed, and every signing request is approved manually. Committers, reviewers and approvers: [Ya-hari](https://github.com/Ya-hari); pull requests from others are reviewed before merging. Privacy policy: [PRIVACY.md](PRIVACY.md). KinaMoci never sends what you type or how you use it; starting with 0.6.0, the settings app reads the GitHub release list to check for updates, which can be turned off in the installer and in the settings app.
+In English: we are preparing to apply to SignPath Foundation for free code signing, and **the files are not signed yet**. Once accepted, only installers (`setup.exe`), executables and DLLs built by GitHub Actions from the source in this repository will be signed, and every signing request is approved manually. Committers, reviewers and approvers: [Ya-hari](https://github.com/Ya-hari); pull requests from others are reviewed before merging. Privacy policy: [PRIVACY.md](PRIVACY.md). KinaMoci never sends what you type or how you use it; starting with 0.6.0, the settings app reads the GitHub release list to check for updates, which can be turned off in the installer and in the settings app.

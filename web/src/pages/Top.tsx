@@ -223,7 +223,7 @@ function Install() {
             setup.exe をダウンロード
           </LinkButton>
           <p className={styles.caution}>
-            まだ署名がなく(申請中)、Windows が警告を出すことがあります。打てなくなったら、スタートメニューの「KinaMoci
+            まだ署名がなく(申請の準備中)、Windows が警告を出すことがあります。打てなくなったら、スタートメニューの「KinaMoci
             の復旧」から戻せます。
           </p>
         </motion.div>
@@ -243,9 +243,9 @@ function CodeSigning() {
           コード署名の方針 <span lang="en">(Code signing policy)</span>
         </h2>
         <p>
-          <strong>今の状態: 申請中です。</strong>
+          <strong>今の状態: 申請の準備をしています。</strong>
           <a href="https://signpath.org">SignPath Foundation</a>
-          に、オープンソース向けの無償のコード署名を申請しています。今、配っているファイルには、まだ署名がありません。承認されたら、次の方針で署名します。
+          に、オープンソース向けの無償のコード署名を申請する準備をしています。今、配っているファイルには、まだ署名がありません。承認されたら、次の方針で署名します。
         </p>
         <p lang="en" className={styles.signingCredit}>
           Free code signing provided by <a href="https://about.signpath.io">SignPath.io</a>, certificate by{' '}
@@ -272,7 +272,7 @@ function CodeSigning() {
           </li>
         </ul>
         <p lang="en" className={styles.signingEnglish}>
-          We have applied to SignPath Foundation for free code signing, and the files are not signed yet. Once accepted,
+          We are preparing to apply to SignPath Foundation for free code signing, and the files are not signed yet. Once accepted,
           only installers (setup.exe), executables and DLLs built by GitHub Actions from the source in{' '}
           <a href={REPOSITORY_URL}>this repository</a> will be signed, and every signing request is approved manually.
           Committers, reviewers and approvers: <a href={OWNER_URL}>Ya-hari</a>; pull requests from others are reviewed
