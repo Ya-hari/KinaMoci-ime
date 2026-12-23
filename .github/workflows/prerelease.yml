@@ -37,6 +37,8 @@ jobs:
       pull-requests: read
     outputs:
       version: ${{ steps.version.outputs.version }}
+    env:
+      APP_ID: ${{ secrets.KINAMOCI_APP_ID }}
     steps:
       - name: 公開は main からだけ
         if: ${{ inputs.publish && github.ref != 'refs/heads/main' }}
@@ -65,9 +67,21 @@ jobs:
           version=$(git tag --list | scripts/release/next-prerelease.sh "$CHANNEL" "$BASE")
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "::notice::$version を作ります"
+      # beta の説明文は、正式な版と同じ作り方(build-notes.sh)で、releases/generate-notes を使う。この API は書き込みの権限が要り、
+      # この仕事の GITHUB_TOKEN(読むだけ)では 403 になる。そこで、説明文の下書き(release-notes.yml)と同じ GitHub App のトークンを使う。
+      # 権限は、説明文を作るのに要るものだけに絞る。トークンを渡すのは、次の「説明文を作る」の手順だけ。alpha では使わない
+      - name: GitHub App のトークンを作る(beta の説明文のため)
+        id: app
+        if: ${{ env.APP_ID != '' && inputs.channel == 'beta' }}
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          app-id: ${{ secrets.KINAMOCI_APP_ID }}
+          private-key: ${{ secrets.KINAMOCI_APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: read
       - name: 説明文を作る
         env:
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ steps.app.outputs.token || github.token }}
           GH_REPO: ${{ github.repository }}
           VERSION: ${{ steps.version.outputs.version }}
         run: |

@@ -59,6 +59,7 @@
 - **作り方**は正式な版と同じ手順(Windows 版は [build-package](../.github/actions/build-package/action.yml)、Linux 版は [build-linux-package](../.github/actions/build-linux-package/action.yml))。ハッシュ・来歴の証明・証明の束も同じように付ける(1 つの束が、zip・setup.exe・.tar.zst を含む)。公開したあとで取り直して確かめる
 - **添付するもの**: Windows 版の zip・`setup.exe`・`SHA256SUMS.txt`・証明の束と、Linux 版の `.tar.zst`・`.tar.zst.sha256`
 - **説明文**(`scripts/release/prerelease-notes.sh`): beta は、前の正式な版からの「リリースに載せる一文」。alpha は、前のタグからのコミットの題。どちらも先頭に「先行版です」の注意が入る
+  - beta の説明文は、書き込みの権限が要る API(`releases/generate-notes`)を使うので、説明文の下書きと同じ GitHub App「KinaMoci」のトークンで作る(権限は contents の書き込みと pull-requests の読み取りだけに絞る)。App の鍵がないと、beta は作れない(alpha は作れる)
 - GitHub の「最新のリリース」は正式な版のまま。release-please は、`.release-please-manifest.json` の版と同じタグだけを見るので、先行版のタグがあっても次の版は変わらない
 - 正式な版に戻すときは、正式な版の `setup.exe` を上書きで入れる
 
