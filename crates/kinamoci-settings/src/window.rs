@@ -102,6 +102,7 @@ struct SettingsView {
     /// 2 つのスライダーが、描かれた場所(押した位置を、スライダーの中の位置にするため)
     radius_bounds: Rc<Cell<Bounds<Pixels>>>,
     font_bounds: Rc<Cell<Bounds<Pixels>>>,
+    review_delay_bounds: Rc<Cell<Bounds<Pixels>>>,
     /// 学習を消すボタンを押して、確認を出しているか
     confirm_clear: bool,
     /// 打ち間違いの記録を消すボタンを押して、確認を出しているか
@@ -164,6 +165,7 @@ impl SettingsView {
             settings,
             radius_bounds: Rc::default(),
             font_bounds: Rc::default(),
+            review_delay_bounds: Rc::default(),
             applied: None,
             confirm_clear: false,
             confirm_clear_typo: false,
@@ -658,6 +660,51 @@ impl SettingsView {
                         view.change_conversion(cx, |v| v.english_detect = !v.english_detect)
                     }),
                 ),
+            ),
+            group("送る前の誤変換の知らせ"),
+            row(
+                "送る前の誤変換の知らせ",
+                "手が止まったとき、間違っていそうな文節の下線を変えて知らせる。候補の順は変わらない",
+                controls::switch(
+                    "review-notice",
+                    c.review_notice,
+                    Self::tap(cx, |view, cx| {
+                        view.change_conversion(cx, |v| v.review_notice = !v.review_notice)
+                    }),
+                ),
+            ),
+            row(
+                "知らせるまでの時間",
+                "手が止まってから、印を出すまで",
+                h_flex()
+                    .gap(px(10.))
+                    .child(controls::value_text(model::review_delay_text(
+                        c.review_delay_ms,
+                    )))
+                    .child(if c.review_notice {
+                        controls::slider(
+                            "review-delay",
+                            model::review_delay_step(c.review_delay_ms),
+                            model::REVIEW_DELAY_STEPS.0,
+                            model::REVIEW_DELAY_STEPS.1,
+                            self.review_delay_bounds.clone(),
+                            Box::new(cx.listener(|view, step: &i32, _, cx| {
+                                let step = *step;
+                                let now = model::conversion_view_of(&view.settings).review_delay_ms;
+                                // 同じ目盛りのままなら、保存しない(手で書いた 850 なども、動かすまで残す)
+                                if model::review_delay_step(now) != step {
+                                    view.change_conversion(cx, |v| v.review_delay_ms = step * 100);
+                                }
+                            })),
+                        )
+                    } else {
+                        // オフのときは、動かせない
+                        controls::static_slider(
+                            model::review_delay_step(c.review_delay_ms),
+                            model::REVIEW_DELAY_STEPS.0,
+                            model::REVIEW_DELAY_STEPS.1,
+                        )
+                    }),
             ),
             controls::notice("ここから下の機能はまだ使えません。並べた項目と値は仮の表示です。"),
             group("候補の並べ方"),

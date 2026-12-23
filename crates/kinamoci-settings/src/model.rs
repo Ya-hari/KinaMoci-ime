@@ -33,6 +33,10 @@ pub struct ConversionView {
     pub typo_absorption: bool,
     /// 日本語と英語を自動で見分ける
     pub english_detect: bool,
+    /// 送る前の誤変換の知らせ
+    pub review_notice: bool,
+    /// 手が止まってから知らせるまでの時間(ミリ秒)
+    pub review_delay_ms: i32,
 }
 
 pub fn conversion_view_of(settings: &Settings) -> ConversionView {
@@ -42,11 +46,29 @@ pub fn conversion_view_of(settings: &Settings) -> ConversionView {
         prediction: c.prediction,
         typo_absorption: c.typo_absorption,
         english_detect: c.english_detect,
+        review_notice: c.review_notice,
+        review_delay_ms: i32::from(c.review_delay_ms),
         live_space: match c.live_space {
             SpaceClause::Last => 0,
             SpaceClause::First => 1,
         },
     }
+}
+
+/// 知らせるまでの時間の範囲(ミリ秒。`kinamoci-ipc` の読み込みと同じ)。
+pub const REVIEW_DELAY_MS: (i32, i32) = (200, 5000);
+
+/// 知らせるまでの時間のスライダーの目盛り(0.1 秒ごと。0.2〜5.0 秒)。
+pub const REVIEW_DELAY_STEPS: (i32, i32) = (REVIEW_DELAY_MS.0 / 100, REVIEW_DELAY_MS.1 / 100);
+
+/// ミリ秒を、スライダーの目盛りにする(いちばん近い 0.1 秒)。
+pub fn review_delay_step(ms: i32) -> i32 {
+    ((ms + 50) / 100).clamp(REVIEW_DELAY_STEPS.0, REVIEW_DELAY_STEPS.1)
+}
+
+/// `0.8 秒` のような、時間の表示。
+pub fn review_delay_text(ms: i32) -> String {
+    format!("{:.1} 秒", f64::from(ms) / 1000.0)
 }
 
 /// 画面の変換の値を、設定に書き込む。
@@ -55,6 +77,10 @@ pub fn apply_conversion(settings: &mut Settings, view: ConversionView) {
     settings.conversion.prediction = view.prediction;
     settings.conversion.typo_absorption = view.typo_absorption;
     settings.conversion.english_detect = view.english_detect;
+    settings.conversion.review_notice = view.review_notice;
+    settings.conversion.review_delay_ms =
+        view.review_delay_ms
+            .clamp(REVIEW_DELAY_MS.0, REVIEW_DELAY_MS.1) as u16;
     settings.conversion.live_space = if view.live_space == 1 {
         SpaceClause::First
     } else {
@@ -155,7 +181,9 @@ mod tests {
                 live_space: 0,
                 prediction: true,
                 typo_absorption: true,
-                english_detect: true
+                english_detect: true,
+                review_notice: true,
+                review_delay_ms: 800,
             }
         );
         let view = ConversionView {
@@ -164,10 +192,62 @@ mod tests {
             prediction: true,
             typo_absorption: false,
             english_detect: false,
+            review_notice: false,
+            review_delay_ms: 1500,
         };
         apply_conversion(&mut settings, view);
         assert_eq!(settings.conversion.live_space, SpaceClause::First);
         assert_eq!(conversion_view_of(&settings), view);
+    }
+
+    #[test]
+    fn 知らせるまでの時間は範囲に収めて書く() {
+        let mut settings = Settings::default();
+        let mut view = conversion_view_of(&settings);
+        view.review_delay_ms = 10;
+        apply_conversion(&mut settings, view);
+        assert_eq!(settings.conversion.review_delay_ms, 200);
+        view.review_delay_ms = 99_999;
+        apply_conversion(&mut settings, view);
+        assert_eq!(settings.conversion.review_delay_ms, 5000);
+    }
+
+    #[test]
+    fn 知らせるまでの時間の目盛りと表示() {
+        assert_eq!(review_delay_step(800), 8);
+        assert_eq!(review_delay_step(850), 9);
+        assert_eq!(review_delay_step(10), 2);
+        assert_eq!(review_delay_step(9_000), 50);
+        assert_eq!(review_delay_text(800), "0.8 秒");
+        assert_eq!(review_delay_text(1500), "1.5 秒");
+    }
+
+    #[test]
+    fn ほかの設定を保存しても_誤変換の知らせの値は消えない() {
+        let raw = serde_json::json!({
+            "format": "kinamoci-settings",
+            "version": 1,
+            "conversion": { "review_notice": false, "review_delay_ms": 1500, "review_margin": 300 }
+        });
+        let mut settings = Settings::from_value(&raw).settings;
+        // 見た目と、変換のほかの項目を変えて、書き戻す
+        let mut look = view_of(&settings);
+        look.font_size = 18;
+        apply(&mut settings, &look);
+        let mut conversion = conversion_view_of(&settings);
+        conversion.live = !conversion.live;
+        conversion.typo_absorption = !conversion.typo_absorption;
+        apply_conversion(&mut settings, conversion);
+        let mut written = raw.clone();
+        settings.apply_to(&mut written);
+        let c = &written["conversion"];
+        assert_eq!(c["review_notice"], false);
+        assert_eq!(c["review_delay_ms"], 1500);
+        // 画面に出さない裏の値も、残る
+        assert_eq!(c["review_margin"], 300);
+        let again = Settings::from_value(&written).settings.conversion;
+        assert!(!again.review_notice);
+        assert_eq!((again.review_delay_ms, again.review_margin), (1500, 300));
     }
 
     #[test]
