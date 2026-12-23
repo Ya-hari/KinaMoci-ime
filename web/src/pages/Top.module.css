@@ -355,6 +355,45 @@
   color: var(--muted);
 }
 
+/* コード署名の方針 */
+.signing {
+  border-top: 1px solid var(--line);
+}
+
+.signingInner {
+  max-width: 1120px;
+  margin: 0 auto;
+  padding: 64px 24px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  font-size: 15px;
+  line-height: 1.8;
+}
+
+.signingTitle {
+  font-size: 24px;
+  font-weight: 900;
+}
+
+.signingCredit {
+  font-family: var(--font-latin);
+  font-weight: 700;
+}
+
+.signingList {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-left: 1.4em;
+  list-style: disc;
+}
+
+.signingEnglish {
+  font-size: 14px;
+  color: var(--muted);
+}
+
 /* 更新情報 */
 .news {
   background: var(--surface);
