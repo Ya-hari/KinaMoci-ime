@@ -22,8 +22,8 @@ export default defineConfig({
     logpush: false,
     env: {
       ASSETS: bindings.assets(),
-      // リリースの情報とダウンロード数の置き場所。id を書かないと、最初の公開のときに作られる
-      SITE_DATA: bindings.kv(),
+      // リリースの情報とダウンロード数の置き場所。id を書かないと、画面で設定を変えたあとの公開が止まる
+      SITE_DATA: bindings.kv({ id: 'a69a662e4bbe46eaa2a9fa1de07c7cdb' }),
     },
   },
 })
