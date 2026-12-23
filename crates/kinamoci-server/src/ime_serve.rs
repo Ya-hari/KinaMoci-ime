@@ -16,7 +16,7 @@ use kinamoci_core::session::{self, Session};
 use kinamoci_core::userdict;
 use kinamoci_ipc::ime::{
     self, CreateSessionResult, HelloResult, KeyParams, MAX_SESSIONS, Request, ReviewMark,
-    ReviewResult, SessionParams, TestKeyResult,
+    ReviewResult, ReviewSuggestion, SessionParams, SuggestionParams, TestKeyResult,
 };
 use kinamoci_ipc::protocol::{
     ErrorBody, ErrorCode, PROTOCOL_VERSION, RequestMessage, ResponseMessage, SUPPORTED_PROTOCOLS,
@@ -385,7 +385,7 @@ impl ImeConnection {
                     let engine = state.engine();
                     let text = s.preedit().map(|p| p.text).unwrap_or_default();
                     let marks = match engine.as_deref() {
-                        Some(engine) if conversion.review_notice => s.review_marks(
+                        Some(engine) if conversion.review_notice => s.review_notices(
                             engine,
                             ReviewRule {
                                 margin: conversion.review_margin.into(),
@@ -399,11 +399,41 @@ impl ImeConnection {
                         &ReviewResult {
                             marks: marks
                                 .into_iter()
-                                .map(|(start, len)| ReviewMark { start, len })
+                                .map(|m| ReviewMark {
+                                    start: m.start,
+                                    len: m.len,
+                                    suggestion: m.suggestion.map(|g| ReviewSuggestion {
+                                        start: g.start,
+                                        len: g.len,
+                                        text: g.text,
+                                    }),
+                                })
                                 .collect(),
                             text,
                         },
                     )
+                }
+                None => unknown_session(id, session),
+            },
+            Request::AcceptSuggestion(SuggestionParams {
+                session,
+                start,
+                text,
+            }) => match self.sessions.get_mut(&session) {
+                Some(s) => {
+                    // 選ぶと、その所が変換中になる。学習は、確定したとき(候補から選んだのと同じ)
+                    let out = match state.engine().as_deref() {
+                        Some(engine) => s.accept_suggestion(engine, start, &text),
+                        // エンジンがまだ使えない: 何も変えずに、今の状態を返す
+                        None => session::Output {
+                            consumed: true,
+                            preedit: s.preedit(),
+                            ..session::Output::default()
+                        },
+                    };
+                    let mut wire = reply_of(s, out, &state.window_look());
+                    wire.mode = Some(to_wire_mode(s.mode()));
+                    ok(id, &wire)
                 }
                 None => unknown_session(id, session),
             },
@@ -823,7 +853,7 @@ mod tests {
         assert_eq!(shown.review_after_ms, Some(800));
         assert_eq!(review.text, shown.preedit.unwrap().text);
         assert_eq!(review.marks.len(), 1);
-        let mark = review.marks[0];
+        let mark = review.marks[0].clone();
         let marked: String = review
             .text
             .chars()
@@ -831,6 +861,9 @@ mod tests {
             .take(mark.len)
             .collect();
         assert!(marked.contains("天気"), "{marked}");
+        // 迷った相手(もしかして)が付く
+        let suggestion = mark.suggestion.expect("もしかして");
+        assert!(suggestion.text.contains("転機"), "{}", suggestion.text);
         // Space で変換したら、すぐ
         assert_eq!(converted.review_after_ms, Some(0));
         assert_eq!(again.marks, review.marks);
@@ -849,6 +882,45 @@ mod tests {
         assert_eq!(converted.review_after_ms, None);
         assert!(review.marks.is_empty());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn accepting_a_suggestion_converts_that_part_to_it_and_a_stale_one_changes_nothing() {
+        let state = ServerState::new("1", None);
+        state.set_engine(
+            kinamoci_core::testutil::mini_with(&[("てんき", 1, 1, 3600, "転機")]),
+            Vec::new(),
+        );
+        let mut requests = vec![hello(), Request::CreateSession];
+        requests.extend(chars(1, "kyouhaiitenkidesune"));
+        requests.push(Request::Review(SessionParams { session: 1 }));
+        let responses = run(&state, &requests);
+        let review: ReviewResult =
+            serde_json::from_value(result_of(responses.last().unwrap()).clone()).unwrap();
+        let suggestion = review.marks[0].suggestion.clone().expect("もしかして");
+
+        let accept = |start: usize, text: &str| {
+            let mut requests = requests.clone();
+            requests.push(Request::AcceptSuggestion(SuggestionParams {
+                session: 1,
+                start,
+                text: text.to_string(),
+            }));
+            output(run(&state, &requests).last().unwrap())
+        };
+        let chosen = accept(suggestion.start, &suggestion.text);
+        let preedit = chosen.preedit.expect("入力中のまま");
+        assert_eq!(preedit.state, ime::PreeditState::Converting);
+        assert!(preedit.text.contains("転機"), "{}", preedit.text);
+        let candidates = chosen.candidates.expect("候補の窓");
+        assert!(candidates.items[candidates.selected].contains(&suggestion.text));
+        assert!(chosen.mode.is_some());
+
+        // 違う候補(古い答えなど)なら、何も変えない
+        let stale = accept(suggestion.start, "知らない語");
+        let preedit = stale.preedit.expect("入力中のまま");
+        assert_eq!(preedit.state, ime::PreeditState::Input);
+        assert_eq!(preedit.text, review.text);
     }
 
     #[test]

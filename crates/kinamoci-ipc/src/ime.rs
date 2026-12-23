@@ -285,10 +285,31 @@ pub struct Output {
 }
 
 /// 印を付ける所(`preedit.text` の中の、始まりと長さ。文字の数。Unicode のコードポイント単位)。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReviewMark {
     pub start: usize,
     pub len: usize,
+    /// 迷った相手の候補(「もしかして」)。省かれたら(古いサーバー、相手がいない)、出さない
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub suggestion: Option<ReviewSuggestion>,
+}
+
+/// 「もしかして」の候補。`start` と `len` は、`preedit.text` の中の、置き換える所(文字の数)。
+/// 印の文節より広いことも、狭いこともある。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReviewSuggestion {
+    pub start: usize,
+    pub len: usize,
+    /// 置き換えたあとの表記
+    pub text: String,
+}
+
+/// `AcceptSuggestion` の引数。`start` と `text` は、`ReviewSuggestion` のものをそのまま返す。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SuggestionParams {
+    pub session: u64,
+    pub start: usize,
+    pub text: String,
 }
 
 /// `Review` の結果。
@@ -312,6 +333,9 @@ pub enum Request {
     Commit(SessionParams),
     /// 送る前の誤変換の知らせ: 入力中の文字列の、間違っていそうな文節を聞く(キーの処理とは別。`docs/misconversion-notice-plan.md`)
     Review(SessionParams),
+    /// 「もしかして」を選ぶ。その所を変換中にして、選んだ候補を出す。結果は `Output`。
+    /// 入力中の文字列が、候補を返したときと変わっていれば、何も変えずに今の状態を返す
+    AcceptSuggestion(SuggestionParams),
 }
 
 impl Request {
@@ -325,6 +349,7 @@ impl Request {
             Request::Reset(_) => "Reset",
             Request::Commit(_) => "Commit",
             Request::Review(_) => "Review",
+            Request::AcceptSuggestion(_) => "AcceptSuggestion",
         }
     }
 
@@ -338,6 +363,7 @@ impl Request {
             | Request::Commit(p)
             | Request::Review(p) => serde_json::to_value(p),
             Request::TestKey(p) | Request::SendKey(p) => serde_json::to_value(p),
+            Request::AcceptSuggestion(p) => serde_json::to_value(p),
         }
         .expect("JSON にできる");
         RequestMessage {
@@ -370,6 +396,7 @@ impl Request {
             "Reset" => parse(method, params).map(Request::Reset),
             "Commit" => parse(method, params).map(Request::Commit),
             "Review" => parse(method, params).map(Request::Review),
+            "AcceptSuggestion" => parse(method, params).map(Request::AcceptSuggestion),
             other => Err(ErrorBody::new(
                 ErrorCode::UnknownMethod,
                 format!("知らない method です: {other}"),
@@ -488,6 +515,20 @@ impl<T: Read + Write> ImeClient<T> {
     pub fn review(&mut self, session: u64) -> Result<ReviewResult, ClientError> {
         self.call_typed(&Request::Review(SessionParams { session }))
     }
+
+    /// 「もしかして」を選ぶ。`Review` の答えに `suggestion` が付いたときだけ送る(古いサーバーは知らない method)。
+    pub fn accept_suggestion(
+        &mut self,
+        session: u64,
+        start: usize,
+        text: &str,
+    ) -> Result<Output, ClientError> {
+        self.call_typed(&Request::AcceptSuggestion(SuggestionParams {
+            session,
+            start,
+            text: text.to_string(),
+        }))
+    }
 }
 
 #[cfg(any(windows, unix))]
@@ -598,6 +639,11 @@ mod tests {
             Request::Reset(SessionParams { session: 2 }),
             Request::Commit(SessionParams { session: 2 }),
             Request::Review(SessionParams { session: 2 }),
+            Request::AcceptSuggestion(SuggestionParams {
+                session: 2,
+                start: 1,
+                text: "乾燥を".to_string(),
+            }),
         ];
         for (i, request) in requests.iter().enumerate() {
             let message = request.to_message(i as u64 + 1);
@@ -659,6 +705,33 @@ mod tests {
         assert_eq!(
             Request::from_message(&create).unwrap(),
             Request::CreateSession
+        );
+    }
+
+    #[test]
+    fn review_marks_read_without_a_suggestion_and_write_it_only_when_present() {
+        // 古いサーバーの答え(suggestion なし)も読める
+        let old: ReviewResult = serde_json::from_value(
+            json!({"marks":[{"start":0,"len":3}],"text":"感想を果たせず。"}),
+        )
+        .unwrap();
+        assert_eq!(old.marks[0].suggestion, None);
+        assert_eq!(
+            serde_json::to_value(&old.marks[0]).unwrap(),
+            json!({"start":0,"len":3})
+        );
+        let mark = ReviewMark {
+            start: 0,
+            len: 3,
+            suggestion: Some(ReviewSuggestion {
+                start: 0,
+                len: 3,
+                text: "乾燥を".to_string(),
+            }),
+        };
+        assert_eq!(
+            serde_json::to_value(&mark).unwrap(),
+            json!({"start":0,"len":3,"suggestion":{"start":0,"len":3,"text":"乾燥を"}})
         );
     }
 

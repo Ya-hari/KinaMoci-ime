@@ -93,8 +93,8 @@ pub struct Lines {
     pub rows: Vec<Row>,
     /// 強調する行。`None` なら、どれも選んでいない
     pub selected: Option<usize>,
-    /// この行の上に、区切りの線を引く
-    pub separator: Option<usize>,
+    /// この行の上に、区切りの線を引く(何本でも)
+    pub separators: Vec<usize>,
     /// 下に出す「何番目/全部」
     pub footer: Option<String>,
 }
@@ -122,7 +122,7 @@ pub fn lines(items: &[String], selected: Option<usize>, style: Style, page_size:
                     })
                     .collect(),
                 selected: Some(selected - page.start),
-                separator: None,
+                separators: Vec::new(),
                 // ページの番号と間違えないように、「候補」を付ける
                 footer: (items.len() > page.len())
                     .then(|| format!("候補 {}/{}", selected + 1, items.len())),
@@ -160,10 +160,48 @@ pub fn lines(items: &[String], selected: Option<usize>, style: Style, page_size:
                     })
                     .collect(),
                 selected,
-                separator: (start > 0 && start < items.len()).then_some(start),
+                separators: (start > 0 && start < items.len())
+                    .then_some(start)
+                    .into_iter()
+                    .collect(),
                 footer: None,
             }
         }
+    }
+}
+
+/// 「もしかして」の行の、頭に付ける言葉(送る前の誤変換の知らせ。`docs/misconversion-notice-plan.md`)。
+pub const SUGGESTION_LABEL: &str = "もしかして";
+
+/// `lines` の一番上に、「もしかして」の行を足す。Tab の 1 回目で、これを選ぶ(右に「Tab」を出す)ので、ほかの行の
+/// 「Tab」は外す(2 回目からの Tab は、今までどおり予測に動く)。強調する行と区切りは、1 行ずつ下にずらし、
+/// この行の下にも区切りを引く(ほかの行がないときは、引かない)。
+pub fn with_suggestion(lines: Lines, text: &str) -> Lines {
+    let Lines {
+        rows,
+        selected,
+        separators,
+        footer,
+    } = lines;
+    let below = !rows.is_empty();
+    let mut all = vec![Row {
+        number: None,
+        text: format!("{SUGGESTION_LABEL}\u{3000}{text}"),
+        hint: Some("Tab"),
+    }];
+    all.extend(rows.into_iter().map(|row| Row {
+        hint: row.hint.filter(|h| *h != "Tab"),
+        ..row
+    }));
+    Lines {
+        rows: all,
+        selected: selected.map(|s| s + 1),
+        separators: below
+            .then_some(1)
+            .into_iter()
+            .chain(separators.into_iter().map(|s| s + 1))
+            .collect(),
+        footer,
     }
 }
 
@@ -292,7 +330,7 @@ mod tests {
             ]
         );
         assert_eq!(shown.selected, None);
-        assert_eq!(shown.separator, Some(2));
+        assert_eq!(shown.separators, vec![2]);
         assert_eq!(shown.footer, None);
         assert_eq!(lines(&items(5), Some(3), style, 9).selected, Some(3));
     }
@@ -307,7 +345,7 @@ mod tests {
             },
             9,
         );
-        assert_eq!(only_predictions.separator, None);
+        assert!(only_predictions.separators.is_empty());
         assert_eq!(only_predictions.rows[0].hint, Some("Tab"));
         let only_candidates = lines(
             &items(2),
@@ -317,7 +355,7 @@ mod tests {
             },
             9,
         );
-        assert_eq!(only_candidates.separator, None);
+        assert!(only_candidates.separators.is_empty());
         assert_eq!(only_candidates.rows[0].hint, Some("Space"));
         assert_eq!(lines(&[], None, Style::Conversion, 9), Lines::default());
     }
@@ -348,6 +386,46 @@ mod tests {
         assert_eq!(place(at(100, 500), 300, 2000, WORK).1, 0);
         // 文字が画面の下にはみ出していても、窓は画面の中
         assert_eq!(place(at(100, 1100), 300, 400, WORK).1, 640);
+    }
+
+    #[test]
+    fn a_suggestion_goes_on_top_and_takes_the_first_tab() {
+        let items: Vec<String> = ["感想を", "感想を果たせずに", "感想を果たせずにいる"]
+            .map(String::from)
+            .to_vec();
+        let shown = with_suggestion(
+            lines(
+                &items,
+                None,
+                Style::Input {
+                    prediction_start: 1,
+                },
+                9,
+            ),
+            "乾燥を",
+        );
+        assert_eq!(
+            texts(&shown),
+            [
+                ("もしかして\u{3000}乾燥を", Some("Tab")),
+                ("感想を", Some("Space")),
+                ("感想を果たせずに", None),
+                ("感想を果たせずにいる", None),
+            ]
+        );
+        assert_eq!(shown.selected, None);
+        assert_eq!(shown.separators, vec![1, 2]);
+
+        // 変換中: 番号と、選んでいる行は、そのまま 1 行下に
+        let shown = with_suggestion(lines(&items[..1], Some(0), Style::Conversion, 9), "乾燥を");
+        assert_eq!(numbers(&shown), [None, Some(1)]);
+        assert_eq!(shown.selected, Some(1));
+        assert_eq!(shown.separators, vec![1]);
+
+        // ほかの行がなければ、この行だけ(区切りなし)
+        let shown = with_suggestion(Lines::default(), "乾燥を");
+        assert_eq!(texts(&shown), [("もしかして\u{3000}乾燥を", Some("Tab"))]);
+        assert!(shown.separators.is_empty());
     }
 
     #[test]

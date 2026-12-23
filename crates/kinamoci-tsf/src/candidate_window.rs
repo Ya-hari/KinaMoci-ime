@@ -378,7 +378,7 @@ fn render(
         if lines.selected == Some(i) {
             surface.fill_rounded(row, m.row_radius, p.accent);
         }
-        if lines.separator == Some(i) {
+        if lines.separators.contains(&i) {
             surface.fill_rect(
                 IRect {
                     x: left + m.left,
@@ -484,6 +484,8 @@ pub struct CandidateWindow {
     frame: Option<(FrameKey, candidate_paint::Frame)>,
     /// 次に出すときに、窓の下の左に出すもの(「登録しました」やキーの説明)
     note: Option<&'static str>,
+    /// 次に出すときに、一番上に足す「もしかして」の候補(送る前の誤変換の知らせ)
+    suggestion: Option<String>,
 }
 
 /// DC に選んだ、32 ビットの画像。GDI も同じ画素に描くので、画素の参照(`&mut [u32]`)は作らず、写して読み書きする。
@@ -621,6 +623,18 @@ impl CandidateWindow {
         self.note = note;
     }
 
+    /// 次に出すときから、一番上に「もしかして」の行を足す(`None` で外す)。候補がなくても、この行だけの窓を出せる。
+    pub fn set_suggestion(&mut self, suggestion: Option<String>) {
+        self.suggestion = suggestion;
+    }
+
+    /// 窓が出ているか。
+    pub fn is_visible(&self) -> bool {
+        // SAFETY: いまある窓の、表示の状態を聞くだけ
+        self.live()
+            .is_some_and(|hwnd| unsafe { IsWindowVisible(hwnd) }.as_bool())
+    }
+
     /// 候補を出す。`anchor` は入力中の文字の位置(画面の座標)。`None` なら、位置は変えず、
     /// 出ている窓の中身だけを直す(出ていなければ、出さない)。
     /// `reading` は、変換中の文節の読み(右に薄く出す)。`look` は、設定の見た目。
@@ -635,7 +649,12 @@ impl CandidateWindow {
         anchor: Option<Rect>,
         owner: Option<HWND>,
     ) -> Result<(), &'static str> {
-        if BROKEN.load(Ordering::Relaxed) || items.is_empty() {
+        // 「もしかして」は、候補と予測の窓にだけ足す(短い知らせには足さない)
+        let suggestion = self
+            .suggestion
+            .clone()
+            .filter(|_| matches!(style, Style::Conversion | Style::Input { .. }));
+        if BROKEN.load(Ordering::Relaxed) || (items.is_empty() && suggestion.is_none()) {
             self.hide();
             return Ok(());
         }
@@ -647,7 +666,11 @@ impl CandidateWindow {
                 _ => return Ok(()),
             },
         };
-        let lines = candidate_layout::lines(items, selected, style, usize::from(look.page_size));
+        let mut lines =
+            candidate_layout::lines(items, selected, style, usize::from(look.page_size));
+        if let Some(text) = &suggestion {
+            lines = candidate_layout::with_suggestion(lines, text);
+        }
         // SAFETY: 自分の窓の DPI を聞くだけ
         let dpi = unsafe { GetDpiForWindow(hwnd) };
         let mut metrics = Metrics::new(look.font_size, look.corner_radius, dpi);

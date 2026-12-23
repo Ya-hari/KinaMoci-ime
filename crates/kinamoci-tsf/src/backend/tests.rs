@@ -87,7 +87,7 @@ impl Write for FakeStream {
         let id = request["id"].clone();
         let mut world = self.world.borrow_mut();
         world.calls.push(method.clone());
-        if method == "SendKey" {
+        if method == "SendKey" || method == "AcceptSuggestion" {
             world.send_params.push(request["params"].clone());
         }
         if world.mode != Behavior::Normal {
@@ -114,7 +114,7 @@ impl Write for FakeStream {
                 .reviews
                 .pop_front()
                 .unwrap_or_else(|| json!({"marks": [], "text": ""})),
-            "SendKey" | "Commit" => world
+            "SendKey" | "Commit" | "AcceptSuggestion" => world
                 .outputs
                 .pop_front()
                 .unwrap_or_else(|| json!({"consumed": false, "committed": null, "preedit": null})),
@@ -1765,7 +1765,19 @@ fn review_out(text: &str, state: &str, after: u32) -> Value {
 }
 
 fn mark(start: usize, len: usize) -> ime::ReviewMark {
-    ime::ReviewMark { start, len }
+    ime::ReviewMark {
+        start,
+        len,
+        suggestion: None,
+    }
+}
+
+fn suggestion(start: usize, len: usize, text: &str) -> ime::ReviewSuggestion {
+    ime::ReviewSuggestion {
+        start,
+        len,
+        text: text.to_string(),
+    }
 }
 
 #[test]
@@ -1935,4 +1947,60 @@ fn a_timeout_on_review_falls_back_like_a_key_and_keeps_the_text() {
     world.borrow_mut().reachable = false;
     let out = b.send_key(&key('i'));
     assert_eq!(out.preedit.unwrap().text, "かい");
+}
+
+#[test]
+fn a_suggestion_comes_with_its_mark_and_choosing_it_shows_the_servers_answer() {
+    let world = new_world();
+    let mut b = backend(&world);
+    world
+        .borrow_mut()
+        .outputs
+        .push_back(review_out("感想を果たせず。", "input", 800));
+    world.borrow_mut().reviews.push_back(json!({
+        "marks": [{"start": 0, "len": 3, "suggestion": {"start": 0, "len": 3, "text": "乾燥を"}}],
+        "text": "感想を果たせず。"
+    }));
+    b.send_key(&key('u'));
+    b.take_review_delay();
+    let found = b.review().unwrap();
+    let offered = found.marks[0].suggestion.clone().unwrap();
+    assert_eq!(offered, suggestion(0, 3, "乾燥を"));
+    // 選ぶ: サーバーに、その所と表記を、そのまま送る
+    world
+        .borrow_mut()
+        .outputs
+        .push_back(preedit_out("乾燥を果たせず。", "converting"));
+    let out = b.accept_suggestion(&offered).unwrap();
+    assert_eq!(out.preedit.unwrap().text, "乾燥を果たせず。");
+    assert_eq!(last_calls(&world, 1), ["AcceptSuggestion"]);
+    let sent = world.borrow().send_params.last().unwrap().clone();
+    assert_eq!(sent["start"], json!(0));
+    assert_eq!(sent["text"], json!("乾燥を"));
+    // 選んだあとは、また聞かない(次のキーの答えまで)
+    assert_eq!(b.take_review_delay(), None);
+    assert_eq!(b.review(), None);
+}
+
+#[test]
+fn a_suggestion_that_cannot_be_chosen_leaves_the_key_to_the_caller() {
+    let world = new_world();
+    let mut b = backend(&world);
+    // 入力中でない
+    assert_eq!(b.accept_suggestion(&suggestion(0, 1, "乾")), None);
+    // サーバーのエラー: 接続と文字は、そのまま
+    world
+        .borrow_mut()
+        .outputs
+        .push_back(review_out("感想", "input", 800));
+    b.send_key(&key('u'));
+    fail_next(&world, "AcceptSuggestion", "unknown_method");
+    assert_eq!(b.accept_suggestion(&suggestion(0, 2, "乾燥")), None);
+    assert!(b.is_remote());
+    assert!(b.is_composing());
+    // 時間切れ: 逃げ道に移る(文字は残る)
+    world.borrow_mut().mode = Behavior::Hang;
+    assert_eq!(b.accept_suggestion(&suggestion(0, 2, "乾燥")), None);
+    assert!(!b.is_remote());
+    assert!(b.is_composing());
 }
