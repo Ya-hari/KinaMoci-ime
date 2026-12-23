@@ -51,6 +51,7 @@ mod pipe_connector;
 mod preserved_keys;
 #[cfg(windows)]
 mod registration;
+mod review_overlay;
 mod review_timer;
 #[cfg(windows)]
 mod text_service;

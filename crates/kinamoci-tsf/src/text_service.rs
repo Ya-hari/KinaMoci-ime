@@ -34,7 +34,9 @@ use windows::Win32::UI::TextServices::{
     TF_ES_READ, TF_ES_READWRITE, TF_ES_SYNC, TF_IAS_QUERYONLY, TF_SELECTION, TF_SELECTIONSTYLE,
     TfLayoutCode,
 };
-use windows::Win32::UI::WindowsAndMessaging::{GUITHREADINFO, GetGUIThreadInfo, GetWindowRect};
+use windows::Win32::UI::WindowsAndMessaging::{
+    GA_ROOT, GUITHREADINFO, GetAncestor, GetForegroundWindow, GetGUIThreadInfo, GetWindowRect,
+};
 use windows::core::{BOOL, ComObject, GUID, IUnknownImpl, Interface, Ref, Result, implement};
 
 use kinamoci_core::app_modes;
@@ -47,9 +49,7 @@ use crate::com::{KeepLoaded, call, guarded};
 use crate::context_state::keyboard_disabled;
 use crate::display_attribute;
 use crate::guids::{
-    GUID_DISPLAY_ATTRIBUTE_CONVERTED, GUID_DISPLAY_ATTRIBUTE_INPUT,
-    GUID_DISPLAY_ATTRIBUTE_REVIEW_CONVERTED, GUID_DISPLAY_ATTRIBUTE_REVIEW_INPUT,
-    GUID_DISPLAY_ATTRIBUTE_REVIEW_TARGET, GUID_DISPLAY_ATTRIBUTE_TARGET,
+    GUID_DISPLAY_ATTRIBUTE_CONVERTED, GUID_DISPLAY_ATTRIBUTE_INPUT, GUID_DISPLAY_ATTRIBUTE_TARGET,
 };
 use crate::input_mode;
 use crate::input_scope;
@@ -59,6 +59,7 @@ use crate::log::log;
 use crate::mode_query::{self, ModeQuery};
 use crate::pipe_connector::PipeConnector;
 use crate::preserved_keys;
+use crate::review_overlay::{self, ReviewOverlay, Segment};
 use crate::review_timer;
 use crate::stop;
 
@@ -570,12 +571,59 @@ fn finish_composition(
 
 // ---- テキストサービス --------------------------------------------------------
 
-/// 送る前の誤変換の知らせの印の見た目の ID。
-#[derive(Debug, Clone, Copy, Default)]
-struct ReviewAtoms {
-    input: u32,
-    converted: u32,
-    target: u32,
+/// 印を出している間、位置を読み直す間隔(ミリ秒)。
+const REVIEW_TRACK_MS: u32 = 150;
+
+/// 送る前の誤変換の知らせの印を出している(出そうとしている)所。
+struct Marked {
+    context: ITfContext,
+    /// 印ごとの、文字ごとの範囲(入力中の文字の先頭からの、UTF-16 の位置)
+    marks: Vec<Vec<(i32, i32)>>,
+    /// 文書を表示している窓(手前でなくなったら、印を隠す)
+    owner: Option<HWND>,
+}
+
+/// 印の所の、画面の上の位置(行ごと)と、文書を表示している窓。アプリが位置を答えなければ `None`。
+/// 文字ごとに聞く(行をまたぐ文節を、行ごとに引くため)。文字ごとに答えないアプリでは、印の全体を 1 行として聞く。
+fn mark_segments(
+    context: &ITfContext,
+    ec: u32,
+    range: &ITfRange,
+    marks: &[Vec<(i32, i32)>],
+) -> Option<(Vec<Segment>, Option<HWND>)> {
+    let view = call!(context.GetActiveView()).ok()?;
+    let owner = call!(view.GetWnd()).ok().filter(|hwnd| !hwnd.is_invalid());
+    let ask =
+        |start: i32, end: i32| -> Option<(i32, i32, i32, i32)> {
+            let part = sub_range(ec, range, start, end).ok()?;
+            let mut rect = RECT::default();
+            let mut clipped = BOOL::default();
+            call!(view.GetTextExt(ec, &part, &mut rect, &mut clipped)).ok()?;
+            // 位置を知らないアプリは、全部 0 を返すことがある
+            (rect != RECT::default() && rect.right > rect.left && rect.bottom > rect.top)
+                .then_some((rect.left, rect.top, rect.right, rect.bottom))
+        };
+    let mut segments = Vec::new();
+    for chars in marks {
+        let each: Option<Vec<_>> = chars.iter().map(|&(s, e)| ask(s, e)).collect();
+        match each {
+            Some(rects) => segments.extend(review_overlay::group_lines(&rects)),
+            None => {
+                let whole = ask(chars.first()?.0, chars.last()?.1)?;
+                segments.extend(review_overlay::group_lines(&[whole]));
+            }
+        }
+    }
+    Some((segments, owner))
+}
+
+/// `owner` の窓(の一番外の窓)が、いま手前にあるか。
+fn is_foreground(owner: HWND) -> bool {
+    // SAFETY: 窓のハンドルを聞くだけ
+    unsafe {
+        let front = GetForegroundWindow();
+        !front.is_invalid() && GetAncestor(front, GA_ROOT) == GetAncestor(owner, GA_ROOT)
+    }
 }
 
 struct State {
@@ -588,8 +636,6 @@ struct State {
     converted_atom: u32,
     /// 「選んでいる文節」の見た目の ID
     target_atom: u32,
-    /// 送る前の誤変換の知らせの印の見た目の ID(入力中・変換後・選んでいる文節の上)
-    review_atoms: ReviewAtoms,
     /// キーの処理の担当(サーバー、またはローカル)
     backend: Backend<PipeConnector>,
 }
@@ -629,6 +675,12 @@ pub struct TextService {
     review_key: Rc<Cell<u64>>,
     /// 知らせを待っている入力欄(タイマーが来たら、ここに印を付ける)
     review_context: RefCell<Option<ITfContext>>,
+    /// 印を出している所
+    review_marked: RefCell<Option<Marked>>,
+    /// 印の窓。`state` を借りていない間に触る
+    review_overlay: RefCell<ReviewOverlay>,
+    /// 印の窓を出せなかったことを、ログに書いたか(1 つのアプリにつき 1 度)
+    review_error_logged: Cell<bool>,
     _keep: KeepLoaded,
 }
 
@@ -649,7 +701,6 @@ impl TextService {
                 input_atom: 0,
                 converted_atom: 0,
                 target_atom: 0,
-                review_atoms: ReviewAtoms::default(),
                 backend: Backend::new(
                     PipeConnector,
                     romaji_table(),
@@ -669,6 +720,9 @@ impl TextService {
             relocate_logged: Cell::new(false),
             review_key: Rc::new(Cell::new(0)),
             review_context: RefCell::new(None),
+            review_marked: RefCell::new(None),
+            review_overlay: RefCell::new(ReviewOverlay::default()),
+            review_error_logged: Cell::new(false),
             _keep: KeepLoaded::new(),
         }
     }
@@ -695,12 +749,23 @@ impl TextService {
         keys::to_event(wparam.0 as u32, scancode)
     }
 
-    /// 送る前の誤変換の知らせを待つのをやめる(キーが来たとき・入力が終わったとき)。出ている印は、次の表示で消える。
+    /// 送る前の誤変換の知らせを待つのをやめる(キーが来たとき・入力が終わったとき)。出ている印も隠す。
     fn stop_review(&self) {
         review_timer::disarm();
         self.review_key.set(self.review_key.get().wrapping_add(1));
         if let Ok(mut context) = self.review_context.try_borrow_mut() {
             *context = None;
+        }
+        self.hide_review();
+    }
+
+    /// 印の窓を隠して、印の覚えを捨てる。
+    fn hide_review(&self) {
+        if let Ok(mut overlay) = self.review_overlay.try_borrow_mut() {
+            overlay.hide();
+        }
+        if let Ok(mut marked) = self.review_marked.try_borrow_mut() {
+            *marked = None;
         }
     }
 
@@ -757,6 +822,9 @@ impl ITfTextInputProcessor_Impl for TextService_Impl {
                 *composition = None;
             }
             self.with_candidate_window(CandidateWindow::destroy);
+            if let Ok(mut overlay) = self.review_overlay.try_borrow_mut() {
+                overlay.destroy();
+            }
             self.stop_watching_layout();
             if was_active {
                 log!("deactivated");
@@ -783,13 +851,6 @@ impl ITfTextInputProcessorEx_Impl for TextService_Impl {
             let atom = call!(categories.RegisterGUID(&GUID_DISPLAY_ATTRIBUTE_INPUT))?;
             let converted_atom = call!(categories.RegisterGUID(&GUID_DISPLAY_ATTRIBUTE_CONVERTED))?;
             let target_atom = call!(categories.RegisterGUID(&GUID_DISPLAY_ATTRIBUTE_TARGET))?;
-            let review_atoms = ReviewAtoms {
-                input: call!(categories.RegisterGUID(&GUID_DISPLAY_ATTRIBUTE_REVIEW_INPUT))?,
-                converted: call!(
-                    categories.RegisterGUID(&GUID_DISPLAY_ATTRIBUTE_REVIEW_CONVERTED)
-                )?,
-                target: call!(categories.RegisterGUID(&GUID_DISPLAY_ATTRIBUTE_REVIEW_TARGET))?,
-            };
 
             let sink: ITfKeyEventSink = self.to_interface();
             let keystroke: ITfKeystrokeMgr = thread_mgr.cast()?;
@@ -802,7 +863,6 @@ impl ITfTextInputProcessorEx_Impl for TextService_Impl {
                 s.input_atom = atom;
                 s.converted_atom = converted_atom;
                 s.target_atom = target_atom;
-                s.review_atoms = review_atoms;
                 // つなぎ直しの記録を消す。サーバーには、最初のキーのときにつなぐ
                 s.backend.activate();
             });
@@ -828,6 +888,7 @@ impl ITfKeyEventSink_Impl for TextService_Impl {
                 .is_ok_and(|s| s.backend.is_composing());
             if !fforeground.as_bool() {
                 self.with_candidate_window(CandidateWindow::hide);
+                self.stop_review();
             }
             if !fforeground.as_bool() && composing {
                 self.reset();
@@ -969,7 +1030,7 @@ impl TextService_Impl {
         review_timer::arm(delay, move || service.run_review(key));
     }
 
-    /// 手が止まった: サーバーに、間違っていそうな文節を聞いて、その下線を変える。
+    /// 手が止まった: サーバーに、間違っていそうな文節を聞いて、その真下に印の窓を重ねる。
     /// `key` は、タイマーを掛けたときの番号(そのあとキーが来ていたら、何もしない)。
     fn run_review(&self, key: u64) {
         if !self.is_active() || self.review_key.get() != key {
@@ -986,58 +1047,132 @@ impl TextService_Impl {
         let Some(Some(found)) = self.with_state(|s| s.backend.review()) else {
             return;
         };
-        if found.marks.is_empty() {
-            return;
-        }
-        let Some((client_id, atoms, target)) = self.with_state(|s| {
-            let target = s
-                .backend
-                .candidates()
-                .filter(|c| c.kind == CandidatesKind::Conversion)
-                .map(|c| (c.clause_start, c.clause_start.saturating_add(c.clause_len)));
-            (s.client_id, s.review_atoms, target)
-        }) else {
-            return;
-        };
-        let spans: Vec<(i32, i32, u32)> = found
+        // 印ごとに、文字ごとの範囲(先頭からの UTF-16 の位置)
+        let marks: Vec<Vec<(i32, i32)>> = found
             .marks
             .iter()
             .filter(|m| m.len > 0)
             .map(|m| {
-                let end = m.start.saturating_add(m.len);
-                let atom = match target {
-                    _ if !found.converting => atoms.input,
-                    Some((s, e)) if m.start < e && s < end => atoms.target,
-                    _ => atoms.converted,
-                };
-                (
-                    utf16_offset(&found.text, m.start),
-                    utf16_offset(&found.text, end),
-                    atom,
-                )
+                (m.start..m.start.saturating_add(m.len))
+                    .map(|i| {
+                        (
+                            utf16_offset(&found.text, i),
+                            utf16_offset(&found.text, i + 1),
+                        )
+                    })
+                    .filter(|(start, end)| end > start)
+                    .collect::<Vec<_>>()
             })
+            .filter(|chars| !chars.is_empty())
             .collect();
+        if marks.is_empty() {
+            return;
+        }
+        if let Ok(mut marked) = self.review_marked.try_borrow_mut() {
+            *marked = Some(Marked {
+                context,
+                marks,
+                owner: None,
+            });
+        }
+        self.measure_review(key);
+    }
+
+    /// 印の所の、画面の上の位置を読んで、印の窓を出す(動いていれば、動かす)。読めなければ、隠す。
+    /// アプリの都合で、読むのが後回しになることがある(そのときは、読めたときに出す)。
+    fn measure_review(&self, key: u64) {
+        let Some((context, marks)) = self
+            .review_marked
+            .try_borrow()
+            .ok()
+            .and_then(|m| m.as_ref().map(|m| (m.context.clone(), m.marks.clone())))
+        else {
+            return;
+        };
+        let Some(client_id) = self.with_state(|s| s.client_id) else {
+            return;
+        };
         let composition = Rc::clone(&self.composition);
-        let current = Rc::clone(&self.review_key);
-        let session_context = context.clone();
-        let shown = run_edit_session(&context, client_id, TF_ES_ASYNCDONTCARE, move |ec| {
-            // 編集が後回しにされ、そのあいだにキーが来ていたら、付けない(画面の文字が変わっている)
-            if current.get() != key {
+        let service = self.to_object();
+        let inner = context.clone();
+        let session = EditSession::create(move |ec| {
+            // 後回しにされ、そのあいだにキーが来ていたら、何もしない(画面の文字が変わっている)
+            if service.review_key.get() != key {
                 return Ok(());
             }
-            let Some(composition) = composition.borrow().clone() else {
-                return Ok(());
-            };
-            let range = call!(composition.GetRange())?;
-            for (start, end, atom) in spans {
-                let part = sub_range(ec, &range, start, end)?;
-                set_display_attribute(&session_context, ec, &part, atom)?;
-            }
+            let found = composition
+                .borrow()
+                .clone()
+                .and_then(|c| call!(c.GetRange()).ok())
+                .and_then(|range| mark_segments(&inner, ec, &range, &marks));
+            service.place_review(key, found);
             Ok(())
         });
-        if let Err(e) = shown {
-            log!("could not show the review marks: {e}");
+        let asked = call!(context.RequestEditSession(
+            client_id,
+            &session,
+            TF_ES_ASYNCDONTCARE | TF_ES_READ
+        ))
+        .and_then(|hr| hr.ok());
+        if let Err(e) = asked {
+            log!("could not read the review mark position: {e}");
+            self.hide_review();
         }
+    }
+
+    /// 読んだ位置に、印の窓を出す。位置が分からなければ、隠す(代わりの位置には出さない)。
+    fn place_review(&self, key: u64, found: Option<(Vec<Segment>, Option<HWND>)>) {
+        if self.review_key.get() != key {
+            return;
+        }
+        let Some((segments, owner)) = found.filter(|(s, _)| !s.is_empty()) else {
+            self.hide_review();
+            return;
+        };
+        let shown = self
+            .review_overlay
+            .try_borrow_mut()
+            .map(|mut overlay| overlay.show(&segments, owner));
+        match shown {
+            Ok(Ok(())) => {}
+            Ok(Err(e)) => {
+                if !self.review_error_logged.replace(true) {
+                    log!("could not show the review marks: {e}");
+                }
+                self.hide_review();
+                return;
+            }
+            Err(_) => return,
+        }
+        if let Ok(mut marked) = self.review_marked.try_borrow_mut()
+            && let Some(marked) = marked.as_mut()
+        {
+            marked.owner = owner;
+        }
+        // 出している間は、スクロールや窓の移動に合わせて、ときどき読み直す
+        let service = self.to_object();
+        review_timer::arm(REVIEW_TRACK_MS, move || service.track_review(key));
+    }
+
+    /// 出している印を見直す。アプリが手前でなくなったら隠し、そうでなければ、位置を読み直す。
+    fn track_review(&self, key: u64) {
+        if self.review_key.get() != key
+            || !self.review_overlay.try_borrow().is_ok_and(|o| o.is_shown())
+        {
+            return;
+        }
+        let owner = self
+            .review_marked
+            .try_borrow()
+            .ok()
+            .and_then(|m| m.as_ref().and_then(|m| m.owner));
+        if let Some(owner) = owner
+            && !is_foreground(owner)
+        {
+            self.hide_review();
+            return;
+        }
+        self.measure_review(key);
     }
 
     /// この入力欄が、学習しない場所(パスワード欄など)か。入力を始めるときに調べて、入力中は使い回す
@@ -1481,6 +1616,9 @@ impl ITfTextLayoutSink_Impl for TextService_Impl {
     ) -> Result<()> {
         guarded("OnLayoutChange", || {
             self.relocate_candidates();
+            if self.review_marked.try_borrow().is_ok_and(|m| m.is_some()) {
+                self.measure_review(self.review_key.get());
+            }
             Ok(())
         })
     }

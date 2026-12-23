@@ -1915,7 +1915,10 @@ fn a_server_error_on_review_keeps_the_connection_and_the_text() {
 fn a_timeout_on_review_falls_back_like_a_key_and_keeps_the_text() {
     let world = new_world();
     let mut b = backend(&world);
-    world.borrow_mut().outputs.push_back(preedit_out("ｋ", "input"));
+    world
+        .borrow_mut()
+        .outputs
+        .push_back(preedit_out("ｋ", "input"));
     b.send_key(&key('k'));
     world
         .borrow_mut()
