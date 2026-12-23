@@ -47,7 +47,9 @@ use crate::com::{KeepLoaded, call, guarded};
 use crate::context_state::keyboard_disabled;
 use crate::display_attribute;
 use crate::guids::{
-    GUID_DISPLAY_ATTRIBUTE_CONVERTED, GUID_DISPLAY_ATTRIBUTE_INPUT, GUID_DISPLAY_ATTRIBUTE_TARGET,
+    GUID_DISPLAY_ATTRIBUTE_CONVERTED, GUID_DISPLAY_ATTRIBUTE_INPUT,
+    GUID_DISPLAY_ATTRIBUTE_REVIEW_CONVERTED, GUID_DISPLAY_ATTRIBUTE_REVIEW_INPUT,
+    GUID_DISPLAY_ATTRIBUTE_REVIEW_TARGET, GUID_DISPLAY_ATTRIBUTE_TARGET,
 };
 use crate::input_mode;
 use crate::input_scope;
@@ -57,6 +59,7 @@ use crate::log::log;
 use crate::mode_query::{self, ModeQuery};
 use crate::pipe_connector::PipeConnector;
 use crate::preserved_keys;
+use crate::review_timer;
 use crate::stop;
 
 /// ローマ字の表は、どのアプリでも同じなので、1度だけ作る(`Arc` で共有する)。
@@ -567,6 +570,14 @@ fn finish_composition(
 
 // ---- テキストサービス --------------------------------------------------------
 
+/// 送る前の誤変換の知らせの印の見た目の ID。
+#[derive(Debug, Clone, Copy, Default)]
+struct ReviewAtoms {
+    input: u32,
+    converted: u32,
+    target: u32,
+}
+
 struct State {
     /// `Activate` で受け取ったスレッドマネージャー。`None` なら、動いていない(まだ、または、止めた)
     thread_mgr: Option<ITfThreadMgr>,
@@ -577,6 +588,8 @@ struct State {
     converted_atom: u32,
     /// 「選んでいる文節」の見た目の ID
     target_atom: u32,
+    /// 送る前の誤変換の知らせの印の見た目の ID(入力中・変換後・選んでいる文節の上)
+    review_atoms: ReviewAtoms,
     /// キーの処理の担当(サーバー、またはローカル)
     backend: Backend<PipeConnector>,
 }
@@ -612,6 +625,10 @@ pub struct TextService {
     layout_advise: RefCell<Option<(ITfContext, u32)>>,
     /// 読み直しの結果を、ログに書いたか(1 つのアプリにつき 1 度)
     relocate_logged: Cell<bool>,
+    /// キーが来るたびに増える番号。送る前の誤変換の知らせの答えが、そのあとのキーより遅れたら、使わない
+    review_key: Rc<Cell<u64>>,
+    /// 知らせを待っている入力欄(タイマーが来たら、ここに印を付ける)
+    review_context: RefCell<Option<ITfContext>>,
     _keep: KeepLoaded,
 }
 
@@ -632,6 +649,7 @@ impl TextService {
                 input_atom: 0,
                 converted_atom: 0,
                 target_atom: 0,
+                review_atoms: ReviewAtoms::default(),
                 backend: Backend::new(
                     PipeConnector,
                     romaji_table(),
@@ -649,6 +667,8 @@ impl TextService {
             relocate: RefCell::new(None),
             layout_advise: RefCell::new(None),
             relocate_logged: Cell::new(false),
+            review_key: Rc::new(Cell::new(0)),
+            review_context: RefCell::new(None),
             _keep: KeepLoaded::new(),
         }
     }
@@ -675,8 +695,18 @@ impl TextService {
         keys::to_event(wparam.0 as u32, scancode)
     }
 
+    /// 送る前の誤変換の知らせを待つのをやめる(キーが来たとき・入力が終わったとき)。出ている印は、次の表示で消える。
+    fn stop_review(&self) {
+        review_timer::disarm();
+        self.review_key.set(self.review_key.get().wrapping_add(1));
+        if let Ok(mut context) = self.review_context.try_borrow_mut() {
+            *context = None;
+        }
+    }
+
     /// 入力が止まった状態に戻す(失敗したときなど)。画面の文字は、そのまま残る。
     fn reset(&self) {
+        self.stop_review();
         if let Ok(mut composition) = self.composition.try_borrow_mut() {
             *composition = None;
         }
@@ -710,6 +740,7 @@ impl ITfTextInputProcessor_Impl for TextService_Impl {
                 taken
             });
             self.set_mode_query(None);
+            self.stop_review();
             self.published_mode.set(None);
             if let Some((Some(thread_mgr), _)) = &taken {
                 self.remove_indicator(thread_mgr);
@@ -752,6 +783,13 @@ impl ITfTextInputProcessorEx_Impl for TextService_Impl {
             let atom = call!(categories.RegisterGUID(&GUID_DISPLAY_ATTRIBUTE_INPUT))?;
             let converted_atom = call!(categories.RegisterGUID(&GUID_DISPLAY_ATTRIBUTE_CONVERTED))?;
             let target_atom = call!(categories.RegisterGUID(&GUID_DISPLAY_ATTRIBUTE_TARGET))?;
+            let review_atoms = ReviewAtoms {
+                input: call!(categories.RegisterGUID(&GUID_DISPLAY_ATTRIBUTE_REVIEW_INPUT))?,
+                converted: call!(
+                    categories.RegisterGUID(&GUID_DISPLAY_ATTRIBUTE_REVIEW_CONVERTED)
+                )?,
+                target: call!(categories.RegisterGUID(&GUID_DISPLAY_ATTRIBUTE_REVIEW_TARGET))?,
+            };
 
             let sink: ITfKeyEventSink = self.to_interface();
             let keystroke: ITfKeystrokeMgr = thread_mgr.cast()?;
@@ -764,6 +802,7 @@ impl ITfTextInputProcessorEx_Impl for TextService_Impl {
                 s.input_atom = atom;
                 s.converted_atom = converted_atom;
                 s.target_atom = target_atom;
+                s.review_atoms = review_atoms;
                 // つなぎ直しの記録を消す。サーバーには、最初のキーのときにつなぐ
                 s.backend.activate();
             });
@@ -802,6 +841,8 @@ impl ITfKeyEventSink_Impl for TextService_Impl {
             let Some(event) = self.key_event(wparam, lparam) else {
                 return Ok(BOOL::from(false));
             };
+            // 手が動いた。止まってからの知らせは、待ち直す
+            self.stop_review();
             if pic.as_ref().is_some_and(keyboard_disabled) {
                 return Ok(BOOL::from(false));
             }
@@ -823,6 +864,7 @@ impl ITfKeyEventSink_Impl for TextService_Impl {
             let Some(event) = self.key_event(wparam, lparam) else {
                 return Ok(BOOL::from(false));
             };
+            self.stop_review();
             if pic.as_ref().is_some_and(keyboard_disabled) {
                 // 入力中の文字が、前の入力欄に残っていれば、こちらの状態は捨てる(画面の文字は、残る)
                 if self.composition.try_borrow().is_ok_and(|c| c.is_some()) {
@@ -848,6 +890,7 @@ impl ITfKeyEventSink_Impl for TextService_Impl {
             if !self.is_active() {
                 return Ok(BOOL::from(false));
             }
+            self.stop_review();
             let event = KeyEvent::new(Key::ToggleMode);
             match action.target() {
                 None => self.handle_key(pic, &event),
@@ -900,6 +943,8 @@ impl TextService_Impl {
             };
             log!("handling a key failed ({key}): {e}");
             self.reset();
+        } else {
+            self.schedule_review(&context);
         }
         if let Some((mode, look)) = popup
             && !keyboard_disabled(&context)
@@ -907,6 +952,92 @@ impl TextService_Impl {
             self.show_mode_popup(&context, mode, &look);
         }
         Ok(BOOL::from(true))
+    }
+
+    /// 最後の答えに、知らせを聞くまでの時間が付いていたら、タイマーを掛ける(打鍵の処理の中では、サーバーに聞かない)。
+    fn schedule_review(&self, context: &ITfContext) {
+        let Some(delay) = self.with_state(|s| s.backend.take_review_delay()).flatten() else {
+            return;
+        };
+        let Ok(mut slot) = self.review_context.try_borrow_mut() else {
+            return;
+        };
+        *slot = Some(context.clone());
+        drop(slot);
+        let service = self.to_object();
+        let key = self.review_key.get();
+        review_timer::arm(delay, move || service.run_review(key));
+    }
+
+    /// 手が止まった: サーバーに、間違っていそうな文節を聞いて、その下線を変える。
+    /// `key` は、タイマーを掛けたときの番号(そのあとキーが来ていたら、何もしない)。
+    fn run_review(&self, key: u64) {
+        if !self.is_active() || self.review_key.get() != key {
+            return;
+        }
+        let Some(context) = self
+            .review_context
+            .try_borrow_mut()
+            .ok()
+            .and_then(|mut c| c.take())
+        else {
+            return;
+        };
+        let Some(Some(found)) = self.with_state(|s| s.backend.review()) else {
+            return;
+        };
+        if found.marks.is_empty() {
+            return;
+        }
+        let Some((client_id, atoms, target)) = self.with_state(|s| {
+            let target = s
+                .backend
+                .candidates()
+                .filter(|c| c.kind == CandidatesKind::Conversion)
+                .map(|c| (c.clause_start, c.clause_start.saturating_add(c.clause_len)));
+            (s.client_id, s.review_atoms, target)
+        }) else {
+            return;
+        };
+        let spans: Vec<(i32, i32, u32)> = found
+            .marks
+            .iter()
+            .filter(|m| m.len > 0)
+            .map(|m| {
+                let end = m.start.saturating_add(m.len);
+                let atom = match target {
+                    _ if !found.converting => atoms.input,
+                    Some((s, e)) if m.start < e && s < end => atoms.target,
+                    _ => atoms.converted,
+                };
+                (
+                    utf16_offset(&found.text, m.start),
+                    utf16_offset(&found.text, end),
+                    atom,
+                )
+            })
+            .collect();
+        let composition = Rc::clone(&self.composition);
+        let current = Rc::clone(&self.review_key);
+        let session_context = context.clone();
+        let shown = run_edit_session(&context, client_id, TF_ES_ASYNCDONTCARE, move |ec| {
+            // 編集が後回しにされ、そのあいだにキーが来ていたら、付けない(画面の文字が変わっている)
+            if current.get() != key {
+                return Ok(());
+            }
+            let Some(composition) = composition.borrow().clone() else {
+                return Ok(());
+            };
+            let range = call!(composition.GetRange())?;
+            for (start, end, atom) in spans {
+                let part = sub_range(ec, &range, start, end)?;
+                set_display_attribute(&session_context, ec, &part, atom)?;
+            }
+            Ok(())
+        });
+        if let Err(e) = shown {
+            log!("could not show the review marks: {e}");
+        }
     }
 
     /// この入力欄が、学習しない場所(パスワード欄など)か。入力を始めるときに調べて、入力中は使い回す

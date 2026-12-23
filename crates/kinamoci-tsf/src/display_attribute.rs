@@ -2,25 +2,120 @@
 //!
 //! アプリは、テキストサービスのクラス ID から `ITfDisplayAttributeProvider` を求め、
 //! 文字列に付いた「見た目の ID」から、下線の種類や色を知る。
-//! ここでは、「入力中(点線)」「変換後(細い実線)」「選んでいる文節(太い実線)」の3つを提供する。
+//! ここでは、「入力中(点線)」「変換後(細い実線)」「選んでいる文節(太い実線)」の3つと、
+//! 送る前の誤変換の知らせの印(それぞれの状態の上に付ける)の3つを提供する。
 
 use std::cell::Cell;
+use std::sync::OnceLock;
 
-use windows::Win32::Foundation::{E_INVALIDARG, E_POINTER, S_FALSE};
+use windows::Win32::Foundation::{COLORREF, E_INVALIDARG, E_POINTER, S_FALSE};
 use windows::Win32::UI::TextServices::{
     IEnumTfDisplayAttributeInfo, IEnumTfDisplayAttributeInfo_Impl, ITfDisplayAttributeInfo,
     ITfDisplayAttributeInfo_Impl, TF_ATTR_CONVERTED, TF_ATTR_INPUT, TF_ATTR_TARGET_CONVERTED,
-    TF_DISPLAYATTRIBUTE, TF_LS_DOT, TF_LS_SOLID,
+    TF_CT_COLORREF, TF_DA_ATTR_INFO, TF_DA_COLOR, TF_DA_COLOR_0, TF_DISPLAYATTRIBUTE, TF_LS_DASH,
+    TF_LS_DOT, TF_LS_SOLID, TF_LS_SQUIGGLE,
 };
 use windows::core::{BSTR, GUID, Result, implement};
 
 use crate::com::{KeepLoaded, guarded};
 use crate::guids::{
-    GUID_DISPLAY_ATTRIBUTE_CONVERTED, GUID_DISPLAY_ATTRIBUTE_INPUT, GUID_DISPLAY_ATTRIBUTE_TARGET,
+    GUID_DISPLAY_ATTRIBUTE_CONVERTED, GUID_DISPLAY_ATTRIBUTE_INPUT,
+    GUID_DISPLAY_ATTRIBUTE_REVIEW_CONVERTED, GUID_DISPLAY_ATTRIBUTE_REVIEW_INPUT,
+    GUID_DISPLAY_ATTRIBUTE_REVIEW_TARGET, GUID_DISPLAY_ATTRIBUTE_TARGET,
 };
 
+/// 送る前の誤変換の知らせの印の、見た目の案。赤は使わない(スペルチェックの波線と紛らわしい)。
+/// 見比べて決めるまでの試し。決まったら、1 つにする。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReviewLook {
+    /// A: 青の波線
+    BlueWave,
+    /// B: 青緑の波線
+    TealWave,
+    /// C: 琥珀の波線
+    AmberWave,
+    /// D: 青の太い点線
+    BlueDots,
+    /// E: 紫の太い破線
+    PurpleDashes,
+    /// F: 薄い黄色の背景(文字は濃い色)と点線
+    YellowMarker,
+}
+
+impl ReviewLook {
+    pub const ALL: [ReviewLook; 6] = [
+        ReviewLook::BlueWave,
+        ReviewLook::TealWave,
+        ReviewLook::AmberWave,
+        ReviewLook::BlueDots,
+        ReviewLook::PurpleDashes,
+        ReviewLook::YellowMarker,
+    ];
+
+    /// 案の記号(`A`〜`F`)から。
+    pub fn from_letter(letter: char) -> Option<ReviewLook> {
+        let at = "ABCDEF".find(letter.to_ascii_uppercase())?;
+        Some(ReviewLook::ALL[at])
+    }
+}
+
+/// いま使う印の見た目。見比べている間は、`%LOCALAPPDATA%\KinaMoci\review-look.txt` の最初の文字(`A`〜`F`)で選ぶ
+/// (アプリを開き直すと、効く)。なければ B。
+pub fn review_look() -> ReviewLook {
+    static LOOK: OnceLock<ReviewLook> = OnceLock::new();
+    *LOOK.get_or_init(|| {
+        crate::log::app_dir()
+            .and_then(|dir| std::fs::read_to_string(dir.join("review-look.txt")).ok())
+            .and_then(|text| text.trim().chars().next())
+            .and_then(ReviewLook::from_letter)
+            .unwrap_or(ReviewLook::TealWave)
+    })
+}
+
+fn rgb(r: u8, g: u8, b: u8) -> TF_DA_COLOR {
+    TF_DA_COLOR {
+        r#type: TF_CT_COLORREF,
+        Anonymous: TF_DA_COLOR_0 {
+            // COLORREF は 0x00BBGGRR
+            cr: COLORREF(u32::from(r) | (u32::from(g) << 8) | (u32::from(b) << 16)),
+        },
+    }
+}
+
+/// 印の見た目。`attr` は、下にある状態(打っている途中・変換後・選んでいる文節)。選んでいる文節は、線を太くする。
+fn review_attribute(look: ReviewLook, attr: TF_DA_ATTR_INFO) -> TF_DISPLAYATTRIBUTE {
+    let target = attr == TF_ATTR_TARGET_CONVERTED;
+    let (style, line, bold) = match look {
+        ReviewLook::BlueWave => (TF_LS_SQUIGGLE, rgb(0x25, 0x63, 0xEB), target),
+        ReviewLook::TealWave => (TF_LS_SQUIGGLE, rgb(0x0E, 0x7F, 0x81), target),
+        ReviewLook::AmberWave => (TF_LS_SQUIGGLE, rgb(0xB8, 0x6E, 0x00), target),
+        ReviewLook::BlueDots => (TF_LS_DOT, rgb(0x25, 0x63, 0xEB), true),
+        ReviewLook::PurpleDashes => (TF_LS_DASH, rgb(0x7C, 0x3A, 0xED), true),
+        ReviewLook::YellowMarker => (TF_LS_DOT, rgb(0x8A, 0x6A, 0x00), target),
+    };
+    let marker = look == ReviewLook::YellowMarker;
+    TF_DISPLAYATTRIBUTE {
+        // 背景を塗るときは、暗い画面のアプリでも読めるように、文字の色も決める
+        crText: if marker {
+            rgb(0x1F, 0x1D, 0x1A)
+        } else {
+            TF_DA_COLOR::default()
+        },
+        crBk: if marker {
+            rgb(0xFF, 0xF1, 0xB8)
+        } else {
+            TF_DA_COLOR::default()
+        },
+        lsStyle: style,
+        fBoldLine: bold.into(),
+        crLine: line,
+        bAttr: attr,
+    }
+}
+
 /// 提供する見た目の一覧(ID、説明、見た目)。
-fn attributes() -> [(GUID, &'static str, TF_DISPLAYATTRIBUTE); 3] {
+fn attributes() -> [(GUID, &'static str, TF_DISPLAYATTRIBUTE); 6] {
+    let look = review_look();
     [
         (
             GUID_DISPLAY_ATTRIBUTE_INPUT,
@@ -49,6 +144,21 @@ fn attributes() -> [(GUID, &'static str, TF_DISPLAYATTRIBUTE); 3] {
                 bAttr: TF_ATTR_TARGET_CONVERTED,
                 ..TF_DISPLAYATTRIBUTE::default()
             },
+        ),
+        (
+            GUID_DISPLAY_ATTRIBUTE_REVIEW_INPUT,
+            "KinaMoci 間違っていそうな所(入力中)",
+            review_attribute(look, TF_ATTR_INPUT),
+        ),
+        (
+            GUID_DISPLAY_ATTRIBUTE_REVIEW_CONVERTED,
+            "KinaMoci 間違っていそうな所(変換後)",
+            review_attribute(look, TF_ATTR_CONVERTED),
+        ),
+        (
+            GUID_DISPLAY_ATTRIBUTE_REVIEW_TARGET,
+            "KinaMoci 間違っていそうな所(選んでいる文節)",
+            review_attribute(look, TF_ATTR_TARGET_CONVERTED),
         ),
     ]
 }
@@ -223,13 +333,13 @@ mod tests {
     #[test]
     fn enumerator_returns_all_attributes_then_stops() {
         let list = new_enum();
-        let mut items: [Option<ITfDisplayAttributeInfo>; 4] = [None, None, None, None];
+        let mut items: [Option<ITfDisplayAttributeInfo>; 7] = Default::default();
         let mut fetched = 0u32;
-        // SAFETY: `items` は 4 個分の領域。`fetched` は有効な書き込み先
-        // 4 個求めて 3 個しかないので、COM としては S_FALSE を返す(windows クレートの呼び出し側では、成功として見える)
+        // SAFETY: `items` は 7 個分の領域。`fetched` は有効な書き込み先
+        // 7 個求めて 6 個しかないので、COM としては S_FALSE を返す(windows クレートの呼び出し側では、成功として見える)
         unsafe { list.Next(&mut items, &mut fetched) }.unwrap();
-        assert_eq!(fetched, 3);
-        assert!(items[..3].iter().all(Option::is_some) && items[3].is_none());
+        assert_eq!(fetched, 6);
+        assert!(items[..6].iter().all(Option::is_some) && items[6].is_none());
     }
 
     #[test]
@@ -241,12 +351,33 @@ mod tests {
             // SAFETY: 有効なインターフェースの、自分の関数の表にある関数を呼ぶ
             unsafe { (list.vtable().Skip)(list.as_raw(), count) }
         };
-        assert_eq!(skip(2), S_OK);
+        assert_eq!(skip(5), S_OK);
         assert_eq!(skip(1), S_OK);
         assert_eq!(skip(1), S_FALSE);
         for _ in 0..2 {
             assert_eq!(skip(u32::MAX), S_FALSE);
         }
+    }
+
+    #[test]
+    fn review_marks_avoid_red_and_keep_the_state_underneath() {
+        for look in ReviewLook::ALL {
+            for attr in [TF_ATTR_INPUT, TF_ATTR_CONVERTED, TF_ATTR_TARGET_CONVERTED] {
+                let a = review_attribute(look, attr);
+                assert_eq!(a.bAttr, attr);
+                assert_eq!(a.crLine.r#type, TF_CT_COLORREF);
+                // SAFETY: COLORREF の型なので、`cr` が入っている
+                let cr = unsafe { a.crLine.Anonymous.cr }.0;
+                let (r, g, b) = (cr & 0xFF, (cr >> 8) & 0xFF, (cr >> 16) & 0xFF);
+                // 赤が強く、緑と青が弱い色(赤い線)にしない
+                assert!(!(r > 0xA0 && g < 0x60 && b < 0x60), "{look:?}");
+                if attr == TF_ATTR_TARGET_CONVERTED {
+                    assert!(a.fBoldLine.as_bool(), "{look:?}");
+                }
+            }
+        }
+        assert_eq!(ReviewLook::from_letter('b'), Some(ReviewLook::TealWave));
+        assert_eq!(ReviewLook::from_letter('G'), None);
     }
 
     #[test]
