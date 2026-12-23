@@ -1,0 +1,92 @@
+name: Linux 版を作る
+description: サーバー・辞書ツール・fcitx5 アドオンをビルドして、辞書を作り、.tar.zst と .tar.zst.sha256 を dist/ に作る(Ubuntu のランナー用。リリースには何もしない)
+
+# release.yml(正式な版)と prerelease.yml(Alpha・Beta)が使う。同じ手順で作るため、ここにまとめている。
+# 再利用のワークフロー(workflow_call)にしない理由は、Windows 版の build-package と同じ(来歴の証明の作り手の名前が変わるため)。
+# 先行版では、呼ぶ前に scripts/release/set-version.sh で版を書き換えておく(Cargo と fcitx5 アドオンの版がそろう)
+inputs:
+  version:
+    description: 版(.tar.zst の名前に使う)。省くと、Cargo.toml の版
+    required: false
+    default: ''
+  token:
+    description: 言語モデル(lm-v1 のリリース)を取得するためのトークン
+    required: false
+    default: ${{ github.token }}
+
+runs:
+  using: composite
+  steps:
+    - name: ビルドに必要なパッケージを入れる
+      shell: bash
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y cmake g++ pkg-config zstd unzip libfcitx5core-dev fcitx5-modules-dev nlohmann-json3-dev
+    - name: Rust と cargo-about を用意する
+      shell: bash
+      env:
+        # cargo-about は、ビルドせず、配布されている実行ファイルを照合して使う。版を替えるときは、ハッシュも一緒に直す
+        ABOUT_VERSION: 0.9.3
+        ABOUT_SHA256: 3ad1e94ea1e63d69d1961f4fb15ccbbe9575d906111f96d2cb4dce6df48f71b4
+      run: |
+        rustup update stable --no-self-update
+        rustup default stable
+        cd "$RUNNER_TEMP"
+        name="cargo-about-$ABOUT_VERSION-x86_64-unknown-linux-musl"
+        curl -fsSL --retry 3 -O "https://github.com/EmbarkStudios/cargo-about/releases/download/$ABOUT_VERSION/$name.tar.gz"
+        echo "$ABOUT_SHA256  $name.tar.gz" | sha256sum --check --strict -
+        tar -xzf "$name.tar.gz"
+        echo "$PWD/$name" >> "$GITHUB_PATH"
+    - name: サーバー・辞書ツール・fcitx5 アドオンをビルドする
+      shell: bash
+      run: |
+        cargo build --release --locked -p kinamoci-server -p kinamoci-dictool
+        cmake -S frontends/fcitx5 -B "$RUNNER_TEMP/fcitx5-build" \
+          -DCMAKE_BUILD_TYPE=Release \
+          -DCMAKE_INSTALL_PREFIX=/usr \
+          -DCMAKE_INSTALL_LIBDIR=lib \
+          -DKINAMOCI_BUILD_TESTS=OFF
+        cmake --build "$RUNNER_TEMP/fcitx5-build" -j"$(nproc)"
+    - name: 辞書の元データを取得する
+      shell: bash
+      run: |
+        scripts/fetch/mozc.sh
+        scripts/fetch/sudachi.sh
+        scripts/fetch/ejdict.sh
+    - name: 辞書を作る
+      shell: bash
+      run: |
+        target/release/kinamoci-dictool import-mozc
+        target/release/kinamoci-dictool import-sudachi
+        target/release/kinamoci-dictool build-pack data/packs/zipcode.tsv \
+          --source zipcode --name zipcode --description "日本郵便 郵便番号データ(地名)" \
+          --sources-dir data/packs --base build/base-mozc.kmdic --base build/sudachi.kmdic \
+          --connection build/mozc.kmcon -o build/zipcode.kmdic
+        target/release/kinamoci-dictool import-ejdict
+        target/release/kinamoci-dictool build-pack work/packs/ejdict.tsv \
+          --source ejdict --source kinamoci-terms --name english \
+          --description "EJDict-hand(CC0)の見出しの英単語と活用形、自作の技術用語" \
+          -o build/english.kmdic
+    - name: 言語モデルを取得して、照合する
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.token }}
+        GH_REPO: ${{ github.repository }}
+        LM_TAG: lm-v1
+        LM_SHA256: e3e6e20bc6383570ce5224a0bef09da38211b698525f79fba142f5271694d3dc
+      run: |
+        gh release download "$LM_TAG" --repo "$GH_REPO" --pattern lm.kmlm --dir build
+        echo "$LM_SHA256  build/lm.kmlm" | sha256sum --check --strict -
+    - name: 依存している crate のライセンスの一覧を作る
+      shell: bash
+      run: cargo about generate --workspace --locked --fail -o THIRD-PARTY-LICENSES.html packaging/about.hbs
+    - name: .tar.zst を作る
+      shell: bash
+      env:
+        VERSION: ${{ inputs.version }}
+      run: |
+        args=(--fcitx5-build "$RUNNER_TEMP/fcitx5-build" --data-dir build --third-party-licenses THIRD-PARTY-LICENSES.html)
+        if [ -n "$VERSION" ]; then
+          args+=(--version "$VERSION")
+        fi
+        bash scripts/linux/package.sh "${args[@]}"

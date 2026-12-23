@@ -5,6 +5,9 @@
 1. `main` にマージすると、[release-please](https://github.com/googleapis/release-please) がリリースの PR を作る(または更新する)。版と `CHANGELOG.md` は、Conventional Commits の題から決まる
 2. その PR をマージすると、タグとリリースができる(0.x でも、Pre-release にしない正式なリリース。`release-please-config.json` の `prerelease`)
 3. 同じワークフロー([release.yml](../.github/workflows/release.yml))が、Windows でビルドして、zip・`setup.exe`・`SHA256SUMS.txt`・ビルドの証明を付ける。証明の束(sigstore の bundle)も `KinaMoci-<版>.sigstore.json` として添付する(1 つの束が zip と setup.exe の両方を含む)。設定画面の更新の確かめ(0.6.0 から)は、GitHub に聞かずに、この束で本物かを確かめる
+4. 同じワークフローの `package-linux` が、Ubuntu でビルドして、Linux 版(`kinamoci-<版>-linux-x86_64.tar.zst` と `.tar.zst.sha256`)とビルドの証明を付ける。作り方は [build-linux-package](../.github/actions/build-linux-package/action.yml)
+
+版は、release-please が `Cargo.toml`・`Cargo.lock`・fcitx5 アドオンの `frontends/fcitx5/CMakeLists.txt`(末尾に `x-release-please-version` の印がある行)・Arch Linux の `packaging/arch/PKGBUILD`(`x-release-please-start-version` と `x-release-please-end` の印の間)を一緒に上げる(`release-please-config.json` の `extra-files`)。先行版では、PKGBUILD は書き換えない(Arch の pkgver は `-` を含められず、先行版のビルドでも使わないため)。
 
 ワークフローは、リリースのページの本文の末尾に、[コード署名の方針](../README.md#コード署名の方針-code-signing-policy)へのリンクも足す。
 
@@ -52,8 +55,9 @@
 - **「公開する」は、リリースの公開とタグの作成なので、1 回ごとに持ち主が決める**(CLAUDE.md)。セッションが動かしてよいのは、印を付けない「作るだけ」
 - 公開できるのは `main` からだけ。来歴の証明が、`main` から作ったものだけを認めるため
 - **版の名前**: 末尾の数は、同じ種類のいちばん大きい数 + 1(`scripts/release/next-prerelease.sh`)。もう出した正式な版以下の先行版と、beta を出したあとの alpha は作らない(更新の確かめで、古い版として扱われるため)
-- **ビルドの中の版**: ビルドの直前に、その場の `Cargo.toml` と `Cargo.lock` の版を書き換える(`scripts/release/set-version.sh`。コミットしない)。実行ファイルのプロパティの文字の版・設定画面・「アプリと機能」に `0.6.0-alpha.1` と出る。数字の版は `0.6.0`
-- **作り方**は正式な版と同じ手順([build-package](../.github/actions/build-package/action.yml))。ハッシュ・来歴の証明・証明の束も同じように付ける。公開したあとで取り直して確かめる
+- **ビルドの中の版**: ビルドの直前に、その場の `Cargo.toml`・`Cargo.lock`・`frontends/fcitx5/CMakeLists.txt` の版を書き換える(`scripts/release/set-version.sh`。コミットしない)。実行ファイルのプロパティの文字の版・設定画面・「アプリと機能」に `0.6.0-alpha.1` と出る。数字の版は `0.6.0`。fcitx5 アドオンがサーバーに伝える版も `0.6.0-alpha.1` になる(アドオンの設定ファイルの `Version` は、数字の版の `0.6.0`)
+- **作り方**は正式な版と同じ手順(Windows 版は [build-package](../.github/actions/build-package/action.yml)、Linux 版は [build-linux-package](../.github/actions/build-linux-package/action.yml))。ハッシュ・来歴の証明・証明の束も同じように付ける(1 つの束が、zip・setup.exe・.tar.zst を含む)。公開したあとで取り直して確かめる
+- **添付するもの**: Windows 版の zip・`setup.exe`・`SHA256SUMS.txt`・証明の束と、Linux 版の `.tar.zst`・`.tar.zst.sha256`
 - **説明文**(`scripts/release/prerelease-notes.sh`): beta は、前の正式な版からの「リリースに載せる一文」。alpha は、前のタグからのコミットの題。どちらも先頭に「先行版です」の注意が入る
 - GitHub の「最新のリリース」は正式な版のまま。release-please は、`.release-please-manifest.json` の版と同じタグだけを見るので、先行版のタグがあっても次の版は変わらない
 - 正式な版に戻すときは、正式な版の `setup.exe` を上書きで入れる

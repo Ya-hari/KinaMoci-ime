@@ -26,10 +26,18 @@ dir=$(mktemp -d)
 trap 'rm -rf "$dir"' EXIT
 printf '[workspace.package]\nversion = "0.5.2"\n\n[workspace.dependencies]\nserde = "1"\n\n[x]\nversion = "9.9.9"\n' > "$dir/Cargo.toml"
 printf '[[package]]\nname = "kinamoci-core"\nversion = "0.5.2"\n\n[[package]]\nname = "serde"\nversion = "1.0.0"\n\n[[package]]\nname = "kinamoci-update"\nversion = "0.5.1"\ndependencies = [\n "serde",\n]\n' > "$dir/Cargo.lock"
+mkdir -p "$dir/frontends/fcitx5"
+printf 'cmake_minimum_required(VERSION 3.16)\n# 0.6.0-beta.1 などの例\nset(KINAMOCI_VERSION "0.5.2") # x-release-please-version\nproject(x VERSION 0.5.2)\n' > "$dir/frontends/fcitx5/CMakeLists.txt"
 (cd "$dir" && bash "$here/set-version.sh" 0.6.0-alpha.1 2>/dev/null) || { echo 'NG: set-version.sh が失敗しました'; fail=1; }
+[ "$(grep -o '[0-9][0-9.]*[0-9]\(-[a-z]*\.[0-9]*\)\?' "$dir/frontends/fcitx5/CMakeLists.txt" | tr '\n' ' ')" = '3.16 0.6.0-beta.1 0.6.0-alpha.1 0.5.2 ' ] || { echo 'NG: CMakeLists.txt'; cat "$dir/frontends/fcitx5/CMakeLists.txt"; fail=1; }
 [ "$(grep -h '^version' "$dir/Cargo.toml" | tr '\n' ' ')" = 'version = "0.6.0-alpha.1" version = "9.9.9" ' ] || { echo 'NG: Cargo.toml'; cat "$dir/Cargo.toml"; fail=1; }
 [ "$(grep -h '^version' "$dir/Cargo.lock" | tr '\n' ' ')" = 'version = "0.6.0-alpha.1" version = "1.0.0" version = "0.6.0-alpha.1" ' ] || { echo 'NG: Cargo.lock'; cat "$dir/Cargo.lock"; fail=1; }
 if (cd "$dir" && bash "$here/set-version.sh" 0.6.0-rc.1 2>/dev/null); then echo 'NG: rc を受け付けました'; fail=1; fi
+# 印のある行がなければ、何も書き換えずに失敗する
+sed -i 's/ # x-release-please-version//' "$dir/frontends/fcitx5/CMakeLists.txt"
+cp "$dir/Cargo.toml" "$dir/Cargo.toml.before"
+if (cd "$dir" && bash "$here/set-version.sh" 0.6.0-alpha.2 2>/dev/null); then echo 'NG: 印のない CMakeLists.txt を受け付けました'; fail=1; fi
+cmp -s "$dir/Cargo.toml" "$dir/Cargo.toml.before" || { echo 'NG: 失敗したのに Cargo.toml を書き換えました'; fail=1; }
 
 if [ "$fail" -eq 0 ]; then echo 'test-prerelease.sh: OK'; fi
 exit "$fail"

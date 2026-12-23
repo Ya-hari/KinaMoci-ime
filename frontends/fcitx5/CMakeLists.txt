@@ -1,5 +1,11 @@
 cmake_minimum_required(VERSION 3.16)
-project(fcitx5-kinamoci VERSION 0.5.2 LANGUAGES CXX)
+
+# KinaMoci の版(サーバーに伝える版)。正式な版は release-please が、先行版(0.6.0-beta.1 など)は
+# ビルドの中で scripts/release/set-version.sh が書き換える。次の行の末尾の印は、書き換える行の目印なので消さない
+set(KINAMOCI_VERSION "0.5.2") # x-release-please-version
+# project() の版は数字だけ(CMake は -beta.1 などを受け付けない)。アドオンの設定ファイルの Version にも使う
+string(REGEX MATCH "^[0-9]+\\.[0-9]+\\.[0-9]+" KINAMOCI_VERSION_NUMBER "${KINAMOCI_VERSION}")
+project(fcitx5-kinamoci VERSION ${KINAMOCI_VERSION_NUMBER} LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -26,7 +32,7 @@ target_link_libraries(kinamoci_ipc_client PUBLIC
     nlohmann_json::nlohmann_json
 )
 target_compile_definitions(kinamoci_ipc_client PUBLIC
-    KINAMOCI_VERSION="${PROJECT_VERSION}"
+    KINAMOCI_VERSION="${KINAMOCI_VERSION}"
 )
 set_target_properties(kinamoci_ipc_client PROPERTIES
     POSITION_INDEPENDENT_CODE ON
