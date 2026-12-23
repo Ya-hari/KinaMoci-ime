@@ -46,6 +46,8 @@ struct World {
     last_session: u64,
     /// 次に届いた、その `method` の要求に、返すエラー(`method`, `code`)。前から順に使う
     errors: Vec<(&'static str, &'static str)>,
+    /// `Review` への答え(順に使う。なければ、印なし)
+    reviews: VecDeque<Value>,
 }
 
 type Shared = Rc<RefCell<World>>;
@@ -68,6 +70,7 @@ fn new_world() -> Shared {
         create_mode: "hiragana",
         last_session: 0,
         errors: Vec::new(),
+        reviews: VecDeque::new(),
     }))
 }
 
@@ -107,6 +110,10 @@ impl Write for FakeStream {
                 json!({"session": world.last_session, "mode": world.create_mode})
             }
             "TestKey" => json!({"eaten": world.eat}),
+            "Review" => world
+                .reviews
+                .pop_front()
+                .unwrap_or_else(|| json!({"marks": [], "text": ""})),
             "SendKey" | "Commit" => world
                 .outputs
                 .pop_front()
@@ -1746,4 +1753,186 @@ fn a_server_error_on_muhenkan_commits_but_does_not_switch_the_mode() {
     // 空のサーバーに送り直すと、英語になってしまうので、送り直さない
     assert_eq!(last_calls(&world, 2), ["SendKey", "Reset"]);
     assert_eq!(b.mode(), Mode::Hiragana);
+}
+
+// ---- 送る前の誤変換の知らせ ----------------------------------------------------------------
+
+/// 入力中の答えに、知らせを聞くまでの時間を付ける。
+fn review_out(text: &str, state: &str, after: u32) -> Value {
+    let mut out = preedit_out(text, state);
+    out["review_after_ms"] = json!(after);
+    out
+}
+
+fn mark(start: usize, len: usize) -> ime::ReviewMark {
+    ime::ReviewMark { start, len }
+}
+
+#[test]
+fn review_is_asked_only_after_an_answer_that_offers_it() {
+    let world = new_world();
+    let mut b = backend(&world);
+    // 古いサーバー(時間が付かない): 聞かない
+    world
+        .borrow_mut()
+        .outputs
+        .push_back(preedit_out("き", "input"));
+    b.send_key(&key('k'));
+    assert_eq!(b.take_review_delay(), None);
+    assert_eq!(b.review(), None);
+    assert!(!calls(&world).contains(&"Review".to_string()));
+    // 時間が付いた
+    world
+        .borrow_mut()
+        .outputs
+        .push_back(review_out("今日は天気", "input", 800));
+    world
+        .borrow_mut()
+        .reviews
+        .push_back(json!({"marks": [{"start": 3, "len": 2}], "text": "今日は天気"}));
+    b.send_key(&key('i'));
+    assert_eq!(b.take_review_delay(), Some(800));
+    let found = b.review().unwrap();
+    assert_eq!(found.text, "今日は天気");
+    assert!(!found.converting);
+    assert_eq!(found.marks, [mark(3, 2)]);
+    assert_eq!(last_calls(&world, 1), ["Review"]);
+    // 1 回の止まりに、1 回だけ
+    assert_eq!(b.review(), None);
+    assert_eq!(calls(&world).iter().filter(|c| *c == "Review").count(), 1);
+}
+
+#[test]
+fn a_key_after_the_timer_was_set_cancels_the_review() {
+    let world = new_world();
+    let mut b = backend(&world);
+    world
+        .borrow_mut()
+        .outputs
+        .push_back(review_out("か", "input", 800));
+    b.send_key(&key('k'));
+    assert_eq!(b.take_review_delay(), Some(800));
+    // 次のキーの答えには、時間が付いていない(設定をオフにした)
+    world
+        .borrow_mut()
+        .outputs
+        .push_back(preedit_out("かき", "input"));
+    b.send_key(&key('k'));
+    assert_eq!(b.review(), None);
+    assert_eq!(b.take_review_delay(), None);
+    // 確定・取り消しのあとも、聞かない
+    for finish in [
+        Backend::commit as fn(&mut Backend<FakeConnector>) -> Output,
+        |b| {
+            b.reset();
+            Output::default()
+        },
+    ] {
+        world
+            .borrow_mut()
+            .outputs
+            .push_back(review_out("か", "input", 800));
+        b.send_key(&key('k'));
+        assert_eq!(b.take_review_delay(), Some(800));
+        finish(&mut b);
+        assert_eq!(b.review(), None);
+    }
+    assert!(!calls(&world).contains(&"Review".to_string()));
+}
+
+#[test]
+fn no_delay_is_offered_when_nothing_is_being_typed() {
+    let world = new_world();
+    let mut b = backend(&world);
+    let mut out = json!({"consumed": true, "committed": "か", "preedit": null});
+    out["review_after_ms"] = json!(800);
+    world.borrow_mut().outputs.push_back(out);
+    b.send_key(&key('k'));
+    assert_eq!(b.take_review_delay(), None);
+}
+
+#[test]
+fn an_answer_for_other_text_is_not_used() {
+    let world = new_world();
+    let mut b = backend(&world);
+    world
+        .borrow_mut()
+        .outputs
+        .push_back(review_out("今日は", "converting", 0));
+    world
+        .borrow_mut()
+        .reviews
+        .push_back(json!({"marks": [{"start": 0, "len": 2}], "text": "きょうは"}));
+    b.send_key(&KeyEvent::new(Key::Space));
+    assert_eq!(b.take_review_delay(), Some(0));
+    assert_eq!(b.review(), None);
+}
+
+#[test]
+fn marks_while_converting_say_so() {
+    let world = new_world();
+    let mut b = backend(&world);
+    world
+        .borrow_mut()
+        .outputs
+        .push_back(review_out("今日はいい天気", "converting", 0));
+    world
+        .borrow_mut()
+        .reviews
+        .push_back(json!({"marks": [{"start": 5, "len": 2}], "text": "今日はいい天気"}));
+    b.send_key(&KeyEvent::new(Key::Space));
+    b.take_review_delay();
+    let found = b.review().unwrap();
+    assert!(found.converting);
+    assert_eq!(found.marks, [mark(5, 2)]);
+}
+
+#[test]
+fn a_server_error_on_review_keeps_the_connection_and_the_text() {
+    let world = new_world();
+    let mut b = backend(&world);
+    world
+        .borrow_mut()
+        .outputs
+        .push_back(review_out("か", "input", 800));
+    b.send_key(&key('k'));
+    b.take_review_delay();
+    fail_next(&world, "Review", "unknown_method");
+    assert_eq!(b.review(), None);
+    assert!(b.is_remote());
+    assert!(b.is_composing());
+    // 次のキーは、ふつうにサーバーへ
+    world
+        .borrow_mut()
+        .outputs
+        .push_back(preedit_out("かき", "input"));
+    let out = b.send_key(&key('k'));
+    assert_eq!(out.preedit.unwrap().text, "かき");
+    assert_eq!(last_calls(&world, 1), ["SendKey"]);
+}
+
+#[test]
+fn a_timeout_on_review_falls_back_like_a_key_and_keeps_the_text() {
+    let world = new_world();
+    let mut b = backend(&world);
+    world
+        .borrow_mut()
+        .outputs
+        .push_back(preedit_out("ｋ", "input"));
+    b.send_key(&key('k'));
+    world
+        .borrow_mut()
+        .outputs
+        .push_back(review_out("か", "input", 800));
+    b.send_key(&key('a'));
+    b.take_review_delay();
+    world.borrow_mut().mode = Behavior::Hang;
+    assert_eq!(b.review(), None);
+    assert!(!b.is_remote());
+    // 打った「か」は、逃げ道で続けられる
+    assert!(b.is_composing());
+    world.borrow_mut().mode = Behavior::Normal;
+    world.borrow_mut().reachable = false;
+    let out = b.send_key(&key('i'));
+    assert_eq!(out.preedit.unwrap().text, "かい");
 }

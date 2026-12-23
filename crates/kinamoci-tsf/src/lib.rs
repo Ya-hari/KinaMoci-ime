@@ -52,6 +52,10 @@ mod preserved_keys;
 #[cfg(windows)]
 mod registration;
 #[cfg(windows)]
+mod review_overlay;
+#[cfg(windows)]
+mod review_timer;
+#[cfg(windows)]
 mod text_service;
 
 // `regsvr32` やアプリが名前で探す、DLL の入り口。再公開しておくと、cdylib のエクスポートに確実に残る

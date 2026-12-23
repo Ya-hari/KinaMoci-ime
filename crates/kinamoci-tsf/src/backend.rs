@@ -139,6 +139,21 @@ pub struct Backend<C: Connector> {
     /// `TestKey` にサーバーがエラーを返し、サーバーの入力の状態が、画面と合っていないかもしれない(エラーの種類)。
     /// 次の `send_key`・`commit`・`reset` で、そろえる
     resync: Option<ErrorCode>,
+    /// 最後の答えに付いていた、送る前の誤変換の知らせを聞くまでの時間(ミリ秒)。`take_review_delay` で受け取る
+    review_after: Option<u32>,
+    /// タイマーを掛けて、`Review` を送ってよい(そのあとキーが来ていない)
+    review_armed: bool,
+}
+
+/// `Review` の答えのうち、いまの画面に使えるもの。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReviewMarks {
+    /// 印を付けたときの、入力中の文字列(いまの画面と同じ)
+    pub text: String,
+    /// 変換中か(印の下の線を、変換後の線に合わせる)
+    pub converting: bool,
+    /// 印を付ける所(文字の数。Unicode のコードポイント単位)
+    pub marks: Vec<ime::ReviewMark>,
 }
 
 /// 確定のあとの Backspace を、サーバーに知らせる、確定からの時間の限り(場所を変えたあとの Backspace を、拾わない)。
@@ -175,6 +190,8 @@ impl<C: Connector> Backend<C> {
             watch_backspace: None,
             server_errors: 0,
             resync: None,
+            review_after: None,
+            review_armed: false,
         };
         backend.mode = backend.builtin_initial_mode();
         backend.local = backend.fresh_local();
@@ -377,6 +394,7 @@ impl<C: Connector> Backend<C> {
 
     /// キーを処理して、画面に反映する内容を返す。
     pub fn send_key(&mut self, event: &KeyEvent) -> Output {
+        self.forget_review();
         self.popup_due = false;
         let before = self.mode;
         let out = self.send_key_inner(event);
@@ -451,6 +469,7 @@ impl<C: Connector> Backend<C> {
 
     /// 入力中の文字を、いま画面に出ているとおりに確定する(フォーカスが移るときなど)。
     pub fn commit(&mut self) -> Output {
+        self.forget_review();
         self.watch_backspace = None;
         if let Some(text) = self.pending.take() {
             self.shown = None;
@@ -492,6 +511,7 @@ impl<C: Connector> Backend<C> {
 
     /// 入力中の状態を、確定せずに捨てる(アプリが、入力中の文字を、すでに終わらせたとき)。
     pub fn reset(&mut self) {
+        self.forget_review();
         self.watch_backspace = None;
         self.shown = None;
         self.candidates = None;
@@ -516,7 +536,52 @@ impl<C: Connector> Backend<C> {
         }
     }
 
+    /// 送る前の誤変換の知らせを聞くまでの時間(ミリ秒)。最後のキーの答えに付いていたときだけ(古いサーバー、設定がオフなら
+    /// `None`)。受け取ると、`review` で聞けるようになる(次のキーまで)。
+    pub fn take_review_delay(&mut self) -> Option<u32> {
+        let delay = self.review_after.take();
+        self.review_armed = delay.is_some();
+        delay
+    }
+
+    /// サーバーに、入力中の文字列の、間違っていそうな文節を聞く。`take_review_delay` のあと、キーが来ていないときだけ聞き、
+    /// 答えが、いまの画面の文字列についてのものなら返す(1 回だけ)。サーバーのエラーは、印を出さないだけ。
+    /// 時間切れなどで接続が使えなくなったら、キーのときと同じく、逃げ道に移る(画面の文字は、そのまま)。
+    pub fn review(&mut self) -> Option<ReviewMarks> {
+        if !std::mem::take(&mut self.review_armed) {
+            return None;
+        }
+        if self.pending.is_some() || self.restored || self.resync.is_some() {
+            return None;
+        }
+        let shown = self.shown.clone()?;
+        let remote = self.remote.as_mut()?;
+        match remote.client.review(remote.session) {
+            Ok(result) => {
+                self.timeouts = 0;
+                (result.text == shown.text).then(|| ReviewMarks {
+                    text: shown.text,
+                    converting: shown.state == PreeditState::Converting,
+                    marks: result.marks,
+                })
+            }
+            Err(ClientError::Server(body)) => {
+                self.log_server_error(&body);
+                None
+            }
+            Err(e) => {
+                self.fail_over(&e, true);
+                None
+            }
+        }
+    }
+
     // ---- 内部 ----------------------------------------------------------------
+
+    fn forget_review(&mut self) {
+        self.review_after = None;
+        self.review_armed = false;
+    }
 
     fn apply(&mut self, out: Output) -> Output {
         self.shown = out.preedit.clone();
@@ -551,7 +616,9 @@ impl<C: Connector> Backend<C> {
         }
         let restarted = out.committed.is_some();
         let watch = out.watch_backspace && restarted && out.preedit.is_none();
+        let review = out.review_after_ms.filter(|_| out.preedit.is_some());
         let out = self.apply_remote(out);
+        self.review_after = review;
         self.record(event, composing, restarted);
         self.watch_backspace = watch.then(|| self.connector.now());
         out
