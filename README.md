@@ -5,14 +5,60 @@
 
 # KinaMoci
 
-KinaMoci-IME(きなもち)は、Rust で一から書いている日本語入力(IME)です。変換エンジンも自作で、Mozc のフォークではありません。
+KinaMoci-IME(きなもち)は、Windows の日本語入力(IME)です。「急いで打っても、ちゃんとした文になる」を目指しています。Rust で一から書いていて、変換エンジンも自作です(Mozc のフォークではありません)。無料で、ソースはすべて公開しています。
+
+公式サイト: <https://kinamoci.skyia.jp>
+
+## English
+
+KinaMoci (KinaMoci-IME) is a free, open-source Japanese input method (IME) for Windows, written from scratch in Rust (it is not a fork of Mozc). Its goal is that your text comes out right even when you type in a hurry: it fixes common typos, keeps English words typed in romaji as English, and learns the words you choose. Conversion runs entirely on your PC, and what you type is never sent anywhere.
+
+- **Download:** `KinaMoci-<version>-setup.exe` from the [latest release](https://github.com/Ya-hari/KinaMoci-ime/releases/latest) (the installer is available in Japanese and English)
+- **Requirements:** 64-bit (x64) Windows 10 or 11, with Microsoft IME in the Japanese language list
+- **Status:** in development (0.x). The files are not code-signed yet; see the [code signing policy](#コード署名の方針-code-signing-policy) below
+- **Privacy:** [PRIVACY.md](PRIVACY.md) (in Japanese)
+
+## ダウンロードと入れ方
+
+1. [最新のリリース](https://github.com/Ya-hari/KinaMoci-ime/releases/latest)から `KinaMoci-<版>-setup.exe` をダウンロードします(公式サイトのボタンからも同じものを取得できます)
+2. `setup.exe` を開きます。管理者の確認が出たら「はい」を選びます
+3. Win+Space で「日本語 - KinaMoci」を選びます。サインアウトは要りません
+
+- **必要なもの:** 64 ビット(x64)の Windows 10・11(ARM64 は対象外)。日本語の言語リストに Microsoft IME があること(なければ、何も変えずに止まります)
+- **署名:** ファイルには、まだコード署名がありません(下の[コード署名の方針](#コード署名の方針-code-signing-policy)。申請中です)。Windows が警告を出すことがあります。ダウンロードしたものは、`SHA256SUMS.txt` のハッシュと、ビルドの証明(GitHub の attestation)で確かめられます
+- **打てなくなったら:** Win+Space で Microsoft IME に戻すか、スタートメニューの「KinaMoci の復旧」を使います([docs/recovery.md](docs/recovery.md))
+- **解除:** 「設定 > アプリ > インストールされているアプリ」で、KinaMoci の「アンインストール」
+
+zip 版、ハッシュの確かめ方、更新と解除の詳しいことは [docs/install.md](docs/install.md) にあります。
+
+## できること
+
+最新の正式な版(0.5.2)でできることです。どの機能も、設定画面でオフにできます。
+
+- **変換:** ローマ字で打って、Space で文節ごとに変換します。← → で文節を移り、Shift+← → で文節の長さを変えます。候補は数字キー(1〜9)でも選べます
+- **ライブ変換と予測変換:** 打った端から変換して見せます。入力中に予測の候補を出し、Tab で選びます
+- **打ち間違いの吸収:** 隣のキー・抜け・余計な 1 文字・入れ替えを、前後の言葉から直して変換します。Esc で、打ったとおりに戻せます
+- **日本語と英語の見分け:** ローマ字のまま打った英単語は、英字のまま残します。切り替えのキーを押さずに、混ぜて打てます
+- **学習とユーザー辞書:** 選んだ候補を覚えて、次から上に出します。Ctrl+F7 で、語を登録できます。パスワードの欄などでは、学習しません
+- **辞書:** Mozc の辞書に、SudachiDict の名詞、地名(郵便番号データ)、英単語(EJDict-hand)を足しています
+- **入力モード:** 半角/全角キー、ひらがなキー、英数キーで切り替えます。ターミナルや VSCode などでは、英数から始まります
+- **設定画面:** 見た目、変換、ユーザー辞書、学習などを変えられます
+
+次の版(0.6.0)では、新しい版が出たら知らせる機能、変換キー・無変換キーでの切り替え、Space で変換したときの候補の追加(記号・絵文字・顔文字・単漢字など)が入ります。先行版(Alpha)として、[リリースのページ](https://github.com/Ya-hari/KinaMoci-ime/releases)で試せます。
+
+まだないもの: 送る前の誤変換の知らせ(0.6.0 に入れる予定)、コード署名、設定画面の一部の項目(「入力」のページなど)。今後の予定は [ROADMAP.md](ROADMAP.md) にあります。
+
+## プライバシー
+
+変換は、すべて PC の中で動きます。入力した内容も、利用状況も、外に送りません。学習の記録とユーザー辞書は、PC の中にだけ残します。
+
+0.6.0 から(先行版を含む)は、新しい版を確かめるために、設定画面のプログラムが GitHub のリリース一覧を読みます。送るものはありません。インストールのときと設定画面で、止められます。
+
+詳しくは [PRIVACY.md](PRIVACY.md)(公式サイトの[プライバシーポリシー](https://kinamoci.skyia.jp/privacy)と同じもの)にあります。
 
 ## いまの段階
 
-開発中です。配布版(zip・インストーラー)は、まだありません。
-
-- **できること(ソースからビルドして使う):** Windows の入力メソッドとして登録し、ローマ字で打って Space で、文節ごとに変換する。← → で文節を移り、Shift+← → で文節の長さを変え、Enter で確定する。変換中は候補ウィンドウが出て、数字キー(1〜9)でも候補を選べる。半角/全角キーで、ひらがなと直接入力を切り替える(ターミナルや VSCode などでは、直接入力から始まる)。対象は 64 ビットのアプリ
-- **まだないもの:** 学習。語のつながりの統計(3-gram)は、変換にまだ使わない
+開発中です(0.x)。対象は Windows の 64 ビットのアプリです。Linux は、1.0.0 の前から「実験的」として受け入れる予定です(ROADMAP の「Linux(実験的)」)。
 
 ## 名前
 
@@ -151,10 +197,17 @@ Issue と Pull Request を歓迎します。貢献は、MIT OR Apache-2.0 で受
 
 ## コード署名の方針 (Code signing policy)
 
-Windows 版の実行ファイルとインストーラーは、[SignPath Foundation](https://signpath.org) から無償で提供されるコード署名証明書で署名します(申請中)。
+**今の状態: 申請中です。** [SignPath Foundation](https://signpath.org) に、オープンソース向けの無償のコード署名を申請しています。今、配っているファイルには、まだ署名がありません。承認されたら、次の方針で署名します。
 
 Free code signing provided by [SignPath.io](https://about.signpath.io), certificate by [SignPath Foundation](https://signpath.org)
 
-- 署名するのは、このリポジトリのソースから GitHub Actions でビルドしたものだけです
-- 作者・レビュー・署名の承認: [Ya-hari](https://github.com/Ya-hari)
-- プライバシー: KinaMoci は、入力した内容も、利用状況も、外部に送りません。変換は、すべて PC の中で動きます。新しい版の確認のときだけ、設定画面のプログラムが GitHub のリリース一覧を読みます(設定で止められます)
+- **署名するもの:** Windows 版のインストーラー(`setup.exe`)と、KinaMoci の実行ファイル・DLL
+- **署名するのは、このリポジトリのソースから、GitHub Actions でビルドしたものだけです。** 手元でビルドしたものや、ほかの人が作ったものには署名しません
+- **署名の前に、毎回、承認する人が確かめます**
+- **役割:**
+  - 書く人とレビューする人(Committers and reviewers): [Ya-hari](https://github.com/Ya-hari)
+  - 署名を承認する人(Approvers): [Ya-hari](https://github.com/Ya-hari)
+  - ほかの人からの変更(Pull Request)は、レビューしてから入れます
+- **プライバシー:** [PRIVACY.md](PRIVACY.md)(プライバシーポリシー)。変換は PC の中だけで動き、入力した内容も利用状況も送りません。0.6.0 からは、新しい版を確かめるために GitHub のリリース一覧を読みます(インストールのときと設定画面で止められます)
+
+In English: we have applied to SignPath Foundation for free code signing, and **the files are not signed yet**. Once accepted, only installers (`setup.exe`), executables and DLLs built by GitHub Actions from the source in this repository will be signed, and every signing request is approved manually. Committers, reviewers and approvers: [Ya-hari](https://github.com/Ya-hari); pull requests from others are reviewed before merging. Privacy policy: [PRIVACY.md](PRIVACY.md). KinaMoci never sends what you type or how you use it; starting with 0.6.0, the settings app reads the GitHub release list to check for updates, which can be turned off in the installer and in the settings app.

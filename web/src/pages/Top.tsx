@@ -29,6 +29,7 @@ export function Top() {
         <Features />
         <Privacy />
         <Install />
+        <CodeSigning />
         <News />
         <Questions />
       </main>
@@ -222,11 +223,62 @@ function Install() {
             setup.exe をダウンロード
           </LinkButton>
           <p className={styles.caution}>
-            開発中のため署名がなく、Windows が警告を出すことがあります。打てなくなったら、スタートメニューの「KinaMoci
+            まだ署名がなく(申請中)、Windows が警告を出すことがあります。打てなくなったら、スタートメニューの「KinaMoci
             の復旧」から戻せます。
           </p>
         </motion.div>
       </Reveal>
+    </section>
+  )
+}
+
+const OWNER_URL = 'https://github.com/Ya-hari'
+
+/** SignPath Foundation の条件で、ダウンロードの近くに置く。中身は README.md の「コード署名の方針」と同じにする */
+function CodeSigning() {
+  return (
+    <section id="code-signing" className={styles.signing}>
+      <div className={styles.signingInner}>
+        <h2 className={styles.signingTitle}>
+          コード署名の方針 <span lang="en">(Code signing policy)</span>
+        </h2>
+        <p>
+          <strong>今の状態: 申請中です。</strong>
+          <a href="https://signpath.org">SignPath Foundation</a>
+          に、オープンソース向けの無償のコード署名を申請しています。今、配っているファイルには、まだ署名がありません。承認されたら、次の方針で署名します。
+        </p>
+        <p lang="en" className={styles.signingCredit}>
+          Free code signing provided by <a href="https://about.signpath.io">SignPath.io</a>, certificate by{' '}
+          <a href="https://signpath.org">SignPath Foundation</a>
+        </p>
+        <ul className={styles.signingList}>
+          <li>署名するもの: Windows 版のインストーラー(setup.exe)と、KinaMoci の実行ファイル・DLL</li>
+          <li>
+            署名するのは、このリポジトリのソースから、GitHub Actions
+            でビルドしたものだけです。手元でビルドしたものや、ほかの人が作ったものには署名しません
+          </li>
+          <li>署名の前に、毎回、承認する人が確かめます</li>
+          <li>
+            書く人とレビューする人(Committers and reviewers): <a href={OWNER_URL}>Ya-hari</a>
+          </li>
+          <li>
+            署名を承認する人(Approvers): <a href={OWNER_URL}>Ya-hari</a>
+          </li>
+          <li>ほかの人からの変更(Pull Request)は、レビューしてから入れます</li>
+          <li>
+            プライバシー: <a href="/privacy">プライバシーポリシー</a>
+            。変換は PC の中だけで動き、入力した内容も利用状況も送りません。0.6.0 からは、新しい版を確かめるために
+            GitHub のリリース一覧を読みます(インストールのときと設定画面で止められます)
+          </li>
+        </ul>
+        <p lang="en" className={styles.signingEnglish}>
+          We have applied to SignPath Foundation for free code signing, and the files are not signed yet. Once accepted,
+          only installers (setup.exe), executables and DLLs built by GitHub Actions from the source in{' '}
+          <a href={REPOSITORY_URL}>this repository</a> will be signed, and every signing request is approved manually.
+          Committers, reviewers and approvers: <a href={OWNER_URL}>Ya-hari</a>; pull requests from others are reviewed
+          before merging. Privacy policy: <a href="/privacy">/privacy</a>.
+        </p>
+      </div>
     </section>
   )
 }
