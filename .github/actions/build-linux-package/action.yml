@@ -47,12 +47,13 @@ runs:
           -DCMAKE_INSTALL_LIBDIR=lib \
           -DKINAMOCI_BUILD_TESTS=OFF
         cmake --build "$RUNNER_TEMP/fcitx5-build" -j"$(nproc)"
+    # bash で呼ぶ(ejdict.sh には、git での実行の許可が付いていないため。Windows 版も bash で呼んでいる)
     - name: 辞書の元データを取得する
       shell: bash
       run: |
-        scripts/fetch/mozc.sh
-        scripts/fetch/sudachi.sh
-        scripts/fetch/ejdict.sh
+        bash scripts/fetch/mozc.sh
+        bash scripts/fetch/sudachi.sh
+        bash scripts/fetch/ejdict.sh
     - name: 辞書を作る
       shell: bash
       run: |
