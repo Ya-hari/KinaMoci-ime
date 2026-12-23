@@ -38,6 +38,7 @@ pub mod more_candidates;
 pub mod nbest;
 pub mod penalty;
 pub mod predict;
+pub mod recent;
 pub mod rerank;
 pub mod review;
 pub mod romaji;

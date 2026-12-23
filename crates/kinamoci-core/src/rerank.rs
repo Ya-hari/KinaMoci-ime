@@ -10,7 +10,7 @@
 //! 言語モデルの値も 1000 倍してそろえ、重みで割合を決める。重みは評価(dev)で決める。
 //! コーパスは KinaMoci の語の単位に区切り直してあるので、候補の語をそのまま言語モデルに渡せる。
 
-use kinamoci_dict::ngram::NgramModel;
+use kinamoci_dict::ngram::{BOS, EOS, NgramModel, UNK};
 
 use crate::converter::{Conversion, Converter};
 
@@ -41,14 +41,41 @@ pub struct Reranked {
 }
 
 impl Rerank<'_> {
-    /// 1つの候補の、言語モデルによる確率の常用対数。
+    /// 1つの候補の、言語モデルによる確率の常用対数。直前に確定した語が渡されていれば、その割合を混ぜる([`crate::recent`])。
     pub fn log10(&self, conversion: &Conversion) -> f64 {
         let ids: Vec<u32> = conversion
             .segments
             .iter()
             .map(|s| self.model.word_id(&s.surface, &s.reading))
             .collect();
-        self.model.sentence_log10(&ids)
+        crate::recent::with_current(|recent| self.log10_with_recent(conversion, &ids, recent))
+            .unwrap_or_else(|| self.model.sentence_log10(&ids))
+    }
+
+    /// [`NgramModel::sentence_log10`] と同じ計算に、語ごとに、直近の語の割合を混ぜる(文の終わりには混ぜない)。
+    fn log10_with_recent(
+        &self,
+        conversion: &Conversion,
+        ids: &[u32],
+        recent: &crate::recent::RecentWords,
+    ) -> f64 {
+        let lambda = recent.options().lambda;
+        let unk_types = self.model.unk_types() as f64;
+        let (mut u, mut v) = (BOS, BOS);
+        let mut total = 0.0;
+        for (i, &w) in ids.iter().chain(std::iter::once(&EOS)).enumerate() {
+            let mut p = self.model.prob(u, v, w).max(1e-12);
+            if w == UNK {
+                p /= unk_types;
+            }
+            if let Some(segment) = conversion.segments.get(i) {
+                p = (1.0 - lambda) * p + lambda * recent.share(&segment.surface, &segment.reading);
+            }
+            total += p.log10();
+            u = v;
+            v = w;
+        }
+        total
     }
 
     /// 候補を並べ替える。
@@ -123,7 +150,7 @@ impl Converter {
 pub(crate) mod tests {
     use super::*;
     use crate::testutil::mini;
-    use kinamoci_dict::ngram::{BOS, EOS, NgramBuilder, UNK, vocab_key};
+    use kinamoci_dict::ngram::{NgramBuilder, vocab_key};
 
     /// 「箸」を出やすくする、小さな言語モデル。
     pub(crate) fn model() -> NgramModel {
@@ -154,6 +181,21 @@ pub(crate) mod tests {
         // 並べ替えのない変換は、変わらない
         assert_eq!(converter.convert("はし").text(), "橋");
         assert!(!converter.attach_language_model(model(), 0.0));
+        assert_eq!(converter.best("はし").text(), "箸");
+    }
+
+    #[test]
+    fn recently_committed_words_come_up_only_while_they_are_passed() {
+        let converter = mini();
+        assert!(converter.attach_language_model(model(), 1.0));
+        assert_eq!(converter.best("はし").text(), "箸");
+        let mut recent = crate::recent::RecentWords::new(crate::recent::Options {
+            lambda: 0.5,
+            ..crate::recent::Options::default()
+        });
+        recent.push([("橋", "はし")]);
+        let best = crate::recent::with_recent(&mut recent, || converter.best("はし").text());
+        assert_eq!(best, "橋");
         assert_eq!(converter.best("はし").text(), "箸");
     }
 

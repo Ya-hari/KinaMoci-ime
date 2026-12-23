@@ -18,6 +18,7 @@ use crate::learning::{self, Committed, Learning, SharedLearning};
 use crate::live::{self, LiveClause, LiveConversion};
 use crate::more_candidates;
 use crate::predict;
+use crate::recent::{self, RecentWords};
 use crate::review::{self, ReviewRule};
 use crate::romaji::{Composer, RomajiTable};
 use crate::romaji_word;
@@ -1369,6 +1370,10 @@ pub struct Session {
     learning: Option<SharedLearning>,
     /// このあとの確定を、覚えない(パスワードの欄など)。キーごとに、DLL が伝える
     no_learning: bool,
+    /// 直前に確定した語(メモリだけ。ファイルには書かない)
+    recent: RecentWords,
+    /// 確定したが、まだ語に分けていない文節(読み、表記)。次に変換器があるときに `recent` へ入れる
+    recent_pending: Vec<(String, String)>,
     /// Ctrl+F7 で出た、ユーザー辞書への登録の頼み。サーバーが `take_register` で受け取る
     register: Option<RegisterRequest>,
     /// 打ち間違いを直して変換するか(設定の `conversion.typo_absorption`)
@@ -1413,6 +1418,8 @@ impl Session {
             page_size: PAGE_SIZE,
             learning: None,
             no_learning: false,
+            recent: RecentWords::default(),
+            recent_pending: Vec::new(),
             register: None,
             typo_absorption: false,
             typo: None,
@@ -1530,6 +1537,9 @@ impl Session {
     /// このあとの確定を、覚えないか(パスワードの欄、プライベートの窓)。覚えたものの順は、使う。
     pub fn set_no_learning(&mut self, no_learning: bool) {
         self.no_learning = no_learning;
+        if no_learning {
+            self.recent_pending.clear();
+        }
     }
 
     /// 予測変換を使うか。
@@ -1855,9 +1865,45 @@ impl Session {
     /// キーを処理する。`engine` は、変換に使う変換器(まだ使えなければ `None`)。
     pub fn send_key(&mut self, event: &KeyEvent, engine: Option<&Converter>) -> Output {
         // 変換のあいだだけ、打ったキーと読みの対応を渡す(終わったら消す。ほかの入力の変換に残さない)
-        let mut out = romaji_word::with_keys(None, || self.process_key(event, engine));
+        // 直前に確定した語も、同じように、このあいだだけ渡す
+        let mut recent = std::mem::take(&mut self.recent);
+        let mut out = recent::with_recent(&mut recent, || {
+            romaji_word::with_keys(None, || self.process_key(event, engine))
+        });
+        self.recent = recent;
+        if let Some(converter) = engine {
+            self.remember_recent(converter);
+        }
         out.mode = Some(self.mode);
         out
+    }
+
+    /// 直前に確定した語の使い方を変える(`lambda` が 0 なら、使わず、覚えもしない)。覚えていた語は消す。
+    pub fn set_recent(&mut self, options: recent::Options) {
+        self.recent = RecentWords::new(options);
+        self.recent_pending.clear();
+    }
+
+    /// 覚えている直前の語(評価で、入力をまたいで引き継ぐため)。
+    pub fn recent_words_mut(&mut self) -> &mut RecentWords {
+        &mut self.recent
+    }
+
+    /// 確定した文節を、語に分けて覚える。並べ替えない変換で同じ表記になればその語、ならなければ文節のまま。
+    fn remember_recent(&mut self, converter: &Converter) {
+        for (reading, surface) in std::mem::take(&mut self.recent_pending) {
+            let conversion = converter.convert(&reading);
+            if conversion.text() == surface {
+                self.recent.push(
+                    conversion
+                        .segments
+                        .iter()
+                        .map(|s| (s.surface.as_str(), s.reading.as_str())),
+                );
+            } else {
+                self.recent.push([(surface.as_str(), reading.as_str())]);
+            }
+        }
     }
 
     fn process_key(&mut self, event: &KeyEvent, engine: Option<&Converter>) -> Output {
@@ -2347,6 +2393,15 @@ impl Session {
         self.typed_keys = None;
         self.live.clear();
         self.suggest.clear();
+        // 学習しない場所(パスワード欄など)では、直前の語としても覚えない
+        if !self.no_learning && self.recent.options().lambda > 0.0 {
+            self.recent_pending.extend(
+                records
+                    .iter()
+                    .filter(|(_, surface, _)| !surface.is_empty())
+                    .map(|(reading, surface, _)| (reading.clone(), surface.clone())),
+            );
+        }
         self.record_learning(&records);
         committed
     }
@@ -3387,6 +3442,27 @@ mod tests {
         let picked = convert_kyou(&mut s, &engine, 1);
         s.set_no_learning(true);
         assert_eq!(convert_kyou(&mut s, &engine, 0), picked);
+    }
+
+    #[test]
+    fn committed_words_are_kept_in_memory_but_not_from_a_no_learning_field() {
+        let engine = mini();
+        let mut s = session();
+        convert_kyou(&mut s, &engine, 0);
+        let kept = s.recent_words_mut().len();
+        assert!(kept > 0);
+        // パスワード欄などでは、覚えない
+        s.set_no_learning(true);
+        convert_kyou(&mut s, &engine, 0);
+        assert_eq!(s.recent_words_mut().len(), kept);
+        // 使わない設定では、覚えない
+        s.set_recent(recent::Options {
+            lambda: 0.0,
+            ..recent::Options::default()
+        });
+        s.set_no_learning(false);
+        convert_kyou(&mut s, &engine, 0);
+        assert!(s.recent_words_mut().is_empty());
     }
 
     #[test]

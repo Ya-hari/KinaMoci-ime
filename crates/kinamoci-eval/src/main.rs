@@ -21,6 +21,7 @@ mod learn;
 mod memory;
 mod metrics;
 mod predicting;
+mod recent_stream;
 mod review_check;
 mod testset;
 mod timing;
@@ -260,6 +261,26 @@ struct Cli {
     /// `--learn` で、並びを変える乱数の種
     #[arg(long, default_value_t = 20261208)]
     learn_seed: u64,
+
+    /// 直前に確定した語を出やすくする効果を、テストセットを続けて打った文として測る。言語モデルは、最後の重みで使う
+    #[arg(long, conflicts_with_all = ["timing", "lm_search", "learn"])]
+    recent: bool,
+
+    /// `--recent` で試す、混ぜ方 λ(いくつでも。0 は必ず比べる)
+    #[arg(long, num_args = 1.., default_values_t = [0.02, 0.05, 0.1])]
+    recent_lambda: Vec<f64>,
+
+    /// `--recent` で、覚えておく語の数
+    #[arg(long, default_value_t = 200)]
+    recent_window: usize,
+
+    /// `--recent` で、ひらがなだけの語や記号も覚える
+    #[arg(long)]
+    recent_all_words: bool,
+
+    /// `--recent` で、この種で並びを混ぜる(続けて打った効果がない並びで、害だけを見る)
+    #[arg(long)]
+    recent_shuffle: Option<u64>,
 }
 
 impl Cli {
@@ -440,6 +461,32 @@ fn main() -> Result<(), Box<dyn Error>> {
             }
         };
         print!("{}", typos::report(&typo_cases, &candidates, nbest));
+        return Ok(());
+    }
+    if cli.recent {
+        let Some(model) = model.as_ref() else {
+            return Err("--recent には言語モデルが要ります".into());
+        };
+        let rerank = Rerank {
+            model,
+            weight: cli.lm_weight.last().copied().unwrap_or(1.0),
+            candidates: cli.lm_candidates,
+        };
+        print!(
+            "{}",
+            recent_stream::run(
+                &converter,
+                &rerank,
+                &cases,
+                &recent_stream::Settings {
+                    lambdas: cli.recent_lambda.clone(),
+                    window: cli.recent_window,
+                    content_only: !cli.recent_all_words,
+                    nbest: cli.nbest,
+                    shuffle: cli.recent_shuffle,
+                },
+            )
+        );
         return Ok(());
     }
     if cli.learn {

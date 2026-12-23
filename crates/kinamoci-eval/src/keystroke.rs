@@ -185,6 +185,8 @@ struct Samples {
     all: Vec<f64>,
     bins: Vec<Vec<f64>>,
     space: Vec<f64>,
+    /// 変換のあとの Enter(確定。直前の語を覚える時間を含む)
+    enter: Vec<f64>,
     /// 打鍵ごとの、周の中でいちばん速い値。ほかの処理の割り込みを除いた、計算そのものの時間の目安
     best: Vec<f64>,
 }
@@ -210,12 +212,16 @@ fn run(
         all: Vec::new(),
         bins: vec![Vec::new(); BINS.len()],
         space: Vec::new(),
+        enter: Vec::new(),
         best: Vec::new(),
     };
+    // 直前に確定した語は、入力をまたいで引き継ぐ(続けて打ったときと同じに、覚えた語がある状態で測る)
+    let mut recent = kinamoci_core::recent::RecentWords::default();
     for round in 0..rounds {
         let mut key = 0;
         for (romaji, _) in inputs {
             let mut session = Session::new(Arc::clone(&table));
+            std::mem::swap(session.recent_words_mut(), &mut recent);
             session.set_live(LiveOptions {
                 enabled: live,
                 ..LiveOptions::default()
@@ -243,6 +249,12 @@ fn run(
             if round > 0 {
                 samples.space.push(started.elapsed().as_secs_f64() * 1000.0);
             }
+            let started = Instant::now();
+            session.send_key(&KeyEvent::new(Key::Enter), Some(converter));
+            if round > 0 {
+                samples.enter.push(started.elapsed().as_secs_f64() * 1000.0);
+            }
+            std::mem::swap(session.recent_words_mut(), &mut recent);
         }
     }
     samples
@@ -300,6 +312,7 @@ pub fn report(converter: &Converter, cases: &[Case], rounds: usize) -> String {
                 out.push_str(&line(name, v));
             }
             out.push_str(&line("Space(変換)", &s.space));
+            out.push_str(&line("Enter(確定)", &s.enter));
         }
     }
     // 打ち間違いを直す(既定: ライブ変換・予測変換もオン)。正しく打つ場合と、打ち間違いを混ぜた場合
