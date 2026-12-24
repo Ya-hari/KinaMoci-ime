@@ -17,6 +17,13 @@ KinaMoci のリポジトリと実行ファイルに含まれる、第三者の�
 - ライセンス: Creative Commons 表示-継承 4.0 国際(CC BY-SA 4.0)。<https://creativecommons.org/licenses/by-sa/4.0/deed.ja>
 - 無保証です。条件は、上のライセンスのとおりです
 
+## haas-asr(音声入力の前処理とデコード)
+
+- 対象: [crates/kinamoci-voice/src/mel.rs](crates/kinamoci-voice/src/mel.rs) と [crates/kinamoci-voice/src/haas.rs](crates/kinamoci-voice/src/haas.rs)。third-intelligence/haas-asr の `ondevice/common/`・`ondevice/onnx/` の Python のコードをもとに、Rust に書き直し、使わない機能を除いています
+- 入手先: <https://github.com/third-intelligence/haas-asr>(e8764a8b01a3db66b1260eb43b424c3a3536828a)
+- 作者: Third Intelligence
+- ライセンス: Apache-2.0([LICENSE-APACHE](LICENSE-APACHE) と同じ文)
+
 ## Mozc のローマ字表と、記号・絵文字・顔文字・単漢字・異体字の表
 
 - 対象: [data/romaji/default.tsv](data/romaji/default.tsv)。Mozc の `src/data/preedit/romanji-hiragana.tsv` をもとに、形式と並びを変え、項目を足し引きしています

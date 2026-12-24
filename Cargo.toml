@@ -3,9 +3,8 @@
 # ここに書いた設定は、各クレートの Cargo.toml から `xxx.workspace = true` で引き継げる。
 [workspace]
 members = ["crates/*"]
-# まだ Cargo パッケージではない音声入力の作業用ディレクトリは対象外にする。
 # kinamoci-zenz は、llama.cpp のビルド(cmake と libclang)が要るので、別にビルドする
-exclude = ["crates/kinamoci-voice", "crates/kinamoci-zenz"]
+exclude = ["crates/kinamoci-zenz"]
 # edition 2024 の依存解決方式。仮想ワークスペース(ルートにパッケージがない形)では明示が必要
 resolver = "3"
 

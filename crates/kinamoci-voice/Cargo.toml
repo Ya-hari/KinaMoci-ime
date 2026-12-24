@@ -1,0 +1,35 @@
+[package]
+name = "kinamoci-voice"
+description = "KinaMoci の音声入力(実験的)。マイクの音を PC の中で文字にする、別のプロセス"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+# ONNX Runtime の DLL は、実行のときに読む。ビルドのときに取りに行く機能(download-binaries)は使わない
+ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "load-dynamic", "api-22"] }
+rustfft = "6"
+serde_json = "1"
+
+[build-dependencies]
+# 版の情報(プロパティの「詳細」)を埋め込む。Windows 向けのビルドでだけ使う(build.rs)
+embed-resource = "3"
+
+[target.'cfg(windows)'.dependencies.windows]
+version = "0.62"
+features = [
+    "Win32_Devices_FunctionDiscovery",
+    "Win32_Foundation",
+    "Win32_Media_Audio",
+    "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage",
+    "Win32_System_Registry",
+    "Win32_System_Threading",
+    "Win32_System_Variant",
+    "Win32_UI_Shell_PropertiesSystem",
+]
+
+[lints]
+workspace = true
