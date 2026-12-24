@@ -1,0 +1,78 @@
+name: ONNX Runtime
+
+# 音声入力(1.0.0 のあと)で使う onnxruntime.dll を作る。手で動かしたときだけ。
+# できたものは、実行の画面に成果物として残る。製品のリリース(release.yml・prerelease.yml)には、まだつないでいない。
+# 公式のビルドを使わないのは、利用状況の収集が初めからオンのため。理由と決まりは docs/voice-input.md。
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: onnxruntime-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  ORT_VERSION: 1.32.0
+  ORT_COMMIT: fab30a46491a40f5e4c968b80e8a59acbbb91b53 # v1.32.0
+
+jobs:
+  build:
+    # 公式の手順は Visual Studio 2022 が前提。windows-latest は Visual Studio 2026 なので使わない
+    runs-on: windows-2022
+    timeout-minutes: 350
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: microsoft/onnxruntime
+          ref: ${{ env.ORT_COMMIT }}
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      # --enable_msvc_static_runtime: KinaMoci の配布物は、Visual C++ のランタイムの DLL に頼らない(.cargo/config.toml と同じ)
+      # 録音での確かめは手元で行うので、ONNX Runtime 自身のテストは作らない
+      - name: ビルドする
+        run: |
+          python tools\ci_build\build.py --config Release --build_dir "$env:RUNNER_TEMP\b" `
+            --build_shared_lib --parallel --compile_no_warning_as_error --skip_submodule_sync `
+            --use_binskim_compliant_compile_flags --enable_msvc_static_runtime --no_telemetry --skip_tests `
+            --cmake_generator "Visual Studio 17 2022" --cmake_extra_defines onnxruntime_BUILD_UNIT_TESTS=OFF
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: 決まりどおりか確かめて、まとめる
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $build = "$env:RUNNER_TEMP\b\Release"
+          $cache = Get-Content "$build\CMakeCache.txt"
+          $telemetry = $cache | Select-String '^onnxruntime_(USE_\w*TELEMETRY|TELEMETRY_\w+)[:=]'
+          $telemetry
+          if (-not ($cache -match '^onnxruntime_USE_TELEMETRY:\w+=OFF$')) { throw '利用状況の収集が外れていない' }
+
+          # Eigen は MPL-2.0。ビルドに使った、修正を当てたあとのソースを残す
+          $eigen = "$build\_deps\eigen3-src"
+          if (-not (Select-String -Quiet -SimpleMatch 'kLowSignFlip' "$eigen\Eigen\src\Core\arch\SSE\PacketMath.h")) { throw 'Eigen に修正が当たっていない' }
+
+          $out = New-Item -ItemType Directory "$env:RUNNER_TEMP\out"
+          $dll = Get-ChildItem "$build\Release\onnxruntime.dll"
+          Copy-Item $dll, LICENSE, ThirdPartyNotices.txt $out
+          New-Item -ItemType Directory "$out\eigen-patches" | Out-Null
+          Copy-Item cmake\patches\eigen\*.patch "$out\eigen-patches"
+          tar -czf "$out\eigen-5.0.1-onnxruntime-$env:ORT_VERSION.tar.gz" --exclude=.git -C (Split-Path $eigen) eigen3-src
+          if ($LASTEXITCODE -ne 0) { throw 'Eigen のソースをまとめられない' }
+          @(
+            "ONNX Runtime $env:ORT_VERSION ($env:ORT_COMMIT)"
+            (Select-String '^eigen;' cmake\deps.txt).Line
+            $telemetry.Line
+            ($cache | Select-String '^CMAKE_(GENERATOR|GENERATOR_TOOLSET|CXX_COMPILER)[:=]').Line
+            (Get-ChildItem -File $out | Get-FileHash -Algorithm SHA256 | ForEach-Object { "$($_.Hash.ToLower())  $(Split-Path -Leaf $_.Path)" })
+          ) | Tee-Object "$out\BUILD-INFO.txt"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: onnxruntime-${{ env.ORT_VERSION }}-win-x64
+          path: ${{ runner.temp }}/out
+          if-no-files-found: error
+          retention-days: 90
