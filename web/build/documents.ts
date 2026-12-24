@@ -17,6 +17,8 @@ export const PRIVACY_PATH = resolve(ROOT, 'PRIVACY.md')
 const GUIDE_DOCUMENTS = [
   { id: 'install', path: 'docs/install.md' },
   { id: 'recovery', path: 'docs/recovery.md' },
+  // Linux 版の配布物に入っている説明(README-linux.md)
+  { id: 'linux', path: 'packaging/linux/README.md' },
 ]
 
 function git(...args: string[]): string {

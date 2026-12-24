@@ -13,10 +13,10 @@ const CARD_DEPTH = 5
 const PLATFORMS: { platform: Platform; label: string; shown: boolean }[] = [
   { platform: 'windows', label: 'Windows', shown: true },
   { platform: 'macos', label: 'macOS', shown: false },
-  { platform: 'linux', label: 'Linux', shown: false },
+  { platform: 'linux', label: 'Linux', shown: true },
 ]
 
-const FILE_LABELS: Record<string, string> = { '.exe': 'インストーラー', '.zip': 'zip 版' }
+const FILE_LABELS: Record<string, string> = { '.exe': 'インストーラー', '.zip': 'zip 版', '.tar.zst': '実験的' }
 
 const megabytes = (bytes: number) => `${(bytes / 1024 / 1024).toFixed(1)} MB`
 

@@ -10,8 +10,9 @@ import { TypingDemo } from '../components/TypingDemo'
 import { usePress } from '../components/usePress'
 import styles from './Top.module.css'
 
-/** 最新の setup.exe。worker/index.ts が GitHub のファイルへ飛ばす */
+/** 最新の setup.exe と Linux 版。worker/index.ts が GitHub のファイルへ飛ばす */
 const DOWNLOAD_URL = '/download/windows'
+const LINUX_DOWNLOAD_URL = '/download/linux'
 
 /** worker/index.ts が HTML に入れた、リリースの情報。まだないとき(公開してすぐなど)は null */
 const data: SiteData | null = JSON.parse(document.getElementById('site-data')?.textContent || 'null')
@@ -48,7 +49,7 @@ function Hero() {
         </h1>
       </Reveal>
       <Reveal order={1}>
-        <p className={styles.lead}>打ち間違いを吸収し、日本語と英語を自動で見分ける、Windows の日本語入力です。</p>
+        <p className={styles.lead}>打ち間違いを吸収し、日本語と英語を自動で見分ける日本語入力です。Windows と Linux(fcitx5・実験的)で使えます。</p>
       </Reveal>
       <Reveal order={2} className={styles.actions}>
         <LinkButton look="primary" href={DOWNLOAD_URL} className={styles.download}>
@@ -204,6 +205,14 @@ function Install() {
             </li>
           ))}
         </ol>
+        <Reveal className={styles.linux}>
+          <h3>Linux(fcitx5・実験的)</h3>
+          <p>
+            配布物(.tar.zst)を展開して、<code>./install.sh</code> を動かします。Debian 13・Ubuntu 24.04・Fedora・Arch
+            などで使えます。くわしくは、<a href="/guide#linux">使い方の「Linux 版」</a>を見てください。
+          </p>
+          <a href={LINUX_DOWNLOAD_URL}>Linux 版をダウンロード</a>
+        </Reveal>
       </div>
       <Reveal order={1} className={styles.latestColumn}>
         <motion.div className={styles.latest} {...usePress('card')}>
@@ -307,7 +316,15 @@ const QUESTIONS = [
   { question: 'お金はかかりますか?', answer: 'かかりません。無料で、ソースも公開しています。' },
   {
     question: '日本語が打てなくなったら?',
-    answer: 'Win+Space で Microsoft IME に戻すか、スタートメニューの「KinaMoci の復旧」を使ってください。',
+    answer: 'Windows では、Win+Space で Microsoft IME に戻すか、スタートメニューの「KinaMoci の復旧」を使ってください。',
+  },
+  {
+    question: 'Linux でも使えますか?',
+    answer: (
+      <>
+        fcitx5 で、実験的に使えます。入れ方は<a href="/guide#linux">使い方</a>にあります。
+      </>
+    ),
   },
   {
     question: '不具合はどこに伝えればいい?',
