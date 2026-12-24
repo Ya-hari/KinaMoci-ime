@@ -8,6 +8,7 @@
 //! - 新しい頼みが来たら、まだ渡していない古い頼みは捨てる
 //!
 //! やり取り(1 行ずつ。UTF-8): 頼みは `<番号>\t<読み>`、答えは `<番号>\t=<表記>` か `<番号>\t-`(作れない)。
+//! 作っている途中の頼みをやめさせるときは、番号のない行(`cancel`)を渡す。
 //! 準備ができたら、最初に `ready`。標準入力が閉じたら、プロセスは終わる。
 //!
 //! **読みと答えは、ログに書かない。**
@@ -26,6 +27,12 @@ use crate::log;
 
 /// 変換してから、補正を出してよい時間。過ぎた補正は出さない(持ち主の決定、2026-12-24)。
 pub const LIMIT: Duration = Duration::from_millis(300);
+
+/// ライブ変換の途中で、手が止まったとみなす時間(ミリ秒。持ち主の決定、2026-12-24)。
+pub const PAUSE_MS: u32 = 250;
+
+/// ライブ変換の途中の補正を、頼んでから出してよい時間。
+pub const LIVE_LIMIT: Duration = Duration::from_millis(250);
 
 /// DLL が、最初に聞きに来るまでと、もう一度聞きに来るまでの時間(ミリ秒)。
 pub const POLL_MS: u32 = 30;
@@ -80,6 +87,8 @@ pub struct Ticket {
     /// 頼んだ読み
     pub reading: String,
     asked: Instant,
+    /// 頼んでから、答えを使ってよい時間
+    limit: Duration,
     answer: Answer,
 }
 
@@ -94,9 +103,9 @@ pub enum Poll {
 }
 
 impl Ticket {
-    /// 答えが来たか。[`LIMIT`] を過ぎていたら、来ていても使わない。
+    /// 答えが来たか。時間の限りを過ぎていたら、来ていても使わない。
     pub fn poll(&self) -> Poll {
-        if self.asked.elapsed() > LIMIT {
+        if self.asked.elapsed() > self.limit {
             return Poll::Nothing;
         }
         match &*lock(&self.answer) {
@@ -121,6 +130,8 @@ struct Slot {
     state: ZenzState,
     /// まだプロセスに渡していない頼み(いちばん新しい 1 つだけ)
     job: Option<Job>,
+    /// 作っている途中の補正を、やめさせる
+    cancel: bool,
     /// 専用のスレッドを作ったか
     working: bool,
 }
@@ -146,6 +157,7 @@ impl Default for Zenz {
                     quit: false,
                     state: ZenzState::Off,
                     job: None,
+                    cancel: false,
                     working: false,
                 }),
                 changed: Condvar::new(),
@@ -209,8 +221,26 @@ impl Zenz {
         lock(&self.shared.slot).state
     }
 
-    /// 補正を頼む。使えないときは `None`。待たない。
-    pub fn request(&self, reading: &str) -> Option<Ticket> {
+    /// 頼んだ補正が、もう要らない(キーが来た)。作っている途中なら、やめさせる。待たない。
+    pub fn cancel(&self, ticket: &Ticket) {
+        if lock(&ticket.answer).is_some() {
+            return;
+        }
+        let mut slot = lock(&self.shared.slot);
+        match &slot.job {
+            // まだ渡していない
+            Some(job) if Arc::ptr_eq(&job.answer, &ticket.answer) => slot.job = None,
+            // もっと新しい頼みがある。渡せば、古いものは止まる
+            Some(_) => {}
+            None => {
+                slot.cancel = true;
+                self.shared.changed.notify_all();
+            }
+        }
+    }
+
+    /// 補正を頼む。答えは、`limit` の間だけ使える。使えないときは `None`。待たない。
+    pub fn request(&self, reading: &str, limit: Duration) -> Option<Ticket> {
         let mut slot = lock(&self.shared.slot);
         if !slot.on || !matches!(slot.state, ZenzState::Ready | ZenzState::Starting) {
             return None;
@@ -231,6 +261,7 @@ impl Zenz {
         Some(Ticket {
             reading: reading.to_string(),
             asked: Instant::now(),
+            limit,
             answer,
         })
     }
@@ -343,6 +374,15 @@ impl Running {
             .is_some_and(|(_, (asked, _))| asked.elapsed() > STUCK)
     }
 
+    /// 作っている途中なら、やめさせる(番号のない行は、頼みではないが、新しい行が来ると、古い生成は止まる)。
+    fn cancel(&mut self) -> io::Result<()> {
+        if lock(&self.waiting).jobs.is_empty() {
+            return Ok(());
+        }
+        self.stdin.write_all(b"cancel\n")?;
+        self.stdin.flush()
+    }
+
     /// 頼みを渡す。渡せなければ、プロセスは使えない。
     fn ask(&mut self, job: Job) -> io::Result<()> {
         let id = self.next_id;
@@ -384,6 +424,7 @@ fn work(shared: &Arc<Shared>) {
         Start(Launch),
         Stop,
         Lost,
+        Cancel,
         Ask(Job),
     }
     let mut running: Option<Running> = None;
@@ -417,7 +458,11 @@ fn work(shared: &Arc<Shared>) {
                         break Step::Start(launch);
                     }
                 } else if let Some(job) = slot.job.take() {
+                    // 新しい頼みを渡せば、古い生成は止まる
+                    slot.cancel = false;
                     break Step::Ask(job);
+                } else if std::mem::take(&mut slot.cancel) {
+                    break Step::Cancel;
                 }
                 slot = shared.changed.wait(slot).unwrap_or_else(|e| e.into_inner());
             }
@@ -439,6 +484,7 @@ fn work(shared: &Arc<Shared>) {
                 }
             },
             Step::Lost => true,
+            Step::Cancel => running.as_mut().is_some_and(|r| r.cancel().is_err()),
             Step::Ask(job) => match running.as_mut() {
                 Some(r) if !r.stuck() => r.ask(job).is_err(),
                 // 固まっている
@@ -486,13 +532,22 @@ pub(crate) mod tests {
             std::process::exit(3);
         }
         println!("\nready");
+        // 答えていない頼み(取り消しで `-` を返す)
+        let mut silent = None;
         for line in io::stdin().lock().lines() {
             let line = line.unwrap();
-            let (id, reading) = line.split_once('\t').unwrap();
+            let Some((id, reading)) = line.split_once('\t') else {
+                assert_eq!(line, "cancel");
+                if let Some(id) = silent.take() {
+                    println!("{id}\t-");
+                }
+                continue;
+            };
             match reading {
                 "おちる" => std::process::exit(3),
-                "だまる" => {}
+                "だまる" => silent = Some(id.to_string()),
                 "きょうと" => println!("{id}\t=今日と"),
+                "きょうはいいてんきですね" => println!("{id}\t=きょうはいい天気ですね"),
                 "ない" => println!("{id}\t-"),
                 _ => println!("{id}\t={reading}!"),
             }
@@ -527,6 +582,10 @@ pub(crate) mod tests {
         zenz
     }
 
+    fn ask(zenz: &Zenz, reading: &str) -> Option<String> {
+        answer(&zenz.request(reading, LIMIT).unwrap())
+    }
+
     /// 答え(時間の限りは見ない。混んだ機械でも通るように)。
     fn answer(ticket: &Ticket) -> Option<String> {
         wait_for("answer", || lock(&ticket.answer).is_some());
@@ -539,15 +598,35 @@ pub(crate) mod tests {
             return;
         }
         let zenz = started();
-        assert_eq!(answer(&zenz.request("あ").unwrap()).as_deref(), Some("あ!"));
-        assert_eq!(answer(&zenz.request("ない").unwrap()), None);
-        assert!(zenz.request("あ\nい").is_none());
+        assert_eq!(ask(&zenz, "あ").as_deref(), Some("あ!"));
+        assert_eq!(ask(&zenz, "ない"), None);
+        assert!(zenz.request("あ\nい", LIMIT).is_none());
         zenz.set_enabled(false);
         assert_eq!(zenz.state(), ZenzState::Off);
-        assert!(zenz.request("あ").is_none());
+        assert!(zenz.request("あ", LIMIT).is_none());
         // もう一度オンにすると、動く
         zenz.set_enabled(true);
-        assert_eq!(answer(&zenz.request("い").unwrap()).as_deref(), Some("い!"));
+        assert_eq!(ask(&zenz, "い").as_deref(), Some("い!"));
+    }
+
+    #[test]
+    fn a_cancelled_request_stops_and_the_next_one_works() {
+        if !cpu_supported() {
+            return;
+        }
+        let zenz = started();
+        let ticket = zenz.request("だまる", LIMIT).unwrap();
+        // プロセスに渡るまで待つ(渡す前なら、渡さないだけ)
+        wait_for("asked", || lock(&zenz.shared.slot).job.is_none());
+        std::thread::sleep(Duration::from_millis(50));
+        zenz.cancel(&ticket);
+        assert_eq!(answer(&ticket), None);
+        assert_eq!(ask(&zenz, "あ").as_deref(), Some("あ!"));
+        // 答えたあとの取り消しは、何もしない
+        let done = zenz.request("い", LIMIT).unwrap();
+        assert_eq!(answer(&done).as_deref(), Some("い!"));
+        zenz.cancel(&done);
+        assert!(!lock(&zenz.shared.slot).cancel);
     }
 
     #[test]
@@ -557,12 +636,12 @@ pub(crate) mod tests {
         }
         let zenz = started();
         for _ in 0..MAX_FAILURES + 1 {
-            assert_eq!(answer(&zenz.request("あ").unwrap()).as_deref(), Some("あ!"));
-            assert_eq!(answer(&zenz.request("おちる").unwrap()), None);
+            assert_eq!(ask(&zenz, "あ").as_deref(), Some("あ!"));
+            assert_eq!(ask(&zenz, "おちる"), None);
             wait_for("restart", || zenz.state() == ZenzState::Ready);
             // 落ちたことに気づく前に頼んだものは、なくなることがある
             wait_for("works again", || {
-                zenz.request("い")
+                zenz.request("い", LIMIT)
                     .is_some_and(|t| answer(&t).as_deref() == Some("い!"))
             });
         }
@@ -577,7 +656,7 @@ pub(crate) mod tests {
         zenz.configure(fake("crash"));
         zenz.set_enabled(true);
         wait_for("failed", || zenz.state() == ZenzState::Failed);
-        assert!(zenz.request("あ").is_none());
+        assert!(zenz.request("あ", LIMIT).is_none());
         zenz.set_enabled(true);
         assert_eq!(zenz.state(), ZenzState::Failed);
         zenz.configure(fake("echo"));
@@ -609,6 +688,7 @@ pub(crate) mod tests {
         let ticket = |ago: Duration, answer: Option<Option<&str>>| Ticket {
             reading: "あ".into(),
             asked: Instant::now().checked_sub(ago).unwrap(),
+            limit: LIMIT,
             answer: Arc::new(Mutex::new(answer.map(|a| a.map(str::to_string)))),
         };
         let (now, late) = (Duration::ZERO, LIMIT + Duration::from_millis(1));

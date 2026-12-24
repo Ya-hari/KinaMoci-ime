@@ -1158,6 +1158,10 @@ struct Live {
     conversion: LiveConversion,
     /// 変換して見せている文節。読みの先頭からの部分で、そのあとは、かなのまま出す。空なら、全部かな
     shown: Vec<LiveClause>,
+    /// 補正した文節(`shown` にあるものだけ)
+    pins: Vec<correction::Pin>,
+    /// 補正の答えをもらった、最後の文節より前の部分(同じなら、もう頼まない)
+    asked: Vec<LiveClause>,
 }
 
 impl Live {
@@ -1165,6 +1169,8 @@ impl Live {
     fn clear(&mut self) {
         self.conversion.clear();
         self.shown.clear();
+        self.pins.clear();
+        self.asked.clear();
     }
 
     fn shown_reading(&self) -> String {
@@ -1198,6 +1204,7 @@ impl Live {
         } else if self.shown_reading() != reading {
             self.shown = self.conversion.update(converter, &reading);
         }
+        self.prune_pins();
     }
 
     /// 消したあと: 固定していない部分は、かなで見せる(何を消しているかが分かる)。
@@ -1207,6 +1214,7 @@ impl Live {
         if self.shown_reading() != reading {
             self.conversion.release_unmatched(&reading);
             self.shown = self.conversion.fixed().to_vec();
+            self.prune_pins();
         }
     }
 
@@ -1219,6 +1227,7 @@ impl Live {
             && self.shown_reading() == buffer.settled_reading()
         {
             self.shown = self.conversion.update(converter, &buffer.reading());
+            self.prune_pins();
         }
     }
 }
@@ -1374,6 +1383,24 @@ impl Suggest {
         self.conversions = conversions;
         self.predictions = predictions;
         self.selected = None;
+    }
+
+    /// 前の部分の表記が、補正で変わった: 予測に付ける前の部分を、見せている表記に合わせる。
+    /// 文節の切れ目が変わって合わせられなければ `false`(呼ぶ側が、作り直す)。
+    fn follow(&mut self, live: &Live) -> bool {
+        let reading = &self.reading;
+        self.predictions.iter_mut().all(|p| {
+            let start = reading
+                .char_indices()
+                .nth(p.head_reading)
+                .map_or(reading.len(), |(i, _)| i);
+            let Some(head) = surfaces_until(&live.shown, start) else {
+                return false;
+            };
+            p.head = head.chars().count();
+            p.text = format!("{head}{}", p.word);
+            true
+        })
     }
 
     /// 次(`forward`)・前の予測を選ぶ。端の先は、選ばない状態。
@@ -1781,16 +1808,19 @@ impl Session {
             return self.shown();
         };
         let starts = surface_starts(&clauses);
+        let shown_corrections = self.shown_corrections();
         let single = first == 0 && last + 1 == clauses.len();
         let mut converting = Vec::new();
         for (i, c) in clauses.iter().enumerate() {
             if i < first || i > last {
-                converting.push(clause_with_first(
-                    converter,
-                    part(c),
-                    c.surface.clone(),
-                    false,
-                ));
+                let mut clause = clause_with_first(converter, part(c), c.surface.clone(), false);
+                if let Some(fix) = shown_corrections
+                    .iter()
+                    .find(|fix| fix.reading == (c.start..c.end))
+                {
+                    correction::put_first(&mut clause, &fix.surface, &fix.original);
+                }
+                converting.push(clause);
             } else if i == first {
                 let merged = &clauses[first..=last];
                 let merged_reading: String = chars[merged[0].start..merged[merged.len() - 1].end]
@@ -1834,7 +1864,7 @@ impl Session {
     }
 
     /// 見せている文字列を見直した結果(読みと、文節ごとの迷い)。見せている文字列が、読み全体の 1 位の変換と
-    /// 違えば `None`。
+    /// 違えば `None`。補正で変えた文節は、元の変換に戻して比べる(補正した文節には、迷いを付けない)。
     fn reviewed(&self, converter: &Converter) -> Option<(String, Vec<review::ReviewClause>)> {
         let preedit = self.preedit()?;
         let reading: String = match &self.state {
@@ -1847,6 +1877,7 @@ impl Session {
             _ => return None,
         };
         let clauses = review::review(converter, &reading);
+        let clauses = correction::with_corrections(clauses, &self.shown_corrections())?;
         let text: String = clauses.iter().map(|c| c.surface.as_str()).collect();
         (text == preedit.text).then_some((reading, clauses))
     }
@@ -2266,8 +2297,10 @@ impl Session {
                     // 固定した文節は、そのまま。ほかは、保留中のローマ字も確定させて、変換し直す
                     let shown = self.live.conversion.update(converter, &reading);
                     let guard = self.learning.as_ref().map(learning::read);
-                    let clauses = clauses_from_live(converter, shown, guard.as_deref());
+                    let mut clauses = clauses_from_live(converter, shown, guard.as_deref());
                     drop(guard);
+                    // 途中で補正した文節は、元の変換を 2 番目に残す
+                    self.live.mark_pins(&mut clauses);
                     let focus = match self.live.options.space {
                         SpaceClause::Last => clauses.len().saturating_sub(1),
                         SpaceClause::First => 0,
@@ -2440,7 +2473,15 @@ impl Session {
                 .live
                 .shown
                 .iter()
-                .map(|c| (c.reading.clone(), c.surface.clone(), false))
+                .enumerate()
+                .map(|(i, c)| {
+                    // 途中の補正のまま確定した文節も、覚えない
+                    let surface = match self.live.pin_at(i) {
+                        Some(_) => String::new(),
+                        None => c.surface.clone(),
+                    };
+                    (c.reading.clone(), surface, false)
+                })
                 .collect(),
             _ => Vec::new(),
         };
@@ -4501,6 +4542,24 @@ mod tests {
         // 予測がなければ、Tab は、読みを確定する(今まで通り)
         let out = key(&mut s, Key::Tab, Some(&engine));
         assert_eq!(out.committed.as_deref(), Some("きょうはてん"));
+    }
+
+    #[test]
+    fn a_prediction_after_a_correction_keeps_the_corrected_front() {
+        let engine = predicting_engine();
+        let mut s = predicting_session(true);
+        let before = preedit_text(&type_str(&mut s, "kyouhatenn", Some(&engine)));
+        let corrected = before.replacen("今日は", "きょうは", 1);
+        assert_ne!(before, corrected);
+        let items = s.suggestions().unwrap().items;
+        let reading = s.live_correction_reading().unwrap();
+        let out = s.apply_correction(&engine, &reading, &corrected).unwrap();
+        assert_eq!(preedit_text(&out), corrected);
+        // 窓の中身は変わらず、位置だけ、伸びた分ずれる
+        let shown = s.suggestions().unwrap();
+        assert_eq!((shown.items, shown.start), (items, 4));
+        let out = key(&mut s, Key::Tab, Some(&engine));
+        assert_eq!(preedit_text(&out), "きょうは天気");
     }
 
     #[test]

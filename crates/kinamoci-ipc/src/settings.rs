@@ -162,6 +162,8 @@ pub struct Conversion {
     pub review_margin: u16,
     /// 少し遅れて zenz の補正を出す(実験的。モデルのファイルがあるときだけ動く)。既定はオフ
     pub zenz: bool,
+    /// ライブ変換の途中で手が止まったときも、zenz の補正を出す(`zenz` がオンのときだけ効く)。既定はオン
+    pub zenz_live: bool,
 }
 
 impl Default for Conversion {
@@ -177,6 +179,7 @@ impl Default for Conversion {
             review_delay_ms: 800,
             review_margin: 800,
             zenz: false,
+            zenz_live: true,
         }
     }
 }
@@ -554,6 +557,12 @@ impl Settings {
             &mut settings.conversion.zenz,
             &mut warnings,
         );
+        flag(
+            "conversion.zenz_live",
+            &["conversion", "zenz_live"],
+            &mut settings.conversion.zenz_live,
+            &mut warnings,
+        );
         int16(
             "conversion.review_delay_ms",
             &["conversion", "review_delay_ms"],
@@ -706,7 +715,7 @@ impl Settings {
             "english_detect".into(),
             json!(self.conversion.english_detect),
         );
-        // 裏の値(`review_margin`)と、まだ画面にない `zenz` は、設定画面が扱わないので、書かない(ファイルに書いた値が残る)
+        // 裏の値(`review_margin`)と、まだ画面にない `zenz`・`zenz_live` は、設定画面が扱わないので、書かない(ファイルに書いた値が残る)
         conversion.insert("review_notice".into(), json!(self.conversion.review_notice));
         conversion.insert(
             "review_delay_ms".into(),
@@ -1206,12 +1215,17 @@ mod tests {
 
     #[test]
     fn zenz_is_off_by_default_and_kept_on_save() {
-        assert!(!Settings::default().conversion.zenz);
-        let mut raw = json!({"format": FORMAT, "version": 1, "conversion": {"zenz": true}});
+        let default = Settings::default().conversion;
+        assert!(!default.zenz && default.zenz_live);
+        let mut raw = json!({
+            "format": FORMAT, "version": 1, "conversion": {"zenz": true, "zenz_live": false}
+        });
         let loaded = Settings::from_value(&raw);
-        assert!(loaded.settings.conversion.zenz && loaded.warnings.is_empty());
+        assert!(loaded.settings.conversion.zenz && !loaded.settings.conversion.zenz_live);
+        assert!(loaded.warnings.is_empty());
         Settings::default().apply_to(&mut raw);
         assert_eq!(raw["conversion"]["zenz"], json!(true));
+        assert_eq!(raw["conversion"]["zenz_live"], json!(false));
     }
 
     #[test]
