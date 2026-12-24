@@ -135,8 +135,25 @@ Haas の公式版を、Rust から ONNX Runtime を直接呼んで動かす試�
 ## ONNX Runtime のライセンスと送信
 
 - ONNX Runtime 本体は MIT。Rust から呼ぶ [`ort`](https://crates.io/crates/ort) は MIT OR Apache-2.0 で、試作で使った crate は、すべて許可の範囲
-- **確認待ち:** ONNX Runtime に組み込まれている Eigen は MPL-2.0 で、このリポジトリの許可の一覧にない。製品に入れる前に、例外として認めるかを決める(認めない場合は、別の実行環境を探す)
+- ONNX Runtime に組み込まれている Eigen だけが MPL-2.0 で、許可の一覧にない。音声入力に限った例外として認める([下](#eigenmpl-20の例外))
 - Microsoft の公式ビルドは、利用状況の収集が初めからオンになっている([Privacy.md](https://github.com/microsoft/onnxruntime/blob/main/docs/Privacy.md))。試した 1.32.0 の DLL は、通信のライブラリを使わず、Windows の記録の仕組み(ETW)に知らせる作りだった。ただし、説明には、直接送る作りのビルドもあると書かれている。KinaMoci は利用状況を外に送らないので、**`--no_telemetry` を付けて自分たちでビルドしたもの**を使い、実行のときにもオフにする
+
+### Eigen(MPL-2.0)の例外
+
+ONNX Runtime に組み込まれている Eigen を、**音声入力に限った例外**として認める(持ち主の決定、2026-12-24)。ほかの用途や、ほかの MPL-2.0 のものには広げない。
+
+理由:
+
+- MPL-2.0 の条件は、Eigen のファイルにだけかかる。KinaMoci のコードは MIT OR Apache-2.0 のままにできる
+- Eigen は、ONNX Runtime の CPU の計算に使われていて、取り外せない
+- 測った中で目安をすべて満たしたのは Haas の公式版だけで、その配布元の ONNX 版を動かすのに ONNX Runtime を使う
+
+守ること:
+
+- **Eigen には手を加えない。** ONNX Runtime 1.32.0 は、ビルドのときに Eigen 5.0.1 へ自分の修正を 2 つ当てる(`cmake/patches/eigen/`)。自分たちのビルドでは、修正を当てていない Eigen 5.0.1 を渡す。CMake の `FETCHCONTENT_SOURCE_DIR_EIGEN3` で渡せる見込み(未確認)
+  - 修正の 1 つは IBM Z 用で、関係しない。もう 1 つは、SSE4.2 を使わないビルドで、大きな 64 ビット整数の比較を誤る不具合を直すもの。当てなくても認識の結果が変わらないことを、ビルドしたあとに同じ録音で確かめる
+- **配るときに**、[THIRD-PARTY-NOTICES.md](../THIRD-PARTY-NOTICES.md) に、ONNX Runtime と Eigen のライセンスの表示と、使った版の Eigen のソースの入手先を入れる。ONNX Runtime に付いている `ThirdPartyNotices.txt` も一緒に配る。いまは配るものに入っていないので、まだ足していない
+- `cargo deny` と `cargo about` は crate だけを調べるので、ONNX Runtime の中の Eigen は見つけない。版を上げるときは、`ThirdPartyNotices.txt` と、Eigen に当てる修正を人が確かめる
 
 ## 実装前の調査項目
 
