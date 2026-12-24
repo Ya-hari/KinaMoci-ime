@@ -46,7 +46,16 @@ python3 -I experiments/zenz-train/prepare.py --corpus work/corpus/wiki \
 
 ```sh
 python3 experiments/zenz-train/make_notebook.py work/zenz-train/kaggle/zenz-train.ipynb
+# 案 1(学習率を小さく、短く、蒸留つき)
+python3 experiments/zenz-train/make_notebook.py work/zenz-train/kaggle/zenz-train-a1.ipynb --preset a1
 ```
+
+train.py の設定のうち、案 1 で足したもの:
+
+- `distill_alpha`・`distill_temp`: 蒸留。元のモデルを固定した「先生」にして、出力の位置で、loss = (1 − α)·CE + α·KL(先生 ‖ 生徒)。元のモデルから離れすぎないようにする。0 なら使わない
+- `train_limit`: 先頭からその件数だけ使う(0 なら全部)
+- `export_every_steps`: その step ごとにも書き出す(短い回で、途中のモデルを測るため)
+- `eval_at_start`: 学習の前に、検証用の loss と完全一致を測る
 
 ## 3. Kaggle で回す
 

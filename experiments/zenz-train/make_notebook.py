@@ -2,6 +2,7 @@
 """Kaggle に取り込むノートブック(zenz-train.ipynb)を、train.py から作る。
 
     python3 experiments/zenz-train/make_notebook.py work/zenz-train/kaggle/zenz-train.ipynb
+    python3 experiments/zenz-train/make_notebook.py work/zenz-train/kaggle/zenz-train-a1.ipynb --preset a1
 
 train.py の中身は、ノートブックの中に写す(Kaggle では、ノートブック 1 つを取り込めば動く)。
 トークンや秘密のものは使わない。
@@ -47,6 +48,37 @@ with open("/kaggle/working/config.json", "w") as f:
 print(cfg)
 """
 
+# 案 1: 学習率を小さく、短く、蒸留つきで 1 回だけ回す。20 万件 × 1 周(T4 ×2 で 781 step、10 分ほど)
+CONFIG_A1 = f"""# 設定(案 1: 学習率を小さく、短く、蒸留つき。ここだけ変える)
+LR = 1e-5                 # 最初の 1 回(1e-4)の 10 分の 1
+DISTILL_ALPHA = 0.5       # 0 なら蒸留なし。loss = (1 - α)·CE + α·KL(元のモデル ‖ 学習中のモデル)
+TRAIN_LIMIT = 200_000     # 先頭から 20 万件だけ使う
+EXPORT_EVERY_STEPS = 200  # 200 step ごとに書き出す(VM で my.tsv を測る候補)
+
+import json
+cfg = {{
+    "base_repo": "{BASE_REPO}",
+    "base_revision": "{BASE_REVISION}",
+    "train_limit": TRAIN_LIMIT,
+    "epochs": 1,
+    "lr": LR,
+    "warmup_steps": 50,
+    "distill_alpha": DISTILL_ALPHA,
+    "distill_temp": 1.0,
+    "export_every_steps": EXPORT_EVERY_STEPS,
+    "export_every_min": 600,
+    "eval_every": 200,
+    "eval_at_start": True,
+    "time_limit_hours": 1.0,
+    "save_every_min": 10,
+}}
+with open("/kaggle/working/config.json", "w") as f:
+    json.dump(cfg, f, indent=2)
+print(cfg)
+"""
+
+PRESETS = {"default": CONFIG, "a1": CONFIG_A1}
+
 FETCH = f"""# 元のモデルを、コミットのハッシュで固定して取り、重みのハッシュを確かめる
 import hashlib
 from huggingface_hub import snapshot_download
@@ -85,12 +117,18 @@ def markdown(src):
 
 
 def main():
-    out = Path(sys.argv[1] if len(sys.argv) > 1 else "work/zenz-train/kaggle/zenz-train.ipynb")
+    args = sys.argv[1:]
+    preset = "default"
+    if "--preset" in args:
+        k = args.index("--preset")
+        preset = args[k + 1]
+        del args[k : k + 2]
+    out = Path(args[0] if args else "work/zenz-train/kaggle/zenz-train.ipynb")
     train = (Path(__file__).parent / "train.py").read_text(encoding="utf-8")
     nb = {
         "cells": [
             markdown(INTRO),
-            code(CONFIG),
+            code(PRESETS[preset]),
             code("%%writefile /kaggle/working/train.py\n" + train),
             code(FETCH),
             code(RUN),

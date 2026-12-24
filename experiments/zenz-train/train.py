@@ -36,6 +36,12 @@ DEFAULTS = {
     "work_dir": "/tmp/zenz-train",  # トークンにしたデータ(出力には残さない)
     "smoke": False,
     "smoke_train": 200_000,
+    "train_limit": 0,  # 0 なら全部。正の数なら、先頭からその件数だけ使う
+    # 蒸留: 元のモデルを固定した「先生」にして、出力の位置で KL を足す。0 なら使わない
+    "distill_alpha": 0.0,  # loss = (1 - α)·CE + α·KL(先生 ‖ 生徒)
+    "distill_temp": 1.0,
+    "export_every_steps": 0,  # 0 なら使わない。正の数なら、その step ごとにも書き出す
+    "eval_at_start": False,  # 学習の前に val を測る
     "time_limit_hours": 11.0,
     "save_every_min": 30,
     "export_every_min": 120,
@@ -157,17 +163,18 @@ def tokenize(run, tok, rows, max_len, eos):
 def load_data(run, cfg):
     """rank 0 がトークンにして work_dir に置き、ほかの rank はそれを読む。"""
     work = Path(cfg["work_dir"])
-    cache = work / ("tokens-smoke.pt" if cfg["smoke"] else "tokens.pt")
+    limit = cfg["smoke_train"] if cfg["smoke"] else cfg["train_limit"]
+    cache = work / (f"tokens-{limit}.pt" if limit else "tokens.pt")
     if run.main and not cache.exists():
         data_dir, meta = find_data(cfg)
         run.log(f"データ: {data_dir}(train {meta['train']}、val {meta['val']})")
         train_rows = []
         for name in meta["train_files"]:
             train_rows += read_jsonl(data_dir / name)
-            if cfg["smoke"] and len(train_rows) >= cfg["smoke_train"]:
+            if limit and len(train_rows) >= limit:
                 break
-        if cfg["smoke"]:
-            train_rows = train_rows[: cfg["smoke_train"]]
+        if limit:
+            train_rows = train_rows[:limit]
         val_rows = read_jsonl(data_dir / "val.jsonl.gz")
         tok = check_tokenizers(run, cfg["model_dir"], train_rows)
         eos = tok.convert_tokens_to_ids("</s>")
@@ -297,6 +304,26 @@ def val_exact(run, model, data, tok_dir, device):
     return {k: round(a / b, 4) if b else None for k, (a, b) in hit.items()}
 
 
+def train_loss(model, teacher, x, y, m, cfg):
+    """CE と、蒸留の KL を混ぜた loss。返すのは (loss, ce, kl)。"""
+    if teacher is None:
+        return model(input_ids=x, attention_mask=m, labels=y).loss, None, None
+    logits = model(input_ids=x, attention_mask=m).logits[:, :-1]
+    with torch.no_grad():
+        t_logits = teacher(input_ids=x, attention_mask=m).logits[:, :-1]
+    tgt = y[:, 1:]
+    sel = tgt != -100
+    s = logits[sel].float()
+    t = t_logits[sel].float()
+    ce = torch.nn.functional.cross_entropy(s, tgt[sel])
+    T = cfg["distill_temp"]
+    kl = torch.nn.functional.kl_div(
+        torch.log_softmax(s / T, -1), torch.log_softmax(t / T, -1), log_target=True, reduction="batchmean"
+    ) * (T * T)
+    a = cfg["distill_alpha"]
+    return (1 - a) * ce + a * kl, ce.detach(), kl.detach()
+
+
 def save_checkpoint(run, model, opt, scaler, state, cfg):
     d = run.out / "ckpt" / f"step-{state['step']:07d}"
     tmp = d.with_name(d.name + ".tmp")
@@ -403,6 +430,13 @@ def main():
         run.log("最初から始める", event="fresh")
     run.log(f"1 周 {steps_per_epoch} step、全体 {total} step", steps_per_epoch=steps_per_epoch, total=total)
 
+    teacher = None
+    if cfg["distill_alpha"] > 0:
+        teacher = GPT2LMHeadModel.from_pretrained(cfg["model_dir"], dtype=torch.float32).to(device).eval()
+        for q in teacher.parameters():
+            q.requires_grad_(False)
+        run.log(f"蒸留を使う: α {cfg['distill_alpha']}、温度 {cfg['distill_temp']}", event="distill")
+
     raw = model
     if run.world > 1:
         model = DDP(model, device_ids=[run.local] if CUDA else None)
@@ -417,6 +451,12 @@ def main():
     last_save = last_export = time.time()
     t_log, tok_log = time.time(), 0
     stop = False
+    if cfg["eval_at_start"] and state["step"] == 0:
+        vl = val_loss(run, model, data, cfg, device)
+        ex = val_exact(run, raw, data, cfg["model_dir"], device) if run.main else None
+        run.log(f"  学習の前: val loss {vl:.4f} 一致 {ex}", event="val", step=0, val_loss=round(vl, 5), exact=ex)
+        if run.world > 1:
+            dist.barrier()
     while state["epoch"] < cfg["epochs"] and not stop:
         plan = batches_for_epoch(lengths, state["epoch"], cfg, run.world)[:steps_per_epoch]
         while state["pos"] < len(plan):
@@ -426,7 +466,7 @@ def main():
             for g in opt.param_groups:
                 g["lr"] = lr_at(state["step"], total, cfg)
             with amp():
-                loss = model(input_ids=x, attention_mask=m, labels=y).loss
+                loss, ce, kl = train_loss(model, teacher, x, y, m, cfg)
             opt.zero_grad(set_to_none=True)
             scaler.scale(loss).backward()
             scaler.unscale_(opt)
@@ -441,11 +481,13 @@ def main():
 
             if state["step"] % cfg["log_every"] == 0:
                 dt = time.time() - t_log
+                extra = f" (ce {ce.item():.4f} kl {kl.item():.4f})" if teacher is not None else ""
                 run.log(
-                    f"step {state['step']}/{total} loss {loss.item():.4f} lr {opt.param_groups[0]['lr']:.2e} "
+                    f"step {state['step']}/{total} loss {loss.item():.4f}{extra} lr {opt.param_groups[0]['lr']:.2e} "
                     f"{tok_log / dt:.0f} tok/s {run.hours():.2f} h",
                     step=state["step"],
                     loss=round(loss.item(), 5),
+                    **({"ce": round(ce.item(), 5), "kl": round(kl.item(), 6)} if teacher is not None else {}),
                     lr=opt.param_groups[0]["lr"],
                     tok_s=round(tok_log / dt),
                     hours=round(run.hours(), 3),
@@ -464,7 +506,8 @@ def main():
                 [
                     run.hours() >= cfg["time_limit_hours"],
                     time.time() - last_save >= cfg["save_every_min"] * 60,
-                    time.time() - last_export >= cfg["export_every_min"] * 60,
+                    time.time() - last_export >= cfg["export_every_min"] * 60
+                    or (cfg["export_every_steps"] > 0 and state["step"] % cfg["export_every_steps"] == 0),
                 ],
                 device=device,
                 dtype=torch.int32,
