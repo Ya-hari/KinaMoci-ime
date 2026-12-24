@@ -203,7 +203,7 @@ result: Output
 
 - アプリは、**「種類:値」の文字列**で指す。Windows の DLL は、`exe:<実行ファイル名を小文字にして、.exe を外したもの>` を送る(`exe:code`)。知らない形は、どの一覧にも合わないものとして扱う(protocol は上げない)
 - 見る順: **利用者の一覧**(`settings.json` の `app_modes`。[settings.md](settings.md))→ **組み込みの一覧** → 設定の `default_initial_mode`(既定は `hiragana`)。判定は `kinamoci-core` の `app_modes`(OS に依存しない)
-- 組み込みの一覧は、`direct`: `windowsterminal`・`cmd`・`powershell`・`pwsh`・`conhost`・`code`・`cursor`
+- 組み込みの一覧は、`direct`: ターミナル(Windows Terminal・`cmd`・PowerShell・Tabby・WezTerm・Alacritty・Hyper・Git Bash の mintty など)、コードエディター(VS Code・Cursor・Zed・VSCodium・Windsurf・Sublime Text・Neovide など)、IDE(JetBrains の IDE・Android Studio・Visual Studio)。Linux では、ターミナルとコードエディター。全部は `kinamoci-core` の `app_modes.rs` の `BUILTIN_DIRECT`
 - DLL は、サーバーに聞くまで(と、サーバーがないとき)、組み込みの一覧を使う。`Activate` は**待たない**。別のスレッドでサーバーに聞き、答えが届いたら、モードとタスクバーの表示を直す(`mode_query.rs`)。そのあいだに利用者が切り替えた・打ち始めたときは、答えを使わない。聞けなければ、失敗に数えず、サーバーも起動せず、最初の打鍵でつなぐ。直接入力で始まるアプリでは、そのときに聞けていなければ、**最初の打鍵で 1 回だけ聞く**
 - 決めるのは、`Activate` ごと。入力欄が変わっても、決め直さない
 
