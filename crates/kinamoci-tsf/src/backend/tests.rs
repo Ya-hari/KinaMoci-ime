@@ -1291,10 +1291,12 @@ fn a_server_error_commits_the_screen_and_resends_the_key_on_the_same_connection(
         .borrow_mut()
         .outputs
         .push_back(preedit_out("ｓ", "input"));
-    let started = std::time::Instant::now();
+    let before = calls(&world).len();
     let out = b.send_key(&key('s'));
-    // 1 打鍵 30 ms を超えない(送るのは、エラーのキー・Reset・送り直しの 3 回だけ)
-    assert!(started.elapsed() < Duration::from_millis(30));
+    // 1 打鍵 30 ms を超えないように、送るのは、エラーのキー・Reset・送り直しの 3 回だけ。
+    // 偽のサーバーは同じスレッドで答えるので、時間は測らずに、回数で確かめる
+    // (実時間で測ると、PC が混んでいるときに落ちる)
+    assert_eq!(calls(&world).len() - before, 3);
     // 画面の文字を確定して、打った文字は、サーバーで新しい入力になる
     assert!(out.consumed);
     assert_eq!(out.committed.as_deref(), Some("か"));
