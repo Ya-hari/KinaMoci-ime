@@ -17,7 +17,7 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, OnceLock};
 
 use kinamoci_core::romaji::RomajiTable;
-use kinamoci_core::session::{Key, KeyEvent, Mode, Notice, Output, PreeditState};
+use kinamoci_core::session::{Key, KeyEvent, Mode, Notice, Output, Preedit, PreeditState};
 use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::ClientToScreen;
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
@@ -42,7 +42,7 @@ use windows::core::{BOOL, ComObject, GUID, IUnknownImpl, Interface, Ref, Result,
 use kinamoci_core::app_modes;
 use kinamoci_ipc::ime::{Candidates, CandidatesKind, ReviewSuggestion, WindowLook};
 
-use crate::backend::{self, Backend};
+use crate::backend::{self, Backend, Corrected};
 use crate::candidate_layout::{self, Rect, Style};
 use crate::candidate_window::CandidateWindow;
 use crate::com::{KeepLoaded, call, guarded};
@@ -60,7 +60,7 @@ use crate::mode_query::{self, ModeQuery};
 use crate::pipe_connector::PipeConnector;
 use crate::preserved_keys;
 use crate::review_overlay::{self, ReviewOverlay, Segment};
-use crate::review_timer;
+use crate::review_timer::{self, Use};
 use crate::stop;
 
 /// ローマ字の表は、どのアプリでも同じなので、1度だけ作る(`Arc` で共有する)。
@@ -457,6 +457,15 @@ struct Shown {
     anchor: Option<Rc<Cell<Option<Anchor>>>>,
 }
 
+/// 入力中の文字を書いたあとに、候補の窓を出すのに要るもの。
+struct AfterPreedit {
+    candidates: Option<Candidates>,
+    message: Option<&'static str>,
+    clause: Option<Clause>,
+    /// 書くときに調べた、窓の位置
+    anchor: Rc<Cell<Option<Anchor>>>,
+}
+
 /// 入力中の文字列を、コンポジションとして画面に出す。コンポジションがなければ、始める。
 fn show_preedit(
     context: ITfContext,
@@ -465,42 +474,52 @@ fn show_preedit(
     composition: Rc<RefCell<Option<ITfComposition>>>,
     shown: Shown,
 ) -> Result<()> {
-    let session_context = context.clone();
+    let inner = context.clone();
     run_edit_session(&context, client_id, TF_ES_SYNC, move |ec| {
-        let context = session_context;
-        let Shown {
-            text,
-            cursor,
-            atom,
-            clause,
-            anchor,
-        } = shown;
-        let existing = composition.borrow().clone();
-        let range = match existing {
-            Some(composition) => call!(composition.GetRange())?,
-            None => {
-                // いまのカーソルの位置(何も書き込まない)から、コンポジションを始める
-                let insert: ITfInsertAtSelection = context.cast()?;
-                let at = call!(insert.InsertTextAtSelection(ec, TF_IAS_QUERYONLY, &[]))?;
-                let starter: ITfContextComposition = context.cast()?;
-                let started = call!(starter.StartComposition(ec, &at, &sink))?;
-                let range = call!(started.GetRange())?;
-                *composition.borrow_mut() = Some(started);
-                range
-            }
-        };
-        call!(range.SetText(ec, 0, &wide(&text)))?;
-        set_display_attribute(&context, ec, &range, atom)?;
-        // 選んでいる文節の見た目。付けられなくても、入力は続ける
-        let part = clause.and_then(|c| mark_clause(&context, ec, &range, c).ok());
-        // サーバーが教えたカーソルの位置(読みの途中でも、そこに置く)
-        move_caret_to(&context, ec, &range, utf16_offset(&text, cursor))?;
-        // 候補ウィンドウを出すときは、選んでいる文節の位置を調べる。分からなくても、入力は続ける
-        if let Some(anchor) = anchor {
-            anchor.set(text_position(&context, ec, part.as_ref().unwrap_or(&range)));
-        }
-        Ok(())
+        write_preedit(&inner, ec, &sink, &composition, shown)
     })
+}
+
+/// [`show_preedit`] の中身(編集セッションの中で呼ぶ)。
+fn write_preedit(
+    context: &ITfContext,
+    ec: u32,
+    sink: &ITfCompositionSink,
+    composition: &RefCell<Option<ITfComposition>>,
+    shown: Shown,
+) -> Result<()> {
+    let Shown {
+        text,
+        cursor,
+        atom,
+        clause,
+        anchor,
+    } = shown;
+    let existing = composition.borrow().clone();
+    let range = match existing {
+        Some(composition) => call!(composition.GetRange())?,
+        None => {
+            // いまのカーソルの位置(何も書き込まない)から、コンポジションを始める
+            let insert: ITfInsertAtSelection = context.cast()?;
+            let at = call!(insert.InsertTextAtSelection(ec, TF_IAS_QUERYONLY, &[]))?;
+            let starter: ITfContextComposition = context.cast()?;
+            let started = call!(starter.StartComposition(ec, &at, sink))?;
+            let range = call!(started.GetRange())?;
+            *composition.borrow_mut() = Some(started);
+            range
+        }
+    };
+    call!(range.SetText(ec, 0, &wide(&text)))?;
+    set_display_attribute(context, ec, &range, atom)?;
+    // 選んでいる文節の見た目。付けられなくても、入力は続ける
+    let part = clause.and_then(|c| mark_clause(context, ec, &range, c).ok());
+    // サーバーが教えたカーソルの位置(読みの途中でも、そこに置く)
+    move_caret_to(context, ec, &range, utf16_offset(&text, cursor))?;
+    // 候補ウィンドウを出すときは、選んでいる文節の位置を調べる。分からなくても、入力は続ける
+    if let Some(anchor) = anchor {
+        anchor.set(text_position(context, ec, part.as_ref().unwrap_or(&range)));
+    }
+    Ok(())
 }
 
 /// コンポジションがないときに、`text` をカーソルの位置に入れる(選んでいる文字は、置き換える)。
@@ -795,7 +814,8 @@ impl TextService {
 
     /// 送る前の誤変換の知らせを待つのをやめる(キーが来たとき・入力が終わったとき)。出ている印も隠す。
     fn stop_review(&self) {
-        review_timer::disarm();
+        review_timer::disarm(Use::Review);
+        review_timer::disarm(Use::Correct);
         self.review_key.set(self.review_key.get().wrapping_add(1));
         if let Ok(mut context) = self.review_context.try_borrow_mut() {
             *context = None;
@@ -1175,6 +1195,12 @@ impl TextService_Impl {
             self.reset();
         } else {
             self.schedule_review(&context);
+            let delay = self
+                .with_state(|s| s.backend.take_correct_delay())
+                .flatten();
+            if let Some(delay) = delay {
+                self.schedule_correction(&context, delay, self.review_key.get());
+            }
         }
         if let Some((mode, look)) = popup
             && !keyboard_disabled(&context)
@@ -1196,7 +1222,65 @@ impl TextService_Impl {
         drop(slot);
         let service = self.to_object();
         let key = self.review_key.get();
-        review_timer::arm(delay, move || service.run_review(key));
+        review_timer::arm(Use::Review, delay, move || service.run_review(key));
+    }
+
+    /// `delay_ms` のあとに、少し遅れて出る補正を、サーバーに聞く。そのあとキーが来たら、聞かない(`stop_review` が止める)。
+    fn schedule_correction(&self, context: &ITfContext, delay_ms: u32, key: u64) {
+        let service = self.to_object();
+        let context = context.clone();
+        review_timer::arm(Use::Correct, delay_ms, move || {
+            service.run_correction(context, key)
+        });
+    }
+
+    /// 補正ができていれば、画面の変換を差し替える。まだなら、また待つ。
+    fn run_correction(&self, context: ITfContext, key: u64) {
+        if !self.is_active() || self.review_key.get() != key {
+            return;
+        }
+        match self.with_state(|s| s.backend.correct()) {
+            Some(Corrected::Retry(delay)) => self.schedule_correction(&context, delay, key),
+            Some(Corrected::Shown(out)) => {
+                if let Err(e) = self.show_correction(context, out, key) {
+                    log!("showing the correction failed: {e}");
+                    self.reset();
+                }
+            }
+            Some(Corrected::Nothing) | None => {}
+        }
+    }
+
+    /// 補正で変わった内容を、画面に出す。キーの処理の外なので、アプリの都合で後回しになることがある。
+    /// 後回しの間にキーが来たら、書かない(そのキーの答えが、全体を書き直す)。
+    fn show_correction(&self, context: ITfContext, out: Output, key: u64) -> Result<()> {
+        let Some(preedit) = out.preedit else {
+            return Ok(());
+        };
+        let Some(client_id) = self.with_state(|s| s.client_id) else {
+            return Ok(());
+        };
+        let Some((shown, after)) = self.prepare(preedit) else {
+            return Ok(());
+        };
+        let sink: ITfCompositionSink = self.to_interface();
+        let composition = Rc::clone(&self.composition);
+        let service = self.to_object();
+        let inner = context.clone();
+        run_edit_session(&context, client_id, TF_ES_ASYNCDONTCARE, move |ec| {
+            // コンポジションがなくなっていたら、新しくは始めない
+            if service.review_key.get() != key || composition.borrow().is_none() {
+                return Ok(());
+            }
+            match write_preedit(&inner, ec, &sink, &composition, shown) {
+                Ok(()) => service.after_preedit(&inner, after),
+                Err(e) => {
+                    log!("writing the correction failed: {e}");
+                    service.reset();
+                }
+            }
+            Ok(())
+        })
     }
 
     /// 手が止まった: サーバーに、間違っていそうな文節を聞いて、その真下に印の窓を重ねる。
@@ -1346,7 +1430,9 @@ impl TextService_Impl {
         }
         // 出している間は、スクロールや窓の移動に合わせて、ときどき読み直す
         let service = self.to_object();
-        review_timer::arm(REVIEW_TRACK_MS, move || service.track_review(key));
+        review_timer::arm(Use::Review, REVIEW_TRACK_MS, move || {
+            service.track_review(key)
+        });
     }
 
     /// 出している印を見直す。アプリが手前でなくなったら隠し、そうでなければ、位置を読み直す。
@@ -1528,22 +1614,20 @@ impl TextService_Impl {
 
     /// `Backend` が返した内容を、画面に反映する。確定した文字を先に入れて、そのあと、入力中の文字を出す。
     fn apply(&self, context: ITfContext, out: Output) -> Result<()> {
-        let Some((client_id, input_atom, converted_atom, target_atom)) =
-            self.with_state(|s| (s.client_id, s.input_atom, s.converted_atom, s.target_atom))
-        else {
+        let Some(client_id) = self.with_state(|s| s.client_id) else {
             return Ok(());
         };
         let composition = Rc::clone(&self.composition);
         let candidates = self
             .with_state(|s| s.backend.candidates().cloned())
             .flatten();
-        let message = self.with_state(|s| s.backend.take_message()).flatten();
         // 候補がなくなったら、文字を書き換える前に閉じる(書き換えに失敗しても、窓が残らないように)
         if candidates.is_none() {
             self.with_candidate_window(CandidateWindow::hide);
         }
-        let anchor = Rc::new(Cell::new(None));
         let Some(preedit) = out.preedit else {
+            // 知らせは、入力中の文字に付けて出すもの。なければ、捨てる
+            self.with_state(|s| s.backend.take_message());
             // 入力中の文字がない: 確定する(または、あれば消す)
             let notice = out.notice == Some(Notice::EngineNotReady);
             let anchor = Rc::new(Cell::new(None));
@@ -1570,6 +1654,24 @@ impl TextService_Impl {
                 None,
             )?;
         }
+        let Some((shown, after)) = self.prepare(preedit) else {
+            return Ok(());
+        };
+        let sink: ITfCompositionSink = self.to_interface();
+        show_preedit(context.clone(), client_id, sink, composition, shown)?;
+        self.after_preedit(&context, after);
+        Ok(())
+    }
+
+    /// 入力中の文字を書くのに要るものと、書いたあとに候補の窓を出すのに要るもの。
+    fn prepare(&self, preedit: Preedit) -> Option<(Shown, AfterPreedit)> {
+        let (input_atom, converted_atom, target_atom) =
+            self.with_state(|s| (s.input_atom, s.converted_atom, s.target_atom))?;
+        let candidates = self
+            .with_state(|s| s.backend.candidates().cloned())
+            .flatten();
+        let message = self.with_state(|s| s.backend.take_message()).flatten();
+        let anchor = Rc::new(Cell::new(None));
         let atom = match preedit.state {
             PreeditState::Input => input_atom,
             PreeditState::Converting => converted_atom,
@@ -1583,7 +1685,6 @@ impl TextService_Impl {
                 end: utf16_offset(&preedit.text, c.clause_start.saturating_add(c.clause_len)),
                 atom: (c.kind == CandidatesKind::Conversion).then_some(target_atom),
             });
-        let sink: ITfCompositionSink = self.to_interface();
         let shown = Shown {
             clause,
             anchor: (candidates.is_some() || message.is_some()).then(|| Rc::clone(&anchor)),
@@ -1591,7 +1692,25 @@ impl TextService_Impl {
             cursor: preedit.cursor,
             atom,
         };
-        show_preedit(context.clone(), client_id, sink, composition, shown)?;
+        Some((
+            shown,
+            AfterPreedit {
+                candidates,
+                message,
+                clause,
+                anchor,
+            },
+        ))
+    }
+
+    /// 入力中の文字を書いたあと: 候補の窓か、知らせを出す。
+    fn after_preedit(&self, context: &ITfContext, after: AfterPreedit) {
+        let AfterPreedit {
+            candidates,
+            message,
+            clause,
+            anchor,
+        } = after;
         // 代わりの位置に出したときは、レイアウトが決まってから、読み直す
         let waiting = anchor.get().is_some_and(|a| !a.exact);
         if let Ok(mut relocate) = self.relocate.try_borrow_mut() {
@@ -1606,14 +1725,13 @@ impl TextService_Impl {
             };
         }
         if waiting && candidates.is_some() {
-            self.watch_layout(&context);
+            self.watch_layout(context);
         }
         if let Some(candidates) = candidates {
             self.show_candidates(&candidates, anchor.get(), message);
         } else if let Some(message) = message {
             self.show_notice(message, anchor.get());
         }
-        Ok(())
     }
 
     /// この入力欄のレイアウトが変わったら、知らせてもらう(すでに別の入力欄を聞いていたら、そちらはやめる)。

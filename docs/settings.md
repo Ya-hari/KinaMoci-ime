@@ -103,6 +103,7 @@
 | `conversion.review_notice` | 真偽。送る前の誤変換の知らせ(手が止まったら、間違っていそうな文節の下線を変える。[misconversion-notice-plan.md](misconversion-notice-plan.md)) | `true` |
 | `conversion.review_delay_ms` | 整数 200〜5000。手が止まってから、知らせるまでの時間(ミリ秒) | `800` |
 | `conversion.review_margin` | 整数 0〜5000。知らせる境目(1 位と、近い候補の点の差がこれより小さい文節に印を付ける。小さいほど、印が少ない)。**設定画面には出さない裏の値**で、保存しても書き換えない | `800` |
+| `conversion.zenz` | 真偽。実験的。Space で変換したあと、少し遅れて zenz の補正を出す([ime.md](ime.md) の `Correct`)。`kinamoci-zenz` とモデル(`zenz.gguf`)がなければ、オンでも何もしない。まだ設定画面にはなく、保存しても書き換えない | `false` |
 
 - 次のキーから効く
 - 設定画面の「変換」のページで変えられる。保存の処理(`apply_to`)は、ここに書いたキーだけを書き換える

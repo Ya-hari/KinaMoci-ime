@@ -62,9 +62,12 @@ result: {
     "path": "C:\\Users\\…\\settings.json",
     "loaded_at": "2026-11-30T09:12:34Z",
     "warnings": [ { "key": "appearance.accent", "message": "…" } ]   // 捨てた項目。なければ空の配列
-  }
+  },
+  "zenz": "off"                              // 少し遅れて出る補正の状態(下の注)。省略されたら(古いサーバー)、使えない
 }
 ```
+
+`zenz` の値: `"off"`(設定がオフ)、`"not_installed"`(`kinamoci-zenz` かモデルがない)、`"unsupported_cpu"`(AVX2 がない)、`"starting"`、`"ready"`、`"failed"`(続けて 3 回落ちたので、やめた。設定を入れ直すと、また試す)。
 
 `engine` の値: `"not_connected"`(エンジンが、まだつながっていない)、`"loading"`(辞書などを読み込み中)、`"running"`(動いている)、`"error"`(失敗した)。**PR 3 でエンジンをつなぐまでは、いつも `"not_connected"`**(サーバーは動いているが、まだ変換できない)。設定画面の下のステータスバーは、`"running"` のときだけ「エンジン動作中」と出し、`"not_connected"` は「エンジン未接続」のように出す。知らない値は、`kinamoci-ipc` では `EngineState::Unknown` として読む(新しい値が足されても、古い設定画面が読めなくならない)。
 

@@ -1,0 +1,5 @@
+# llama.cpp も、C ランタイムを静的に取り込む(Rust の側は、リポジトリの .cargo/config.toml の +crt-static)。
+# LLAMA_STATIC_CRT だけでは、CMake が既定で /MD を足すことがあるので、CMake の側の指定も渡す
+[env]
+LLAMA_STATIC_CRT = "1"
+CMAKE_MSVC_RUNTIME_LIBRARY = "MultiThreaded"

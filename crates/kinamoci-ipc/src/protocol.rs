@@ -80,6 +80,29 @@ pub struct Status {
     /// 学習した語の数。学習ができるまでは `null`
     pub learned_words: Option<u64>,
     pub settings: SettingsStatus,
+    /// 少し遅れて出る補正(zenz)の状態。省かれたら(古いサーバー)、使えない
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub zenz: Option<ZenzState>,
+}
+
+/// 少し遅れて出る補正(zenz)の状態。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ZenzState {
+    /// 設定がオフ
+    Off,
+    /// モデルか、動かすプログラムがない
+    NotInstalled,
+    /// この CPU では動かない(AVX2 がない)
+    UnsupportedCpu,
+    /// 起動している途中
+    Starting,
+    Ready,
+    /// 続けて失敗したので、やめた(設定を入れ直すか、サーバーを起動し直すと、また試す)
+    Failed,
+    /// このクレートが知らない値
+    #[serde(other)]
+    Unknown,
 }
 
 /// `GetEffectiveSettings` の結果。`settings` は、`docs/settings.md` の形(version 1)。
@@ -448,6 +471,7 @@ mod tests {
                 loaded_at: "2026-11-30T00:00:00Z".into(),
                 warnings: vec![],
             },
+            zenz: None,
         };
         let value = serde_json::to_value(&status).unwrap();
         assert_eq!(value["engine"], "running");
