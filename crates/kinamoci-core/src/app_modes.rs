@@ -18,7 +18,8 @@ pub struct AppModeRule {
     pub initial: Mode,
 }
 
-/// 直接入力で始めるアプリ(組み込み)。ターミナルと、コードエディター。ほかは、ひらがな。
+/// 直接入力で始めるアプリ(組み込み)。ターミナルと、コードエディターと、IDE。ほかは、ひらがな。
+/// 文章を書くことも多いアプリ(メモ帳など)と、実行ファイルの名前を確かめられなかったものは、入れない。
 const BUILTIN_DIRECT: &[&str] = &[
     // Windows ターミナル
     "exe:windowsterminal",
@@ -26,9 +27,34 @@ const BUILTIN_DIRECT: &[&str] = &[
     "exe:powershell",
     "exe:pwsh",
     "exe:conhost",
+    "exe:tabby",
+    "exe:wezterm-gui",
+    "exe:alacritty",
+    "exe:hyper",
+    "exe:mintty",
     // Windows コードエディター
     "exe:code",
+    "exe:code - insiders",
     "exe:cursor",
+    "exe:zed",
+    "exe:vscodium",
+    "exe:windsurf",
+    "exe:sublime_text",
+    "exe:neovide",
+    "exe:nvim-qt",
+    // Windows の IDE(JetBrains、Android Studio、Visual Studio)
+    "exe:idea64",
+    "exe:pycharm64",
+    "exe:rider64",
+    "exe:clion64",
+    "exe:goland64",
+    "exe:webstorm64",
+    "exe:rustrover64",
+    "exe:datagrip64",
+    "exe:phpstorm64",
+    "exe:rubymine64",
+    "exe:studio64",
+    "exe:devenv",
     // Linux ターミナル
     "app:gnome-terminal",
     "app:gnome-terminal-server",
@@ -51,13 +77,20 @@ const BUILTIN_DIRECT: &[&str] = &[
     "app:xterm",
     "app:urxvt",
     "app:st",
+    "app:tabby",
+    "app:hyper",
     // Linux コードエディター
     "app:code",
     "app:code-oss",
+    "app:code-insiders",
     "app:codium",
     "app:cursor",
     "app:zed",
     "app:zed-editor",
+    "app:windsurf",
+    "app:sublime_text",
+    "app:neovide",
+    "app:nvim-qt",
 ];
 
 /// 組み込みの一覧。
@@ -108,6 +141,28 @@ mod tests {
             "conhost.exe",
             "Code.exe",
             "Cursor.exe",
+            "Tabby.exe",
+            "wezterm-gui.exe",
+            "alacritty.exe",
+            "Hyper.exe",
+            "mintty.exe",
+            "Code - Insiders.exe",
+            "Zed.exe",
+            "VSCodium.exe",
+            "Windsurf.exe",
+            "sublime_text.exe",
+            "neovide.exe",
+            "nvim-qt.exe",
+            "idea64.exe",
+            "pycharm64.exe",
+            "rider64.exe",
+            "clion64.exe",
+            "goland64.exe",
+            "webstorm64.exe",
+            "rustrover64.exe",
+            "datagrip64.exe",
+            "studio64.exe",
+            "devenv.exe",
         ] {
             assert_eq!(builtin(&exe_app_id(file)), Mode::Direct, "{file}");
         }
@@ -115,7 +170,14 @@ mod tests {
 
     #[test]
     fn other_apps_start_in_hiragana() {
-        for file in ["notepad.exe", "chrome.exe", "codex.exe", "?"] {
+        for file in [
+            "notepad.exe",
+            "chrome.exe",
+            "codex.exe",
+            "WINWORD.EXE",
+            "Obsidian.exe",
+            "?",
+        ] {
             assert_eq!(builtin(&exe_app_id(file)), Mode::Hiragana, "{file}");
         }
     }
@@ -160,6 +222,12 @@ mod tests {
             "konsole",
             "code",
             "zed",
+            "/opt/Tabby/tabby",
+            "hyper",
+            "code-insiders",
+            "windsurf",
+            "sublime_text",
+            "neovide",
         ] {
             assert_eq!(builtin(&linux_app_id(program)), Mode::Direct, "{program}");
         }
