@@ -48,6 +48,8 @@ struct World {
     errors: Vec<(&'static str, &'static str)>,
     /// `Review` への答え(順に使う。なければ、印なし)
     reviews: VecDeque<Value>,
+    /// `Correct` の答え(なければ、空)
+    corrections: VecDeque<Value>,
 }
 
 type Shared = Rc<RefCell<World>>;
@@ -71,6 +73,7 @@ fn new_world() -> Shared {
         last_session: 0,
         errors: Vec::new(),
         reviews: VecDeque::new(),
+        corrections: VecDeque::new(),
     }))
 }
 
@@ -114,6 +117,7 @@ impl Write for FakeStream {
                 .reviews
                 .pop_front()
                 .unwrap_or_else(|| json!({"marks": [], "text": ""})),
+            "Correct" => world.corrections.pop_front().unwrap_or_else(|| json!({})),
             "SendKey" | "Commit" | "AcceptSuggestion" => world
                 .outputs
                 .pop_front()
@@ -596,6 +600,7 @@ fn unknown_notices_are_dropped() {
         mode_popup: None,
         watch_backspace: false,
         review_after_ms: None,
+        correct_after_ms: None,
     });
     assert_eq!(out.notice, None);
     let out = from_ipc_output(ime::Output {
@@ -608,6 +613,7 @@ fn unknown_notices_are_dropped() {
         mode_popup: None,
         watch_backspace: false,
         review_after_ms: None,
+        correct_after_ms: None,
     });
     assert_eq!(out.notice, Some(Notice::EngineNotReady));
 }
@@ -2005,4 +2011,71 @@ fn a_suggestion_that_cannot_be_chosen_leaves_the_key_to_the_caller() {
     assert_eq!(b.accept_suggestion(&suggestion(0, 2, "乾燥")), None);
     assert!(!b.is_remote());
     assert!(b.is_composing());
+}
+
+// ---- 少し遅れて出る補正 ------------------------------------------------------------------
+
+/// 変換した答えに、補正を聞くまでの時間を付けて、1 つ送った状態にする。
+fn converted_with_correction(world: &Shared) -> Backend<FakeConnector> {
+    let mut b = backend(world);
+    let mut out = preedit_out("感想を", "converting");
+    out["correct_after_ms"] = json!(30);
+    world.borrow_mut().outputs.push_back(out);
+    b.send_key(&key('u'));
+    b
+}
+
+#[test]
+fn a_correction_is_polled_until_it_is_ready_and_then_shown() {
+    let world = new_world();
+    let mut b = converted_with_correction(&world);
+    // 時間を受け取るまでは、聞かない
+    assert_eq!(b.correct(), Corrected::Nothing);
+    assert!(!calls(&world).contains(&"Correct".to_string()));
+    let mut b = converted_with_correction(&world);
+    assert_eq!(b.take_correct_delay(), Some(30));
+    world.borrow_mut().corrections.extend([
+        json!({"retry_after_ms": 40}),
+        json!({"output": preedit_out("乾燥を", "converting")}),
+    ]);
+    assert_eq!(b.correct(), Corrected::Retry(40));
+    let Corrected::Shown(out) = b.correct() else {
+        panic!("補正が出る");
+    };
+    assert_eq!(out.preedit.unwrap().text, "乾燥を");
+    // 1 回の変換に、1 回だけ
+    assert_eq!(b.correct(), Corrected::Nothing);
+    assert_eq!(calls(&world).iter().filter(|c| *c == "Correct").count(), 2);
+}
+
+#[test]
+fn a_key_stops_asking_for_the_correction() {
+    let world = new_world();
+    let mut b = converted_with_correction(&world);
+    b.take_correct_delay();
+    world
+        .borrow_mut()
+        .outputs
+        .push_back(preedit_out("感想を", "converting"));
+    b.send_key(&KeyEvent::new(Key::Right));
+    assert_eq!(b.take_correct_delay(), None);
+    assert_eq!(b.correct(), Corrected::Nothing);
+    assert!(!calls(&world).contains(&"Correct".to_string()));
+}
+
+#[test]
+fn failing_to_get_a_correction_keeps_the_text() {
+    let world = new_world();
+    let mut b = converted_with_correction(&world);
+    b.take_correct_delay();
+    fail_next(&world, "Correct", "unknown_method");
+    assert_eq!(b.correct(), Corrected::Nothing);
+    assert!(b.is_remote() && b.is_composing());
+
+    let world = new_world();
+    let mut b = converted_with_correction(&world);
+    b.take_correct_delay();
+    world.borrow_mut().mode = Behavior::Hang;
+    assert_eq!(b.correct(), Corrected::Nothing);
+    assert!(!b.is_remote() && b.is_composing());
 }

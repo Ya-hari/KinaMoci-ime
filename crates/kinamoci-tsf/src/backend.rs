@@ -143,6 +143,21 @@ pub struct Backend<C: Connector> {
     review_after: Option<u32>,
     /// タイマーを掛けて、`Review` を送ってよい(そのあとキーが来ていない)
     review_armed: bool,
+    /// 最後の答えに付いていた、少し遅れて出る補正を聞くまでの時間(ミリ秒)。`take_correct_delay` で受け取る
+    correct_after: Option<u32>,
+    /// `Correct` を送ってよい(そのあとキーが来ていない)
+    correct_armed: bool,
+}
+
+/// `Correct` を送った結果。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Corrected {
+    /// まだできていない。この時間(ミリ秒)のあとに、もう一度聞く
+    Retry(u32),
+    /// 補正で変わったあとの、画面に出す内容
+    Shown(Output),
+    /// 補正はない
+    Nothing,
 }
 
 /// `Review` の答えのうち、いまの画面に使えるもの。
@@ -192,6 +207,8 @@ impl<C: Connector> Backend<C> {
             resync: None,
             review_after: None,
             review_armed: false,
+            correct_after: None,
+            correct_armed: false,
         };
         backend.mode = backend.builtin_initial_mode();
         backend.local = backend.fresh_local();
@@ -576,6 +593,56 @@ impl<C: Connector> Backend<C> {
         }
     }
 
+    /// 少し遅れて出る補正を聞くまでの時間(ミリ秒)。最後のキーの答えに付いていたときだけ。受け取ると、`correct` で
+    /// 聞けるようになる(次のキーまで)。
+    pub fn take_correct_delay(&mut self) -> Option<u32> {
+        let delay = self.correct_after.take();
+        self.correct_armed = delay.is_some();
+        delay
+    }
+
+    /// サーバーに、少し遅れて出る補正を聞く。`take_correct_delay` のあと、キーが来ていないときだけ。サーバーは待たずに答える。
+    /// 失敗しても、補正が出ないだけ。接続が使えなくなったら、キーのときと同じく、逃げ道に移る(画面の文字は、そのまま)。
+    pub fn correct(&mut self) -> Corrected {
+        if !std::mem::take(&mut self.correct_armed)
+            || self.pending.is_some()
+            || self.restored
+            || self.resync.is_some()
+            || self.shown.is_none()
+        {
+            return Corrected::Nothing;
+        }
+        let Some(remote) = self.remote.as_mut() else {
+            return Corrected::Nothing;
+        };
+        match remote.client.correct(remote.session) {
+            Ok(result) => {
+                self.timeouts = 0;
+                if let Some(out) = result.output.filter(|o| o.preedit.is_some()) {
+                    let out = self.apply_remote(out);
+                    // 変換中(打ち直せる読みの入力ではない)
+                    self.typed = None;
+                    return Corrected::Shown(out);
+                }
+                match result.retry_after_ms {
+                    Some(delay) => {
+                        self.correct_armed = true;
+                        Corrected::Retry(delay)
+                    }
+                    None => Corrected::Nothing,
+                }
+            }
+            Err(ClientError::Server(body)) => {
+                self.log_server_error(&body);
+                Corrected::Nothing
+            }
+            Err(e) => {
+                self.fail_over(&e, true);
+                Corrected::Nothing
+            }
+        }
+    }
+
     /// 「もしかして」を選ぶ(出ている間の、Tab の 1 回目)。サーバーが、その所を変換中にして、選んだ候補を出した答えを返す。
     /// 選べなければ(つながっていない、打ち直したあと、サーバーのエラー、時間切れ)`None`。呼んだ側は、ふつうのキーとして送る。
     /// 時間切れなどで接続が使えなくなったら、キーのときと同じく、逃げ道に移る(画面の文字は、そのまま)。
@@ -615,6 +682,8 @@ impl<C: Connector> Backend<C> {
     fn forget_review(&mut self) {
         self.review_after = None;
         self.review_armed = false;
+        self.correct_after = None;
+        self.correct_armed = false;
     }
 
     fn apply(&mut self, out: Output) -> Output {
@@ -651,8 +720,10 @@ impl<C: Connector> Backend<C> {
         let restarted = out.committed.is_some();
         let watch = out.watch_backspace && restarted && out.preedit.is_none();
         let review = out.review_after_ms.filter(|_| out.preedit.is_some());
+        let correct = out.correct_after_ms.filter(|_| out.preedit.is_some());
         let out = self.apply_remote(out);
         self.review_after = review;
+        self.correct_after = correct;
         self.record(event, composing, restarted);
         self.watch_backspace = watch.then(|| self.connector.now());
         out

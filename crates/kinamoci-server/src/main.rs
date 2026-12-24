@@ -14,6 +14,14 @@
 
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+/// 補正を作るプログラムの場所(サーバーの隣)。
+#[cfg(any(windows, unix))]
+fn default_zenz_exe() -> std::path::PathBuf {
+    std::env::current_exe()
+        .unwrap_or_default()
+        .with_file_name(format!("kinamoci-zenz{}", std::env::consts::EXE_SUFFIX))
+}
+
 #[cfg(any(windows, unix))]
 fn default_data_dir() -> std::path::PathBuf {
     let exe_dir = std::env::current_exe()
@@ -256,6 +264,13 @@ fn main() {
     let state = Arc::new(ServerState::new(version, settings_path));
     #[cfg(unix)]
     unix_signal::install(Arc::clone(&state));
+    let zenz_model = value_of("--zenz-model")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| data_dir.join(kinamoci_server::zenz::MODEL_FILE));
+    let zenz_exe = value_of("--zenz-exe")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(default_zenz_exe);
+    state.configure_zenz(kinamoci_server::zenz::Launch::new(zenz_exe, &zenz_model));
     state.start_engine_loading(data_dir);
     if let Some(path) = value_of("--user-dictionary")
         .map(std::path::PathBuf::from)

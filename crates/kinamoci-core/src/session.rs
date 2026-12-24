@@ -25,6 +25,8 @@ use crate::typo::TypoCorrector;
 use crate::typo_event::{self, TypoEvent, TypoEventKind};
 use crate::{Conversion, Converter};
 
+mod correction;
+
 /// 変換の候補として、変換器に求める件数(N-best)。
 pub const NBEST: usize = 10;
 
@@ -901,6 +903,8 @@ struct Clause {
     learned: Option<String>,
     /// 候補の中の、記号・絵文字・顔文字(選んでも、学習で覚えない)
     marks: HashSet<String>,
+    /// zenz の補正で先頭にした表記(なければ `None`。そのまま確定しても、学習で覚えない)
+    correction: Option<String>,
 }
 
 impl Clause {
@@ -1003,6 +1007,7 @@ fn clause_with_first(
         selected: 0,
         learned: None,
         marks,
+        correction: None,
     }
 }
 
@@ -1064,6 +1069,7 @@ fn single_clause(converter: &Converter, reading: &str, learning: Option<&Learnin
         selected: 0,
         learned: None,
         marks,
+        correction: None,
     };
     if promoted {
         mark_learned(converter, &mut clause);
@@ -1421,6 +1427,8 @@ pub struct Session {
     typo_events: Vec<TypoEvent>,
     /// 打ち間違いを直して確定した直後の、記録の元(次のキーが Backspace なら、記録する。どのキーでも、なくなる)
     after_fix: Option<TypoEvent>,
+    /// 変換した直後の読み(補正を頼める間だけ。どのキーでも、なくなる)
+    correctable: Option<String>,
 }
 
 /// ユーザー辞書への登録の頼み(Ctrl+F7)。
@@ -1455,6 +1463,7 @@ impl Session {
             typo_record: false,
             typo_events: Vec::new(),
             after_fix: None,
+            correctable: None,
         }
     }
 
@@ -1809,6 +1818,7 @@ impl Session {
             }
         }
         self.corrected = false;
+        self.correctable = None;
         self.typed_reading = None;
         self.typed_raw = None;
         self.typed_keys = None;
@@ -1997,6 +2007,7 @@ impl Session {
     }
 
     fn process_key(&mut self, event: &KeyEvent, engine: Option<&Converter>) -> Output {
+        self.correctable = None;
         // 打ち間違いを直して確定した直後の Backspace を、記録する(入力中でないときだけ。どのキーでも、元はなくなる)
         if let Some(fixed) = self.after_fix.take()
             && event.key == Key::Backspace
@@ -2285,6 +2296,7 @@ impl Session {
                 self.live.clear();
                 self.suggest.clear();
                 self.state = State::Converting { clauses, focus };
+                self.offer_correction();
                 self.shown()
             }
             None => {
@@ -2318,6 +2330,7 @@ impl Session {
                     selected: 0,
                     learned: None,
                     marks: HashSet::new(),
+                    correction: None,
                 },
             };
             self.corrected = false;
@@ -2407,6 +2420,7 @@ impl Session {
 
     /// いまの内容(入力なら読みかライブ変換の表示、変換なら選んでいる候補)を取り出して、直接に戻る。
     fn take_committed(&mut self) -> Option<String> {
+        self.correctable = None;
         // 覚えるもの(読み、表記、候補を動かして選んだか)。ライブ変換の表示のまま確定したものは、回数だけ数える
         let records: Vec<(String, String, bool)> = match &self.state {
             State::Converting { clauses, .. } => clauses
@@ -2415,6 +2429,8 @@ impl Session {
                     // 覚えない候補は、表記を空にする(`learnable` が飛ばし、前後のつながりも切る)
                     let surface = match c.surface() {
                         mark if c.marks.contains(mark) => "",
+                        // 補正のまま確定した。覚えるのは、人が選んだものと、辞書の変換だけ
+                        text if c.selected == 0 && c.correction.as_deref() == Some(text) => "",
                         surface => surface,
                     };
                     (c.reading.clone(), surface.to_string(), c.selected != 0)
@@ -2531,6 +2547,7 @@ impl Session {
     /// 確定せずに、状態を捨てる(アプリの側が、入力中の文字列を終わらせたとき)。
     pub fn reset(&mut self) {
         self.after_fix = None;
+        self.correctable = None;
         self.state = State::Direct;
         self.corrected = false;
         self.typed_reading = None;

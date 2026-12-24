@@ -602,6 +602,7 @@ mod tests {
                     message: "色が読めません".into(),
                 }],
             },
+            zenz: None,
         };
         let view = StatusView::from_status(&status);
         assert_eq!((view.engine_kind, view.learned_words.as_str()), (1, "—"));

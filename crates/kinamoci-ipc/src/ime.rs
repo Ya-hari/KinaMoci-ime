@@ -189,7 +189,7 @@ pub struct Candidates {
     pub look: Option<WindowLook>,
 }
 
-/// Session だけを指す引数(`DeleteSession`・`Reset`・`Commit`・`Review`)。
+/// Session だけを指す引数(`DeleteSession`・`Reset`・`Commit`・`Review`・`Correct`)。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionParams {
     pub session: u64,
@@ -282,6 +282,21 @@ pub struct Output {
     /// 0 は、すぐ(Space で変換したとき)。付いていなければ(古いサーバー、設定がオフ)、`Review` を送らない
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub review_after_ms: Option<u32>,
+    /// 少し遅れて出る補正(zenz。設定 `conversion.zenz` がオンのときだけ、Space で変換した答えに付く)。
+    /// DLL は、次のキーが来ないまま、この時間(ミリ秒)がたったら `Correct` を送る。付いていなければ、送らない
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub correct_after_ms: Option<u32>,
+}
+
+/// `Correct` の結果。
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct CorrectResult {
+    /// まだできていない: この時間(ミリ秒)がたったら、もう一度 `Correct` を送る。省かれたら、これで終わり
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retry_after_ms: Option<u32>,
+    /// 補正で変わったあとの、画面に出す内容。変わらなければ省く
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output: Option<Output>,
 }
 
 /// 印を付ける所(`preedit.text` の中の、始まりと長さ。文字の数。Unicode のコードポイント単位)。
@@ -336,6 +351,8 @@ pub enum Request {
     /// 「もしかして」を選ぶ。その所を変換中にして、選んだ候補を出す。結果は `Output`。
     /// 入力中の文字列が、候補を返したときと変わっていれば、何も変えずに今の状態を返す
     AcceptSuggestion(SuggestionParams),
+    /// 少し遅れて出る補正を受け取る(待たない。できていなければ、`retry_after_ms` が返る)
+    Correct(SessionParams),
 }
 
 impl Request {
@@ -350,6 +367,7 @@ impl Request {
             Request::Commit(_) => "Commit",
             Request::Review(_) => "Review",
             Request::AcceptSuggestion(_) => "AcceptSuggestion",
+            Request::Correct(_) => "Correct",
         }
     }
 
@@ -361,7 +379,8 @@ impl Request {
             Request::DeleteSession(p)
             | Request::Reset(p)
             | Request::Commit(p)
-            | Request::Review(p) => serde_json::to_value(p),
+            | Request::Review(p)
+            | Request::Correct(p) => serde_json::to_value(p),
             Request::TestKey(p) | Request::SendKey(p) => serde_json::to_value(p),
             Request::AcceptSuggestion(p) => serde_json::to_value(p),
         }
@@ -397,6 +416,7 @@ impl Request {
             "Commit" => parse(method, params).map(Request::Commit),
             "Review" => parse(method, params).map(Request::Review),
             "AcceptSuggestion" => parse(method, params).map(Request::AcceptSuggestion),
+            "Correct" => parse(method, params).map(Request::Correct),
             other => Err(ErrorBody::new(
                 ErrorCode::UnknownMethod,
                 format!("知らない method です: {other}"),
@@ -529,6 +549,11 @@ impl<T: Read + Write> ImeClient<T> {
             text: text.to_string(),
         }))
     }
+
+    /// 少し遅れて出る補正を受け取る。答えに `correct_after_ms` が付いたサーバーにだけ送る。
+    pub fn correct(&mut self, session: u64) -> Result<CorrectResult, ClientError> {
+        self.call_typed(&Request::Correct(SessionParams { session }))
+    }
 }
 
 #[cfg(any(windows, unix))]
@@ -644,6 +669,7 @@ mod tests {
                 start: 1,
                 text: "乾燥を".to_string(),
             }),
+            Request::Correct(SessionParams { session: 2 }),
         ];
         for (i, request) in requests.iter().enumerate() {
             let message = request.to_message(i as u64 + 1);
@@ -751,6 +777,7 @@ mod tests {
             mode_popup: None,
             watch_backspace: false,
             review_after_ms: None,
+            correct_after_ms: None,
         };
         let value = serde_json::to_value(&output).unwrap();
         assert_eq!(

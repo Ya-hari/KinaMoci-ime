@@ -19,6 +19,7 @@ pub mod serve;
 pub mod state;
 pub mod typo_store;
 pub mod userdict_store;
+pub mod zenz;
 
 #[cfg(any(windows, unix))]
 pub mod ctl;

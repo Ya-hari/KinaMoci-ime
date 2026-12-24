@@ -397,6 +397,19 @@ impl Converter {
         })
     }
 
+    /// 文節の読みの一部(か全体)がユーザー辞書の語で、表記にもその語が入っているか。
+    pub fn contains_user_word(&self, reading: &str, surface: &str) -> bool {
+        self.user_dictionary.get().is_some_and(|shared| {
+            let user = shared.read().unwrap_or_else(|e| e.into_inner());
+            let chars: Vec<char> = reading.chars().collect();
+            (0..chars.len()).any(|start| {
+                user.words_at(&chars, start)
+                    .into_iter()
+                    .any(|(_, word)| surface.contains(&word.surface))
+            })
+        })
+    }
+
     /// 登録した語を、とても選ばれやすいコスト([`USER_WORD_COST`])で、節点に足す。
     fn add_user_words(&self, lattice: &mut Lattice) {
         let Some(shared) = self.user_dictionary.get() else {

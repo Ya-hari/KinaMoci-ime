@@ -52,6 +52,16 @@ type State = (usize, usize);
 impl Converter {
     /// トークンの並びを、KinaMoci の語の単位に区切り直す。読みが空のトークンがあれば `None`。
     pub fn align(&self, tokens: &[AlignToken]) -> Option<Alignment> {
+        self.align_with(tokens, false)
+    }
+
+    /// [`align`](Self::align) と似ているが、辞書にない所に使うのは、1 文字ずつのかな書き(表記が読みと同じ)だけ。
+    /// 辞書の語とかな書きで組み立てられない表記なら `None`。
+    pub(crate) fn align_or_spell(&self, tokens: &[AlignToken]) -> Option<Alignment> {
+        self.align_with(tokens, true)
+    }
+
+    fn align_with(&self, tokens: &[AlignToken], spell: bool) -> Option<Alignment> {
         if tokens.is_empty()
             || tokens
                 .iter()
@@ -79,7 +89,7 @@ impl Converter {
         // トークンごとに、そのトークンをそのまま1語にした節点を置く
         let unknown = self.unknown_word();
         let mut start = 0;
-        for token in tokens {
+        for token in tokens.iter().filter(|_| !spell) {
             let end = start + token.reading.chars().count();
             lattice.add_node(Node {
                 start,
@@ -92,6 +102,23 @@ impl Converter {
                 origin: Origin::Unknown,
             });
             start = end;
+        }
+
+        if spell {
+            for (start, c) in reading.chars().enumerate() {
+                if surface.contains(&c) {
+                    lattice.add_node(Node {
+                        start,
+                        end: start + 1,
+                        surface: c.to_string(),
+                        left_id: unknown.left_id,
+                        right_id: unknown.right_id,
+                        cost: FALLBACK_COST,
+                        penalty: 0,
+                        origin: Origin::Unknown,
+                    });
+                }
+            }
         }
 
         // 節点の表記の文字の数(何度も数えないよう、先に数えておく)

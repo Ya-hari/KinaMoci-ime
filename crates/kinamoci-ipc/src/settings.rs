@@ -160,6 +160,8 @@ pub struct Conversion {
     /// 知らせる境目(1 位と、近い候補の点の差がこれより小さい文節に印を付ける)。0〜5000。既定は 800。
     /// 設定画面には出さない(設定ファイルにだけ書ける、裏の値)
     pub review_margin: u16,
+    /// 少し遅れて zenz の補正を出す(実験的。モデルのファイルがあるときだけ動く)。既定はオフ
+    pub zenz: bool,
 }
 
 impl Default for Conversion {
@@ -174,6 +176,7 @@ impl Default for Conversion {
             review_notice: true,
             review_delay_ms: 800,
             review_margin: 800,
+            zenz: false,
         }
     }
 }
@@ -545,6 +548,12 @@ impl Settings {
             &mut settings.conversion.review_notice,
             &mut warnings,
         );
+        flag(
+            "conversion.zenz",
+            &["conversion", "zenz"],
+            &mut settings.conversion.zenz,
+            &mut warnings,
+        );
         int16(
             "conversion.review_delay_ms",
             &["conversion", "review_delay_ms"],
@@ -697,7 +706,7 @@ impl Settings {
             "english_detect".into(),
             json!(self.conversion.english_detect),
         );
-        // 裏の値(`review_margin`)は、設定画面が扱わないので、書かない(ファイルに書いた値が残る)
+        // 裏の値(`review_margin`)と、まだ画面にない `zenz` は、設定画面が扱わないので、書かない(ファイルに書いた値が残る)
         conversion.insert("review_notice".into(), json!(self.conversion.review_notice));
         conversion.insert(
             "review_delay_ms".into(),
@@ -1193,6 +1202,16 @@ mod tests {
         let mut raw = json!({ "conversion": { "review_margin": 500 } });
         Settings::default().apply_to(&mut raw);
         assert_eq!(raw["conversion"]["review_margin"], json!(500));
+    }
+
+    #[test]
+    fn zenz_is_off_by_default_and_kept_on_save() {
+        assert!(!Settings::default().conversion.zenz);
+        let mut raw = json!({"format": FORMAT, "version": 1, "conversion": {"zenz": true}});
+        let loaded = Settings::from_value(&raw);
+        assert!(loaded.settings.conversion.zenz && loaded.warnings.is_empty());
+        Settings::default().apply_to(&mut raw);
+        assert_eq!(raw["conversion"]["zenz"], json!(true));
     }
 
     #[test]

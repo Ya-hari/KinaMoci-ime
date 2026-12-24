@@ -19,6 +19,8 @@ use kinamoci_ipc::settings::{self, Loaded, Settings, Warning};
 use kinamoci_ipc::timefmt::format_utc_rfc3339;
 use serde_json::Value;
 
+use crate::zenz::{Launch, Zenz};
+
 /// ファイルが変わったかを見分けるための、更新時刻と大きさ(ファイルがなければ `None`)。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Stamp {
@@ -70,6 +72,8 @@ pub struct ServerState {
     user_dictionary: SharedUserDictionary,
     /// ユーザー辞書の保存先(`None` なら、保存しない)
     user_dictionary_path: Mutex<Option<PathBuf>>,
+    /// 少し遅れて出る補正(設定 `conversion.zenz` がオンのときだけ動く)
+    zenz: Zenz,
 }
 
 /// 今日(1970-01-01 からの日数)。
@@ -132,7 +136,23 @@ impl ServerState {
             typo_log_path: Mutex::new(None),
             user_dictionary: Arc::new(RwLock::new(UserDictionary::new())),
             user_dictionary_path: Mutex::new(None),
+            zenz: Zenz::default(),
         }
+    }
+
+    /// 補正を作るプログラムを決めて、設定がオンなら動かし始める。
+    pub fn configure_zenz(&self, launch: Launch) {
+        self.zenz.configure(launch);
+        self.sync_zenz();
+    }
+
+    /// 設定に合わせて、補正のプロセスを動かす・止める。
+    fn sync_zenz(&self) {
+        self.zenz.set_enabled(self.conversion_settings().zenz);
+    }
+
+    pub fn zenz(&self) -> &Zenz {
+        &self.zenz
     }
 
     /// ユーザー辞書を `path` から読んで、以後ここに保存する。
@@ -555,6 +575,8 @@ impl ServerState {
             loaded_at: now_secs(),
             stamp,
         };
+        drop(inner);
+        self.sync_zenz();
         warnings
     }
 
@@ -616,6 +638,8 @@ impl ServerState {
 
     /// `GetStatus` の結果。
     pub fn status(&self) -> Status {
+        // モデルをあとから置いたときに、気づけるように
+        self.sync_zenz();
         let inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         let engine = self.engine.read().unwrap_or_else(|e| e.into_inner());
         Status {
@@ -633,6 +657,7 @@ impl ServerState {
                 loaded_at: format_utc_rfc3339(inner.loaded_at),
                 warnings: inner.loaded.warnings.clone(),
             },
+            zenz: Some(self.zenz.state()),
         }
     }
 
