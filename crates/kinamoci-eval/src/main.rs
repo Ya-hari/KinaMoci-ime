@@ -25,6 +25,7 @@ mod review_check;
 mod testset;
 mod timing;
 mod typing;
+mod typo_absorb;
 mod typo_log;
 mod typo_noise;
 mod typos;
@@ -171,6 +172,10 @@ struct Cli {
     /// 位置引数のテストセットは、読まない。数だけを出し、打った文字や表記は出さない
     #[arg(long, value_name = "FILE")]
     typos: Option<PathBuf>,
+
+    /// `--typos` で、打ち間違いの吸収を入れた、いまの入力での正解率と、直せなかった打ち間違いの種類も出す
+    #[arg(long, requires = "typos")]
+    typo_absorb: bool,
 
     /// 打ち間違いの記録(`%LOCALAPPDATA%\KinaMoci\typo-log\typo-log.tsv`。`docs/typo-record.md`)から、
     /// 打ち間違いのテストセットの材料を `--typo-out` に書き出す。数だけを出し、打った文字や表記は出さない
@@ -440,6 +445,27 @@ fn main() -> Result<(), Box<dyn Error>> {
             }
         };
         print!("{}", typos::report(&typo_cases, &candidates, nbest));
+        if cli.typo_absorb {
+            let intended: Vec<Option<bool>> = typo_cases
+                .iter()
+                .map(|c| {
+                    c.reading.as_ref().map(|r| {
+                        candidates(r)
+                            .first()
+                            .is_some_and(|top| c.expected.contains(top))
+                    })
+                })
+                .collect();
+            if let Some(model) = model
+                && !converter.attach_language_model(model, weight)
+            {
+                return Err("言語モデルを使えません".into());
+            }
+            print!(
+                "{}",
+                typo_absorb::report(&converter, &typo_cases, &intended)
+            );
+        }
         return Ok(());
     }
     if cli.learn {

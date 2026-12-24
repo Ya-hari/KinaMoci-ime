@@ -1,7 +1,7 @@
 //! 打ち間違いを混ぜる。種類は、隣のキー・抜け・余計な 1 文字・入れ替え(どれも 1 か所)と、近い 2 か所。
 
 /// キーボードで隣り合うキーか(JIS の QWERTY)。
-fn adjacent(a: u8, b: u8) -> bool {
+pub fn adjacent(a: u8, b: u8) -> bool {
     let pos = |c: u8| -> Option<(f32, f32)> {
         ["1234567890-^", "qwertyuiop", "asdfghjkl", "zxcvbnm"]
             .iter()
