@@ -14,12 +14,14 @@
 //! kinamoci-dictool build-pack work/packs/x.tsv --source x --name x -o build/x.kmdic   # 元データごとのパック(docs/packs.md)
 //! kinamoci-dictool import-zipcode                                                        # 郵便番号データから地名の TSV(work/packs/zipcode.tsv)を作る
 //! kinamoci-dictool licenses build/*.kmdic build/mozc.kmcon                              # パックのライセンスの一覧
+//! kinamoci-dictool pack-model --source zenz-xsmall -o build/zenz.gguf                    # zenz のモデルに META を付ける(docs/packs.md)
 //! ```
 //!
 
 mod candidates;
 mod ejdict;
 mod licenses;
+mod model;
 mod mozc;
 mod pack;
 mod sources;
@@ -182,9 +184,27 @@ enum Command {
         #[arg(long, value_name = "FILE")]
         write_tsv: Option<PathBuf>,
     },
-    /// 辞書・連接表・語のつながりの統計のライセンスの一覧を出す
+    /// かな漢字変換のモデル(.gguf)を写して、隣に META(ライセンス・大きさ・SHA-256)を書く。モデルの中身は変えない
+    PackModel {
+        /// 元データの ID(`sources.toml` の `[sources.<ID>]`)
+        #[arg(long = "source")]
+        source_id: String,
+        /// 元データの一覧
+        #[arg(long, default_value = "sources.toml")]
+        sources: PathBuf,
+        /// 元データを取得した場所の親(`<この場所>/<ID>/` の中の、モデルと `notices` の文書を使う)
+        #[arg(long, default_value = "work/sources")]
+        sources_dir: PathBuf,
+        /// モデルのファイルの名前
+        #[arg(long, default_value = "model.gguf")]
+        file: String,
+        /// 出力するモデル(.gguf)。META は、この名前に `.meta.json` を足したファイル
+        #[arg(short, long)]
+        output: PathBuf,
+    },
+    /// 辞書・連接表・語のつながりの統計・モデルのライセンスの一覧を出す
     Licenses {
-        /// パックのファイル(.kmdic・.kmcon・.kmlm)
+        /// パックのファイル(.kmdic・.kmcon・.kmlm・.gguf)
         #[arg(required = true)]
         files: Vec<PathBuf>,
         /// 出力の形
@@ -321,6 +341,21 @@ fn main() -> Result<(), Box<dyn Error>> {
             println!("読んだ行   {}", report.rows);
             println!("書いた語   {}(コスト {})", report.names, report.cost);
             println!("{} に書きました", output.display());
+            Ok(())
+        }
+        Command::PackModel {
+            source_id,
+            sources,
+            sources_dir,
+            file,
+            output,
+        } => {
+            let sources = sources::SourcesFile::load(&sources)?;
+            let source_dir = sources_dir.join(&source_id);
+            let report = model::pack(&source_id, &sources, &source_dir, &file, &output)?;
+            println!("モデル    {}({} バイト)", output.display(), report.size);
+            println!("SHA-256   {}", report.sha256);
+            println!("META      {}", report.meta_path.display());
             Ok(())
         }
         Command::Licenses {

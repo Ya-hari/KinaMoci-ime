@@ -1,4 +1,4 @@
-//! 辞書パック(`.kmdic`・`.kmcon`・`.kmlm`)の META から、ライセンスの一覧を出す(`licenses`)。
+//! 辞書パック(`.kmdic`・`.kmcon`・`.kmlm`)と、モデル(`.gguf`)の META から、ライセンスの一覧を出す(`licenses`)。
 //!
 //! 配るときに、どのパックが、どの元データの、どのライセンスで、どんな表示と文書の同梱が要るかを、
 //! パックのファイルだけから読めるようにする。パックごとのライセンスが、コードのライセンスと別であることの確認にも使う。
@@ -12,6 +12,7 @@ use kinamoci_dict::ngram::NgramModel;
 use kinamoci_dict::{Connection, Dictionary};
 use serde_json::Value;
 
+use crate::model;
 use crate::sources::combined_license;
 
 /// 出力の形。
@@ -39,7 +40,7 @@ pub struct SourceInfo {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PackInfo {
     pub path: PathBuf,
-    /// 辞書・連接表・語のつながりの統計
+    /// 辞書・連接表・語のつながりの統計・かな漢字変換のモデル
     pub kind: &'static str,
     pub name: String,
     /// パック全体のライセンス
@@ -108,9 +109,11 @@ pub fn read_pack(path: &Path) -> Result<PackInfo, Box<dyn Error>> {
             let model = NgramModel::open(path).map_err(|e| open_error(&e))?;
             parse_meta(path, "語のつながりの統計", model.meta_json())
         }
+        // モデルの META は、隣のファイルにある。中身が META と違えば、エラーになる
+        "gguf" => parse_meta(path, "かな漢字変換のモデル", &model::read_meta(path)?),
         _ => {
             return Err(format!(
-                "{}: 拡張子が .kmdic・.kmcon・.kmlm のどれでもありません",
+                "{}: 拡張子が .kmdic・.kmcon・.kmlm・.gguf のどれでもありません",
                 path.display()
             )
             .into());
