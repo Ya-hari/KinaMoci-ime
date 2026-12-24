@@ -1,0 +1,34 @@
+name: 依存している crate のライセンスの一覧を作る
+description: cargo-about で THIRD-PARTY-LICENSES.html を作る(Ubuntu のランナー用。Rust は、呼ぶ側で用意しておく)
+
+# Windows 版(release.yml・prerelease.yml の licenses の仕事)と、Linux 版(build-linux-package)が使う。
+# 一覧の対象は about.toml の targets(x86_64-pc-windows-msvc)なので、Linux で作っても、Windows で作ったものと同じになる
+# (0.6.0 で、Windows と Linux で作ったものが、バイトまで同じことを確かめた)。Windows 版のビルドの時間を縮めるため、Linux で作る
+inputs:
+  output:
+    description: 書き出す場所
+    required: false
+    default: THIRD-PARTY-LICENSES.html
+
+runs:
+  using: composite
+  steps:
+    - name: cargo-about を用意する
+      shell: bash
+      env:
+        # cargo-about は、ビルドせず、配布されている実行ファイルを照合して使う。版を替えるときは、ハッシュも一緒に直す
+        ABOUT_VERSION: 0.9.3
+        ABOUT_SHA256: 3ad1e94ea1e63d69d1961f4fb15ccbbe9575d906111f96d2cb4dce6df48f71b4
+      run: |
+        set -euo pipefail
+        cd "$RUNNER_TEMP"
+        name="cargo-about-$ABOUT_VERSION-x86_64-unknown-linux-musl"
+        curl -fsSL --retry 3 -O "https://github.com/EmbarkStudios/cargo-about/releases/download/$ABOUT_VERSION/$name.tar.gz"
+        echo "$ABOUT_SHA256  $name.tar.gz" | sha256sum --check --strict -
+        tar -xzf "$name.tar.gz"
+        echo "$PWD/$name" >> "$GITHUB_PATH"
+    - name: 一覧を作る
+      shell: bash
+      env:
+        OUTPUT: ${{ inputs.output }}
+      run: cargo about generate --workspace --locked --fail -o "$OUTPUT" packaging/about.hbs

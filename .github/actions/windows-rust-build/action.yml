@@ -1,0 +1,93 @@
+name: 配る Rust の実行ファイルをビルドする(Windows)
+description: Rust を用意して、ビルドのキャッシュを読み(または作り)、配る 4 つの crate を release でビルドする
+
+# build-package(正式な版・先行版のビルド)と、build-cache.yml(キャッシュを作る、main の専用の仕事)が使う。
+# キャッシュの線引き(docs/release.md の「ビルドのキャッシュ」):
+# - 保存するのは、main への push で動く build-cache.yml だけ(mode: save)。正式な版と先行版は、読むだけ(mode: restore)
+# - GitHub のキャッシュは、ブランチや PR で保存したものを main からは読めない。公開(main からだけ)で読むのは、main で作ったものだけになる
+# - 保存する前に、KinaMoci 自身の crate のビルドの結果を消す。キャッシュに残すのは、依存の crate と、crates.io から取ったものだけ
+#   (KinaMoci の crate は、毎回ソースからビルドする)
+#
+# RUSTFLAGS は設定しない。設定すると .cargo/config.toml が効かなくなり、C ランタイムが静的に取り込まれない
+inputs:
+  mode:
+    description: restore(キャッシュを読むだけ)か save(キャッシュを作る。build-cache.yml だけが使う)
+    required: false
+    default: restore
+
+runs:
+  using: composite
+  steps:
+    - name: Rust を用意する
+      shell: bash
+      run: |
+        rustup update stable --no-self-update
+        rustup default stable
+    # キャッシュの名前: rustc の版と、依存を決めるファイルのハッシュ。rustc が替わると、前のキャッシュは使わない(役に立たないため)
+    - name: キャッシュの名前を決める
+      id: key
+      shell: bash
+      env:
+        FILES_HASH: ${{ hashFiles('Cargo.lock', '**/Cargo.toml', '.cargo/config.toml') }}
+      run: |
+        set -euo pipefail
+        rustc=$(rustc -V | sed -E 's/^rustc ([^ ]+) \(([0-9a-f]+).*/\1-\2/')
+        [[ "$rustc" =~ ^[0-9A-Za-z.-]+$ ]] || { echo "::error::rustc の版を読めません: $(rustc -V)"; exit 1; }
+        prefix="kinamoci-release-windows-v1-$rustc-"
+        echo "prefix=$prefix" >> "$GITHUB_OUTPUT"
+        echo "key=$prefix$FILES_HASH" >> "$GITHUB_OUTPUT"
+    # save のとき: 同じ名前のキャッシュがもうあれば、何もしない(名前が同じなら、中身も同じ依存のため)
+    - name: キャッシュがもうあるか調べる
+      id: lookup
+      if: inputs.mode == 'save'
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        key: ${{ steps.key.outputs.key }}
+        path: |
+          ~/.cargo/registry/index/
+          ~/.cargo/registry/cache/
+          ~/.cargo/git/db/
+          target/
+        lookup-only: true
+    - name: キャッシュを読む
+      if: inputs.mode == 'restore' || (inputs.mode == 'save' && steps.lookup.outputs.cache-hit != 'true')
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        key: ${{ steps.key.outputs.key }}
+        restore-keys: ${{ steps.key.outputs.prefix }}
+        path: |
+          ~/.cargo/registry/index/
+          ~/.cargo/registry/cache/
+          ~/.cargo/git/db/
+          target/
+    - name: ビルドする
+      if: inputs.mode == 'restore' || steps.lookup.outputs.cache-hit != 'true'
+      shell: pwsh
+      run: cargo build --release --locked -p kinamoci-tsf -p kinamoci-server -p kinamoci-settings -p kinamoci-dictool
+    # できたもののハッシュを、実行の記録に残す(キャッシュのある・なしで、同じものができるかを比べられるように)
+    - name: できた exe と DLL のハッシュ
+      if: inputs.mode == 'restore' || steps.lookup.outputs.cache-hit != 'true'
+      shell: bash
+      run: |
+        set -euo pipefail
+        { echo '### できた exe と DLL(sha256)'; echo '```'; (cd target/release && sha256sum *.exe *.dll); echo '```'; } | tee -a "$GITHUB_STEP_SUMMARY"
+    - name: KinaMoci の crate のビルドの結果を消す(キャッシュに入れない)
+      if: inputs.mode == 'save' && steps.lookup.outputs.cache-hit != 'true'
+      shell: bash
+      run: |
+        set -euo pipefail
+        cd target/release
+        rm -rf incremental examples
+        rm -f kinamoci* libkinamoci* deps/kinamoci* deps/libkinamoci*
+        rm -rf .fingerprint/kinamoci* build/kinamoci*
+        du -sh . || true
+    - name: キャッシュを保存する(main だけ)
+      if: inputs.mode == 'save' && steps.lookup.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main'
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        key: ${{ steps.key.outputs.key }}
+        path: |
+          ~/.cargo/registry/index/
+          ~/.cargo/registry/cache/
+          ~/.cargo/git/db/
+          target/

@@ -1,0 +1,35 @@
+name: Build cache
+
+# 正式な版と先行版の Windows のビルドが読む、Rust のビルドのキャッシュを作る(docs/release.md の「ビルドのキャッシュ」)。
+# キャッシュを保存するのは、このワークフローだけ。main への push で、Rust のファイルか Cargo.lock などが変わったときだけ動く。
+# 同じ名前のキャッシュ(rustc の版と、Cargo.lock・Cargo.toml・.cargo/config.toml のハッシュ)がもうあれば、ビルドせずに終わる。
+# 手で動かすこともできる(キャッシュが消えたとき。7 日使われないと、GitHub が消す)。保存するのは main から動かしたときだけ
+on:
+  push:
+    branches: [main]
+    paths:
+      - '**/*.rs'
+      - 'Cargo.lock'
+      - '**/Cargo.toml'
+      - '.cargo/config.toml'
+      - '.github/actions/windows-rust-build/**'
+      - '.github/workflows/build-cache.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-cache
+  cancel-in-progress: true
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/windows-rust-build
+        with:
+          mode: save

@@ -9,6 +9,8 @@
 
 版は、release-please が `Cargo.toml`・`Cargo.lock`・fcitx5 アドオンの `frontends/fcitx5/CMakeLists.txt`(末尾に `x-release-please-version` の印がある行)・Arch Linux の `packaging/arch/PKGBUILD`(`x-release-please-start-version` と `x-release-please-end` の印の間)を一緒に上げる(`release-please-config.json` の `extra-files`)。先行版では、PKGBUILD は書き換えない(Arch の pkgver は `-` を含められず、先行版のビルドでも使わないため)。
 
+Windows 版のビルドは、main で作った Rust のキャッシュを読み、依存している crate のライセンスの一覧は、同じワークフローの Linux の仕事(`licenses`)で作る(下の「ビルドのキャッシュ」)。
+
 ワークフローは、リリースのページの本文の末尾に、[コード署名の方針](../README.md#コード署名の方針-code-signing-policy)へのリンクも足す。
 
 3 が失敗したら、GitHub の画面で「Re-run failed jobs」を押す。
@@ -106,6 +108,21 @@ scripts/release/insert-contributors.sh notes.md contributors.md > notes-new.md
 - 鍵を作れなかったときは、ワークフローが警告を出して、次のトークンに戻る(リリースは止まらない)
 - 鍵を作り直したときは、`KINAMOCI_APP_PRIVATE_KEY` を入れ直す
 - `RELEASE_PLEASE_TOKEN`(fine-grained の個人アクセストークン)は、App が使えないときの予備。有効期限が切れると使えない
+
+## ビルドのキャッシュ
+
+Windows 版のビルド(Rust)の時間を縮めるため、依存の crate のビルドの結果をキャッシュする。部品は [windows-rust-build](../.github/actions/windows-rust-build/action.yml)。
+
+- **保存するのは、main の [build-cache.yml](../.github/workflows/build-cache.yml) だけ。** main への push で、Rust のファイル・`Cargo.lock`・`Cargo.toml`・`.cargo/config.toml` が変わったときだけ動く。正式な版(release.yml)と先行版(prerelease.yml)は、**読むだけ**(`actions/cache/restore`)
+- GitHub のキャッシュは、ブランチや PR で保存したものを、main からは読めない。公開は main からだけなので、公開する版が読むのは、main で作ったものだけ。外のフォークの PR のキャッシュも、main には届かない
+- **KinaMoci 自身の crate は、毎回ソースからビルドする。** 保存する前に、KinaMoci の crate のビルドの結果を消す。キャッシュに入るのは、依存の crate のビルドの結果と、crates.io から取ったファイルだけ
+- 名前は `kinamoci-release-windows-v1-<rustc の版>-<Cargo.lock・Cargo.toml・.cargo/config.toml のハッシュ>`。同じ名前がなければ、同じ rustc の版の、いちばん新しいものを読む。rustc が替わったとき(stable の更新)は、読まない(全部ビルドし直す)
+- 同じ名前のキャッシュがもうあれば、build-cache.yml はビルドせずに終わる
+- キャッシュは、7 日使われないと GitHub が消す。消えていても、ビルドは遅くなるだけで、止まらない。早く作り直したいときは、Actions の「Build cache」を main で手で動かす
+- できた exe と DLL の sha256 は、実行の画面のまとめ(Summary)に出る。キャッシュのある・なしで同じものができることは、導入の PR で確かめた
+- `RUSTFLAGS` は設定しない(`.cargo/config.toml` の C ランタイムの設定が効かなくなるため)
+
+ライセンスの一覧(`THIRD-PARTY-LICENSES.html`)は、Windows のビルドと同時に、Linux の `licenses` の仕事で作る([third-party-licenses](../.github/actions/third-party-licenses/action.yml))。一覧の対象は `about.toml` の `targets`(Windows)なので、Linux で作っても同じになる(0.6.0 で、Windows と Linux で作ったものがバイトまで同じことを確かめた)。Windows の仕事は、zip を作る前に、それができるのを待って受け取る(10 分まで。`licenses` が失敗したら、すぐ止まる)。
 
 ## 試す
 
