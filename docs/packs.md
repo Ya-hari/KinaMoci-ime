@@ -61,7 +61,22 @@ kinamoci-dictool licenses build/*.kmdic --format json
 kinamoci-dictool licenses build/*.kmdic --notices-dir dist/notices   # 同梱が必要な文書を、ファイルにして書き出す
 ```
 
-`.kmdic`(辞書)・`.kmcon`(連接表)・`.kmlm`(語のつながりの統計)の META から、パックごとの名前・ライセンス・出典・取得した版・表示・同梱する文書を出す。パック全体のライセンスは、出典のライセンスを `AND` でつないだもの。META に書かれたファイルの名前が、書き出す場所の外を指していても、書き出さない(`..` や絶対パスは拒否する)。
+`.kmdic`(辞書)・`.kmcon`(連接表)・`.kmlm`(語のつながりの統計)・`.gguf`(かな漢字変換のモデル。下)の META から、パックごとの名前・ライセンス・出典・取得した版・表示・同梱する文書を出す。パック全体のライセンスは、出典のライセンスを `AND` でつないだもの。META に書かれたファイルの名前が、書き出す場所の外を指していても、書き出さない(`..` や絶対パスは拒否する)。
+
+## モデルのパック(`.gguf`)
+
+zenz(かな漢字変換のモデル。CC BY-SA 4.0)を、辞書と同じように、ライセンスの情報つきで扱うためのもの。**まだ配布物には入れていない**([zenz-correction-plan.md](zenz-correction-plan.md))。
+
+```sh
+scripts/fetch/zenz.sh xsmall      # small も。work/sources/zenz-xsmall/ に取得して、sha256 を確かめる
+kinamoci-dictool pack-model --source zenz-xsmall -o build/zenz.gguf
+kinamoci-dictool licenses build/zenz.gguf
+```
+
+- `pack-model` は、モデルを**1 バイトも変えずに**写し、META を隣のファイル(`zenz.gguf.meta.json`)に書く。モデルの中に書き込まないのは、配布元のファイルと同じものだと、いつでも確かめられるようにするため。**配るときは、2 つのファイルを一緒に入れる**
+- META の形は、辞書のパックと同じ(`kinamoci-meta`)。それに、`file`(モデルの大きさ `size` と `sha256`)を足した
+- `licenses` は、モデルの中身を META の `sha256` と比べ、違えばエラーにする。重みの一部が壊れたモデルは、エラーにならずに動いてしまうため
+- 重みは、リポジトリに入れない(`.gitignore` に `*.gguf` がある)
 
 ## 語彙の穴の測定
 

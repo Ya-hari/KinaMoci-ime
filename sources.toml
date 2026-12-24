@@ -99,3 +99,30 @@ notices = []
 # メモ(2026-12-15)
 # - 作者が自分で書いた語の一覧。ほかの一覧から写していない。ライセンスは、コードと同じ
 # - 英単語の辞書パック(english.kmdic)に、EJDict-hand と一緒に入れる(import-ejdict --terms)
+
+[sources.zenz-xsmall]
+name = "zenz-v3.2-xsmall(かな漢字変換のモデル。GGUF、Q5_K_M)"
+homepage = "https://huggingface.co/Miwa-Keita/zenz-v3.2-xsmall-gguf"
+revision = "42cab8392a3727d1cf80932cf2275b7d523fbb9f"  # コミットの SHA(2026-11-07)。モデルの sha256 は scripts/fetch/zenz.sha256
+license = "CC-BY-SA-4.0"
+attribution = """
+zenz-v3.2-xsmall by Keita Miwa(https://huggingface.co/Miwa-Keita/zenz-v3.2-xsmall-gguf)
+Licensed under the Creative Commons Attribution-ShareAlike 4.0 International License(https://creativecommons.org/licenses/by-sa/4.0/)."""
+notices = ["NOTICE.txt"]
+
+[sources.zenz-small]
+name = "zenz-v3.2-small(かな漢字変換のモデル。GGUF、Q5_K_M)"
+homepage = "https://huggingface.co/Miwa-Keita/zenz-v3.2-small-gguf"
+revision = "ef3e66e3665fe6a19598e6578e9b88a994b647fd"  # コミットの SHA(2026-11-07)。モデルの sha256 は scripts/fetch/zenz.sha256
+license = "CC-BY-SA-4.0"
+attribution = """
+zenz-v3.2-small by Keita Miwa(https://huggingface.co/Miwa-Keita/zenz-v3.2-small-gguf)
+Licensed under the Creative Commons Attribution-ShareAlike 4.0 International License(https://creativecommons.org/licenses/by-sa/4.0/)."""
+notices = ["NOTICE.txt"]
+# ライセンスの確認メモ(2026-12-24。xsmall と small の両方)
+# - v3.2 の配布元(gguf と、元の重みの両方)の README は「license: cc-by-sa-4.0」の 1 行だけで、LICENSE のファイルも、
+#   表示の書き方の指定もない。作者の名前(Keita Miwa)は、v2.5 の README の「Developed by」から取った
+# - v2.5 の README には、ku-nlp/gpt2-small-japanese-char(CC BY-SA 4.0)を使ったとある(small は基盤のモデル、xsmall はトークナイザ)。
+#   v3.2 が同じかは書かれていないので、分かっていることとして NOTICE.txt に書く
+# - 重みは変えずに配る。コード(MIT OR Apache-2.0)とは別のファイルにして、ライセンスを分ける。重みはリポジトリに入れない
+# - まだ配布物には入れていない(docs/zenz-correction-plan.md)。どちらを使うかは、実機で打ち比べて決める
