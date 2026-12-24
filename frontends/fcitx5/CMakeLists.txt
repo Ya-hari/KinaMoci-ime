@@ -2,7 +2,7 @@ cmake_minimum_required(VERSION 3.16)
 
 # KinaMoci の版(サーバーに伝える版)。正式な版は release-please が、先行版(0.6.0-beta.1 など)は
 # ビルドの中で scripts/release/set-version.sh が書き換える。次の行の末尾の印は、書き換える行の目印なので消さない
-set(KINAMOCI_VERSION "0.6.0") # x-release-please-version
+set(KINAMOCI_VERSION "0.6.1") # x-release-please-version
 # project() の版は数字だけ(CMake は -beta.1 などを受け付けない)。アドオンの設定ファイルの Version にも使う
 string(REGEX MATCH "^[0-9]+\\.[0-9]+\\.[0-9]+" KINAMOCI_VERSION_NUMBER "${KINAMOCI_VERSION}")
 project(fcitx5-kinamoci VERSION ${KINAMOCI_VERSION_NUMBER} LANGUAGES CXX)

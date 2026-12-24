@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.6.1](https://github.com/Ya-hari/KinaMoci-ime/compare/v0.6.0...v0.6.1) (2026-12-24)
+
+
+### 修正
+
+* Linux 版の配布物に、入れるスクリプトと解除のスクリプト、配布物向けの説明を入れる ([#308](https://github.com/Ya-hari/KinaMoci-ime/issues/308)) ([dc72122](https://github.com/Ya-hari/KinaMoci-ime/commit/dc7212274426a9c2bedebb41b8b0f4aac0c60c76))
+* 開発に使うターミナル・エディター・IDE も、最初を英数で始める ([#298](https://github.com/Ya-hari/KinaMoci-ime/issues/298)) ([2e60ce3](https://github.com/Ya-hari/KinaMoci-ime/commit/2e60ce39fb2dac27be13b4c698cbbe06d093171b))
+
 ## [0.6.0](https://github.com/Ya-hari/KinaMoci-ime/compare/v0.5.2...v0.6.0) (2026-12-23)
 
 
