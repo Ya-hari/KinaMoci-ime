@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # ビルド済みのバイナリ・辞書・fcitx5 アドオンを dist/ に .tar.zst でまとめるスクリプト。
+# 配布物には、入れるスクリプト(install.sh)と解除のスクリプト(uninstall.sh)も入れる(packaging/linux/ から)。
 #
 # 使い方:
 #   scripts/linux/package.sh [--fcitx5-build DIR] [--data-dir DIR] [--dictool PATH] [--third-party-licenses FILE] [--version VER]
@@ -141,7 +142,10 @@ KinaMoci ${VERSION} のソースコード(依存の版は Cargo.lock):
 https://github.com/Ya-hari/KinaMoci-ime/tree/v${VERSION}
 EOF
 
-install -m 0644 "${REPO_ROOT}/docs/linux.md" "${STAGE}/README-linux.md"
+# 配布物だけで入れられるように、入れる・解除のスクリプトと、配布物向けの説明を入れる(ソースからのビルドは docs/linux.md)
+install -m 0644 "${REPO_ROOT}/packaging/linux/README.md" "${STAGE}/README-linux.md"
+install -m 0755 "${REPO_ROOT}/packaging/linux/install.sh" "${STAGE}/install.sh"
+install -m 0755 "${REPO_ROOT}/packaging/linux/uninstall.sh" "${STAGE}/uninstall.sh"
 
 tar -C "${REPO_ROOT}/dist" -cf - "${PKG_NAME}" | zstd -T0 -19 -f -o "${ARCHIVE}"
 (cd "${REPO_ROOT}/dist" && sha256sum "${PKG_NAME}.tar.zst" > "${PKG_NAME}.tar.zst.sha256")

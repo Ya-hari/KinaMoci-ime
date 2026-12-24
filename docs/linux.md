@@ -1,4 +1,6 @@
-# Linux で KinaMoci を使う(fcitx5)
+# Linux で KinaMoci を使う(fcitx5・ソースからビルドする)
+
+このページは、リポジトリからビルドして入れる人向けです。リリースの配布物(`kinamoci-<版>-linux-x86_64.tar.zst`)を入れるだけなら、ビルドは要りません。展開して `./install.sh` を動かします。説明は、配布物の中の `README-linux.md`(元は [packaging/linux/README.md](../packaging/linux/README.md))にあります。
 
 **状態: 実験的(X11 / Wayland の実機デスクトップでの確認はこれから)。**
 変換エンジン本体(`kinamoci-server`)は Windows と共通で、Linux では Unix ドメインソケットで通信し、fcitx5 アドオン(`frontends/fcitx5/`)から使います。
