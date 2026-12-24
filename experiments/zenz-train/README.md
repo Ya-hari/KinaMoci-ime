@@ -11,6 +11,7 @@ zenz-v3.2-xsmall を、Wikipedia の文で追加学習する実験です。学�
 | [prepare.py](prepare.py) | コーパスから、学習のデータを作る | VM(標準のライブラリだけで動く) |
 | [train.py](train.py) | 学習の本体(torchrun。12 時間で切れても、続きから回せる) | Kaggle |
 | [make_notebook.py](make_notebook.py) | train.py を写して、Kaggle に取り込むノートブックを作る | どこでも |
+| [ckpt_to_hf.py](ckpt_to_hf.py) | チェックポイント(state.pt)を transformers の形に直す(書き出しの間のものを測るとき) | VM |
 | [to_gguf.py](to_gguf.py)・[to_gguf.sh](to_gguf.sh) | 学習したモデルを、zenz-form で使える gguf(Q5_K_M)に直す | VM |
 
 ## 入力の形
