@@ -104,9 +104,11 @@ pub fn to_event(vk: u32, scancode: u32) -> Option<KeyEvent> {
     with_modifiers(key, modifiers)
 }
 
-/// Ctrl・Alt つきの変換・無変換には、まだ動きがないので、IME は何もしない(アプリに渡す)。
+/// Alt・Ctrl+Shift つきの変換・無変換には、まだ動きがないので、IME は何もしない(アプリに渡す)。
+/// Ctrl だけのものは、音声入力を呼び出すキーのことがあるので、サーバーに聞く。
 fn with_modifiers(key: Key, modifiers: Modifiers) -> Option<KeyEvent> {
-    let passed = matches!(key, Key::Henkan | Key::Muhenkan) && (modifiers.ctrl || modifiers.alt);
+    let passed = matches!(key, Key::Henkan | Key::Muhenkan)
+        && (modifiers.alt || (modifiers.ctrl && modifiers.shift));
     (!passed).then(|| KeyEvent::with(key, modifiers))
 }
 
@@ -167,7 +169,7 @@ mod tests {
     }
 
     #[test]
-    fn henkan_and_muhenkan_are_taken_except_with_ctrl_or_alt() {
+    fn henkan_and_muhenkan_are_taken_except_with_alt_or_ctrl_shift() {
         assert_eq!(to_key(0x1C, 0), Some(Key::Henkan));
         assert_eq!(to_key(0x1D, 0), Some(Key::Muhenkan));
         let with = |ctrl, alt, shift| Modifiers {
@@ -179,7 +181,9 @@ mod tests {
         for key in [Key::Henkan, Key::Muhenkan] {
             assert!(with_modifiers(key, with(false, false, false)).is_some());
             assert!(with_modifiers(key, with(false, false, true)).is_some());
-            assert!(with_modifiers(key, with(true, false, false)).is_none());
+            // 音声入力を呼び出すキーのことがある。使うかは、サーバーが決める
+            assert!(with_modifiers(key, with(true, false, false)).is_some());
+            assert!(with_modifiers(key, with(true, false, true)).is_none());
             assert!(with_modifiers(key, with(false, true, false)).is_none());
         }
         assert!(with_modifiers(Key::Space, with(true, false, false)).is_some());

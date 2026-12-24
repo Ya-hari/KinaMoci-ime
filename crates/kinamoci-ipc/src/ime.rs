@@ -287,6 +287,55 @@ pub struct Output {
     /// DLL は、次のキーが来ないまま、この時間(ミリ秒)がたったら `Correct` を送る。付いていなければ、送らない
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub correct_after_ms: Option<u32>,
+    /// 音声入力の様子(設定 `voice.enabled` がオンで、音声入力をしている間と、終わったときの知らせ)。
+    /// 省かれたら、音声入力をしていない
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub voice: Option<Voice>,
+}
+
+/// 音声入力の様子。DLL は `message` を、文字のそばに出す。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Voice {
+    /// 出す言葉(「聞いています」、マイクが使えない理由など)
+    pub message: String,
+    /// 音声入力が続いているか(文が確定していない間も含む)。`false` なら、終わったあとの知らせだけ
+    #[serde(default)]
+    pub active: bool,
+    /// この時間(ミリ秒)がたったら、`Voice`(`poll`)を送る。省かれたら、送らない
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub poll_after_ms: Option<u32>,
+}
+
+/// `Voice` で、すること。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VoiceAction {
+    /// 設定がオンかを聞くだけ(メニューに項目を出すか)
+    Query,
+    /// 始める。続いていれば、話し終わりにする(呼び出すキーと同じ)
+    Toggle,
+    /// ここまでの文を聞く
+    Poll,
+}
+
+/// `Voice` の引数。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VoiceParams {
+    pub session: u64,
+    pub action: VoiceAction,
+    /// 学習しない場所(パスワード欄など)か。`true` なら、始めない
+    #[serde(default)]
+    pub no_learning: bool,
+}
+
+/// `Voice` の結果。
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct VoiceResult {
+    /// 設定で、音声入力がオンか
+    pub enabled: bool,
+    /// 画面に出す内容(`Query` では省く)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output: Option<Output>,
 }
 
 /// `Correct` の結果。
@@ -354,6 +403,8 @@ pub enum Request {
     AcceptSuggestion(SuggestionParams),
     /// 少し遅れて出る補正を受け取る(待たない。できていなければ、`retry_after_ms` が返る)
     Correct(SessionParams),
+    /// 音声入力(待たない)。`docs/voice-input.md`
+    Voice(VoiceParams),
 }
 
 impl Request {
@@ -369,6 +420,7 @@ impl Request {
             Request::Review(_) => "Review",
             Request::AcceptSuggestion(_) => "AcceptSuggestion",
             Request::Correct(_) => "Correct",
+            Request::Voice(_) => "Voice",
         }
     }
 
@@ -384,6 +436,7 @@ impl Request {
             | Request::Correct(p) => serde_json::to_value(p),
             Request::TestKey(p) | Request::SendKey(p) => serde_json::to_value(p),
             Request::AcceptSuggestion(p) => serde_json::to_value(p),
+            Request::Voice(p) => serde_json::to_value(p),
         }
         .expect("JSON にできる");
         RequestMessage {
@@ -418,6 +471,7 @@ impl Request {
             "Review" => parse(method, params).map(Request::Review),
             "AcceptSuggestion" => parse(method, params).map(Request::AcceptSuggestion),
             "Correct" => parse(method, params).map(Request::Correct),
+            "Voice" => parse(method, params).map(Request::Voice),
             other => Err(ErrorBody::new(
                 ErrorCode::UnknownMethod,
                 format!("知らない method です: {other}"),
@@ -554,6 +608,20 @@ impl<T: Read + Write> ImeClient<T> {
     /// 少し遅れて出る補正を受け取る。答えに `correct_after_ms` が付いたサーバーにだけ送る。
     pub fn correct(&mut self, session: u64) -> Result<CorrectResult, ClientError> {
         self.call_typed(&Request::Correct(SessionParams { session }))
+    }
+
+    /// 音声入力。古いサーバーは、知らない method のエラーを返す。
+    pub fn voice(
+        &mut self,
+        session: u64,
+        action: VoiceAction,
+        no_learning: bool,
+    ) -> Result<VoiceResult, ClientError> {
+        self.call_typed(&Request::Voice(VoiceParams {
+            session,
+            action,
+            no_learning,
+        }))
     }
 }
 
@@ -779,6 +847,7 @@ mod tests {
             watch_backspace: false,
             review_after_ms: None,
             correct_after_ms: None,
+            voice: None,
         };
         let value = serde_json::to_value(&output).unwrap();
         assert_eq!(
@@ -799,6 +868,35 @@ mod tests {
             serde_json::to_value(Notice::EngineNotReady).unwrap(),
             "engine_not_ready"
         );
+    }
+
+    #[test]
+    fn voice_has_the_documented_shape() {
+        let request = Request::Voice(VoiceParams {
+            session: 3,
+            action: VoiceAction::Toggle,
+            no_learning: true,
+        });
+        let message = request.to_message(1);
+        assert_eq!(message.method, "Voice");
+        assert_eq!(
+            message.params,
+            json!({"session": 3, "action": "toggle", "no_learning": true})
+        );
+        assert_eq!(Request::from_message(&message).unwrap(), request);
+        let value = json!({"enabled": true, "output": {"consumed": true, "committed": null,
+            "preedit": null, "notice": null, "mode": null, "candidates": null,
+            "voice": {"message": "聞いています", "active": true, "poll_after_ms": 100}}});
+        let result: VoiceResult = serde_json::from_value(value.clone()).unwrap();
+        assert_eq!(
+            result.output.as_ref().unwrap().voice,
+            Some(Voice {
+                message: "聞いています".into(),
+                active: true,
+                poll_after_ms: Some(100),
+            })
+        );
+        assert_eq!(serde_json::to_value(result).unwrap(), value);
     }
 
     #[test]

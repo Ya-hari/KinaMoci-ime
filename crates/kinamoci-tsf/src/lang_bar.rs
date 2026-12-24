@@ -176,9 +176,10 @@ impl ITfLangBarItemButton_Impl for ModeButton_Impl {
             if click == TF_LBI_CLK_LEFT {
                 service.toggle_mode();
             } else if click == TF_LBI_CLK_RIGHT {
-                match mode_menu::show(at, self.mode.get()) {
+                match mode_menu::show(at, self.mode.get(), service.voice_state()) {
                     Some(Command::Hiragana) => service.choose_mode(Mode::Hiragana),
                     Some(Command::Direct) => service.choose_mode(Mode::Direct),
+                    Some(Command::Voice) => service.toggle_voice(),
                     Some(command) => mode_menu::open(command),
                     None => {}
                 }

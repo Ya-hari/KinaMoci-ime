@@ -50,6 +50,8 @@ struct World {
     reviews: VecDeque<Value>,
     /// `Correct` の答え(なければ、空)
     corrections: VecDeque<Value>,
+    /// `Voice` の答え(なければ、設定がオフ)
+    voices: VecDeque<Value>,
 }
 
 type Shared = Rc<RefCell<World>>;
@@ -74,6 +76,7 @@ fn new_world() -> Shared {
         errors: Vec::new(),
         reviews: VecDeque::new(),
         corrections: VecDeque::new(),
+        voices: VecDeque::new(),
     }))
 }
 
@@ -117,6 +120,10 @@ impl Write for FakeStream {
                 .reviews
                 .pop_front()
                 .unwrap_or_else(|| json!({"marks": [], "text": ""})),
+            "Voice" => world
+                .voices
+                .pop_front()
+                .unwrap_or_else(|| json!({"enabled": false})),
             "Correct" => world.corrections.pop_front().unwrap_or_else(|| json!({})),
             "SendKey" | "Commit" | "AcceptSuggestion" => world
                 .outputs
@@ -601,6 +608,7 @@ fn unknown_notices_are_dropped() {
         watch_backspace: false,
         review_after_ms: None,
         correct_after_ms: None,
+        voice: None,
     });
     assert_eq!(out.notice, None);
     let out = from_ipc_output(ime::Output {
@@ -614,6 +622,7 @@ fn unknown_notices_are_dropped() {
         watch_backspace: false,
         review_after_ms: None,
         correct_after_ms: None,
+        voice: None,
     });
     assert_eq!(out.notice, Some(Notice::EngineNotReady));
 }
@@ -2098,4 +2107,122 @@ fn failing_to_get_a_correction_keeps_the_text() {
     world.borrow_mut().mode = Behavior::Hang;
     assert_eq!(b.correct(), Corrected::Nothing);
     assert!(!b.is_remote() && b.is_composing());
+}
+
+// ---- 音声入力 ------------------------------------------------------------------
+
+fn ctrl_henkan() -> KeyEvent {
+    KeyEvent::with(
+        Key::Henkan,
+        Modifiers {
+            ctrl: true,
+            ..Modifiers::default()
+        },
+    )
+}
+
+/// 音声入力の答え。`text` が空なら、まだ文がない。
+fn voice_out(text: &str, message: &str, active: bool) -> Value {
+    let mut out = if text.is_empty() {
+        json!({"consumed": true, "committed": null, "preedit": null})
+    } else {
+        preedit_out(text, "input")
+    };
+    out["voice"] = json!({"message": message, "active": active});
+    if active {
+        out["voice"]["poll_after_ms"] = json!(100);
+    }
+    out
+}
+
+/// 呼び出すキーを押して、聞いている状態。
+fn dictating(world: &Shared) -> Backend<FakeConnector> {
+    let mut b = backend(world);
+    world
+        .borrow_mut()
+        .outputs
+        .push_back(voice_out("", "準備中です", true));
+    assert!(b.test_key(&ctrl_henkan()));
+    assert!(b.send_key(&ctrl_henkan()).consumed);
+    assert!(b.is_dictating());
+    b
+}
+
+fn polled(world: &Shared, out: Value) {
+    let answer = json!({"enabled": true, "output": out});
+    world.borrow_mut().voices.push_back(answer);
+}
+
+#[test]
+fn the_voice_key_is_left_to_the_app_without_a_server() {
+    let world = new_world();
+    world.borrow_mut().reachable = false;
+    let mut b = backend(&world);
+    assert!(!b.test_key(&ctrl_henkan()));
+    b.send_key(&key('a'));
+    assert!(b.is_composing() && !b.test_key(&ctrl_henkan()));
+    assert!(!b.voice_enabled());
+}
+
+#[test]
+fn the_draft_is_shown_only_when_something_changed() {
+    let world = new_world();
+    let mut b = dictating(&world);
+    // 文がなくても、入力中として扱う(フォーカスが外れたら、やめる)
+    assert!(b.is_composing());
+    polled(&world, voice_out("", "聞いています", true));
+    assert!(b.poll_voice().unwrap().preedit.is_none());
+    assert_eq!(b.voice().unwrap().message, "聞いています");
+    polled(&world, voice_out("", "聞いています", true));
+    assert_eq!(b.poll_voice(), None);
+    polled(&world, voice_out("今日は", "聞いています", true));
+    assert_eq!(b.poll_voice().unwrap().preedit.unwrap().text, "今日は");
+    // 確定すると、終わる
+    polled(&world, json!({"consumed": true, "committed": "今日は。"}));
+    assert_eq!(
+        b.poll_voice().unwrap().committed.as_deref(),
+        Some("今日は。")
+    );
+    assert!(!b.is_composing() && b.voice().is_none());
+    assert_eq!(b.poll_voice(), None);
+}
+
+#[test]
+fn resetting_tells_the_server_to_stop_listening() {
+    let world = new_world();
+    let mut b = dictating(&world);
+    b.reset();
+    assert!(!b.is_composing());
+    assert_eq!(calls(&world).last().unwrap(), "Reset");
+}
+
+#[test]
+fn losing_the_server_keeps_the_spoken_text() {
+    let world = new_world();
+    let mut b = dictating(&world);
+    polled(&world, voice_out("今日は", "聞いています", true));
+    b.poll_voice();
+    world.borrow_mut().mode = Behavior::Hang;
+    assert_eq!(b.poll_voice(), None);
+    assert!(!b.is_remote() && !b.is_dictating() && b.is_composing());
+    let out = b.send_key(&KeyEvent::new(Key::Enter));
+    assert_eq!(out.committed.as_deref(), Some("今日は"));
+}
+
+#[test]
+fn the_menu_asks_the_server_and_an_old_server_has_no_voice_input() {
+    let world = new_world();
+    let mut b = backend(&world);
+    assert!(!b.voice_enabled());
+    fail_next(&world, "Voice", "unknown_method");
+    assert!(!b.voice_enabled() && b.is_remote());
+    world
+        .borrow_mut()
+        .voices
+        .push_back(json!({"enabled": true}));
+    assert!(b.voice_enabled());
+    polled(&world, voice_out("", "使えません", false));
+    assert!(b.toggle_voice(true).unwrap().consumed);
+    // 終わったあとの知らせだけ
+    assert!(b.voice().is_some() && !b.is_dictating() && !b.is_composing());
 }

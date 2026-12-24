@@ -69,7 +69,7 @@ impl Launch {
         }
     }
 
-    fn installed(&self) -> bool {
+    pub(crate) fn installed(&self) -> bool {
         self.program.is_file() && self.needs.iter().all(|f| f.is_file())
     }
 }

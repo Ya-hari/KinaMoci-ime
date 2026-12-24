@@ -19,6 +19,8 @@ pub enum Use {
     Review,
     /// 少し遅れて出る補正
     Correct,
+    /// 音声入力の、ここまでの文
+    Voice,
 }
 
 struct Armed {

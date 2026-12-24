@@ -67,6 +67,28 @@ pub fn shows_reading(text: &str, reading: &str) -> bool {
     !reading.is_empty() && text != reading && !latin && !text.chars().all(is_kana)
 }
 
+/// 知らせの 1 行の、文字の数の上限(窓の幅の上限に、大きい文字でも収まる数)。
+const NOTICE_WIDTH: usize = 26;
+
+/// 知らせを、窓に収まる行に分ける。文の終わりで分け、それでも長ければ、読点・かっこの後ろか、上限の所で分ける。
+pub fn notice_lines(text: &str) -> Vec<String> {
+    let mut lines = Vec::new();
+    for sentence in text.split_inclusive('。') {
+        let mut rest: Vec<char> = sentence.chars().collect();
+        while rest.len() > NOTICE_WIDTH {
+            let at = rest[..NOTICE_WIDTH]
+                .iter()
+                .rposition(|c| matches!(c, '、' | '」' | '→'))
+                .map_or(NOTICE_WIDTH, |i| i + 1);
+            let tail = rest.split_off(at);
+            lines.push(rest.iter().collect());
+            rest = tail;
+        }
+        lines.push(rest.iter().collect());
+    }
+    lines
+}
+
 /// 学習を消すキーの説明。
 pub const FORGET_NOTE: &str = "Ctrl+Delete で学習を消す";
 
@@ -131,7 +153,6 @@ pub fn lines(items: &[String], selected: Option<usize>, style: Style, page_size:
         Style::Notice | Style::Mode => Lines {
             rows: items
                 .iter()
-                .take(1)
                 .map(|item| Row {
                     number: None,
                     text: item.clone(),
@@ -429,13 +450,26 @@ mod tests {
     }
 
     #[test]
-    fn a_notice_is_one_plain_row() {
-        let items = vec!["準備中です".to_string(), "余計".to_string()];
-        let shown = lines(&items, None, Style::Notice, 9);
+    fn a_notice_has_plain_rows() {
+        let shown = lines(&notice_lines("準備中です"), None, Style::Notice, 9);
         assert_eq!(shown.rows.len(), 1);
         assert_eq!(shown.rows[0].text, "準備中です");
         assert!(shown.rows[0].number.is_none() && shown.rows[0].hint.is_none());
         assert!(shown.selected.is_none() && shown.footer.is_none());
+    }
+
+    #[test]
+    fn a_long_notice_is_split_without_losing_anything() {
+        let text = "Windows の設定で、マイクが許可されていません。Windows の「設定」→「プライバシーとセキュリティ」→「マイク」で、「デスクトップ アプリにマイクへのアクセスを許可する」をオンにしてください";
+        let shown = notice_lines(text);
+        assert_eq!(shown.concat(), text);
+        assert!(
+            shown
+                .iter()
+                .all(|l| (1..=NOTICE_WIDTH).contains(&l.chars().count()))
+        );
+        assert_eq!(shown[0], "Windows の設定で、");
+        assert_eq!(shown[1], "マイクが許可されていません。");
     }
 
     #[test]

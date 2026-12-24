@@ -22,6 +22,14 @@ fn default_zenz_exe() -> std::path::PathBuf {
         .with_file_name(format!("kinamoci-zenz{}", std::env::consts::EXE_SUFFIX))
 }
 
+/// 音声入力のプログラムの場所(サーバーの隣)。
+#[cfg(any(windows, unix))]
+fn default_voice_exe() -> std::path::PathBuf {
+    std::env::current_exe()
+        .unwrap_or_default()
+        .with_file_name(format!("kinamoci-voice{}", std::env::consts::EXE_SUFFIX))
+}
+
 #[cfg(any(windows, unix))]
 fn default_data_dir() -> std::path::PathBuf {
     let exe_dir = std::env::current_exe()
@@ -271,6 +279,17 @@ fn main() {
         .map(std::path::PathBuf::from)
         .unwrap_or_else(default_zenz_exe);
     state.configure_zenz(kinamoci_server::zenz::Launch::new(zenz_exe, &zenz_model));
+    let voice_model = value_of("--voice-model")
+        .map(std::path::PathBuf::from)
+        .or_else(|| kinamoci_ipc::settings::data_dir().map(|d| d.join("voice-model")));
+    if let Some(model) = voice_model {
+        let exe = value_of("--voice-exe")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(default_voice_exe);
+        state
+            .voice()
+            .configure(kinamoci_server::voice::launch(exe, &model));
+    }
     state.start_engine_loading(data_dir);
     if let Some(path) = value_of("--user-dictionary")
         .map(std::path::PathBuf::from)

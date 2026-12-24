@@ -187,6 +187,43 @@ result: { "retry_after_ms": 30 }     // まだ。この時間がたったら、�
 - 補正を頼んだときの `review_after_ms` は 300 にする(知らせの印が出てから文字が変わるのを、避けるため)
 - DLL は、タイマーから `Correct` を送り、キーの処理の外なので、編集を後回しにされてもよい形(`TF_ES_ASYNCDONTCARE`)で書く。後回しの間にキーが来たら、書かない(そのキーの答えが全体を書き直す)
 
+### `Voice`
+
+音声入力([voice-input.md](voice-input.md))。サーバーは**待たずに**答える。
+
+```text
+params: { "session": 1, "action": "poll", "no_learning": false }
+        // action: "query"(設定がオンかを聞くだけ)| "toggle"(始める。続いていれば話し終わり)| "poll"(ここまでの文を聞く)
+result: { "enabled": true, "output": <SendKey と同じ形> }   // query と、設定がオフのときの toggle では、output を省く
+```
+
+音声入力の間と、終わったあとの知らせがあるとき、`SendKey`・`Voice` の答えに `voice` が付く。
+
+```text
+"voice": {
+  "message": "聞いています",   // 文字のそばに出す言葉。マイクが使えない理由も、ここに入る
+  "active": true,             // 続いているか(文が確定していない間も含む)。false なら、知らせだけ
+  "poll_after_ms": 100        // 付いていれば、この時間がたったら Voice(poll)を送る
+}
+```
+
+- 呼び出すキー(設定 `voice.key`)の判断は、サーバーがする。DLL は、Ctrl+変換・Ctrl+無変換を、いつもサーバーに聞き、使わなければアプリに渡す
+- 文は `preedit`(`input`)で返る。DLL は、続いている間は、文がなくても入力中として扱う(フォーカスが外れたら `Reset`)
+- 音声入力の間のキー:
+
+| キー | 動き |
+|---|---|
+| 呼び出すキー | 話し終わり。文が確定を待っているときは、確定して、もう一度始める |
+| Enter | 話し終わりにして、最後の言葉まで文にしてから確定する。もう一度押すと、待たずに確定する |
+| Esc | 取り消し |
+| Backspace | 聞くのをやめて、最後の 1 文字を消す |
+| 文字、入力モードの切り替え | ここまでの文を確定して、ふつうのキーとして処理する |
+| ほか(Space、矢印、ショートカットなど) | 文が出ていれば、受け取って何もしない。まだ出ていなければ、アプリに渡す(Space は受け取る) |
+
+- `Reset`・`DeleteSession`・切断で、録音をやめる。音声入力は、全部のアプリを合わせて 1 つだけで、新しく始めると、前のものは、そこまでの文で終わる
+- `no_learning` が `true` の所(パスワード欄、ブラウザーのプライベートの窓)では、始めない
+- DLL は、`poll` のたびに、始めた入力欄にフォーカスがあり、アプリの窓が手前にあるかを確かめる。違えば `Reset` を送る
+
 ### これから足すもの(予約。protocol は上げない)
 
 - 入力モードの種類を増やすこと(全角英数・カタカナなど)
@@ -264,7 +301,7 @@ Windows の仮想キーコードには、依存しない形で送る(DLL が、`
 
 - `no_learning`(`SendKey` で、省略すると `false`)は、学習しない場所(パスワード欄など)で `true`。その間に確定したものは覚えない(覚えた並びは、使う)
 - `modifiers` は、`ctrl`・`alt`・`shift`・`keypad`(テンキーの数字・記号)(どれも、省略すると `false`)。`char` に Shift は反映済みなので、`shift` が意味を持つのは、Shift+Space(前の候補)などだけ
-- **送らないキー**: Shift・Ctrl・Alt・CapsLock などの単独のキー(DLL が、そのままアプリに渡す)。半角/全角キーは `toggle_mode`(日本語キーボードの `VK_OEM_AUTO`・`VK_OEM_ENLW` と、Alt+`VK_KANJI` は、TSF の予約キーで受け取る。修飾なしの `VK_KANJI` は、ふつうのキーとして受け取る)。カタカナひらがなキー(`VK_DBE_HIRAGANA` 0xF2。Shift つきと、`VK_DBE_KATAKANA` 0xF1 も)と `VK_IME_ON`(0x16)は日本語をオン、英数キー(`VK_DBE_ALPHANUMERIC` 0xF0。Shift つきは CapsLock なので予約しない)と `VK_IME_OFF`(0x1A)は英語にする。どれも予約キーで受け取り、DLL が、いまのモードと違うときだけ `toggle_mode` を送る(同じなら、受け取って何もしない。入力中の文字もそのまま)。比べる前に、サーバーにつなぐ(つなぐ前のモードは組み込みの一覧によるため)。変換(`VK_CONVERT` 0x1C)・無変換(`VK_NONCONVERT` 0x1D)は、ふつうのキーとして届くので、`henkan`・`muhenkan` で送る(変換は、Windows がもう予約していて、予約キーにはできない)。Ctrl・Alt つきの変換・無変換は送らない(アプリに渡す)。そのほかの IME 用のキーは、まだ送らない(DLL が、何もしない)。サーバーは、知らない `kind` を `other` として扱う(新しい DLL が、古いサーバーにつないでも、エラーにならない)
+- **送らないキー**: Shift・Ctrl・Alt・CapsLock などの単独のキー(DLL が、そのままアプリに渡す)。半角/全角キーは `toggle_mode`(日本語キーボードの `VK_OEM_AUTO`・`VK_OEM_ENLW` と、Alt+`VK_KANJI` は、TSF の予約キーで受け取る。修飾なしの `VK_KANJI` は、ふつうのキーとして受け取る)。カタカナひらがなキー(`VK_DBE_HIRAGANA` 0xF2。Shift つきと、`VK_DBE_KATAKANA` 0xF1 も)と `VK_IME_ON`(0x16)は日本語をオン、英数キー(`VK_DBE_ALPHANUMERIC` 0xF0。Shift つきは CapsLock なので予約しない)と `VK_IME_OFF`(0x1A)は英語にする。どれも予約キーで受け取り、DLL が、いまのモードと違うときだけ `toggle_mode` を送る(同じなら、受け取って何もしない。入力中の文字もそのまま)。比べる前に、サーバーにつなぐ(つなぐ前のモードは組み込みの一覧によるため)。変換(`VK_CONVERT` 0x1C)・無変換(`VK_NONCONVERT` 0x1D)は、ふつうのキーとして届くので、`henkan`・`muhenkan` で送る(変換は、Windows がもう予約していて、予約キーにはできない)。Ctrl だけを付けた変換・無変換も送る(音声入力を呼び出すキーのことがあるため。使わなければ、アプリに渡す)。Alt・Ctrl+Shift つきは送らない(アプリに渡す)。そのほかの IME 用のキーは、まだ送らない(DLL が、何もしない)。サーバーは、知らない `kind` を `other` として扱う(新しい DLL が、古いサーバーにつないでも、エラーにならない)
 
 ## Session の動き
 
