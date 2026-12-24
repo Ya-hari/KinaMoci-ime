@@ -83,11 +83,19 @@ experiments/zenz-train/to_gguf.sh work/zenz-train/base base                    #
 experiments/zenz-train/to_gguf.sh work/zenz-train/runs/<回>/export/step-NNNNNNN <名前>
 ```
 
-測る(zenz-form。[experiments/zenz-form/README.md](../zenz-form/README.md)):
+測る(zenz-form。[experiments/zenz-form/README.md](../zenz-form/README.md))。VM でビルドするときは、clang 用のヘッダーが入っていないので、gcc のヘッダーを bindgen に渡します(cmake は venv のもの):
+
+```sh
+cd experiments/zenz-form
+PATH=$HOME/src/KinaMoci/work/zenz-train/venv/bin:$PATH LIBCLANG_PATH=/usr/lib/llvm-21/lib \
+  BINDGEN_EXTRA_CLANG_ARGS="-I/usr/lib/gcc/x86_64-linux-gnu/15/include" \
+  cargo build --release --bin form-bench --bin kinamoci-zenz   # VM で約 1 分 40 秒
+cd ../..
+```
 
 ```sh
 B=experiments/zenz-form/target/release/form-bench
-C="--dict build/base-mozc.kmdic --dict build/sudachi.kmdic --connection build/mozc.kmcon --lm build/lm.kmlm"
+C="--dict build/base-mozc.kmdic --dict build/sudachi.kmdic --connection build/mozc.kmcon --lm work/lm-size/lm/L4.kmlm"   # VM の場所。PC では work/lm/L4.kmlm
 M=work/zenz-train/gguf/<名前>-Q5_K_M.gguf
 $B work/eval-private/my.tsv $C --zenz $M --form child --quality                      # my.tsv の 1 位
 $B work/corpus/wiki/eval/wiki-test.tsv $C --zenz $M --form child --quality --every 2  # Wikipedia の test 1000 問
