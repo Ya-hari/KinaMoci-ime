@@ -5,20 +5,26 @@
 
 # KinaMoci
 
-KinaMoci-IME(きなもち)は、Windows の日本語入力(IME)です。「急いで打っても、ちゃんとした文になる」を目指しています。Rust で一から書いていて、変換エンジンも自作です(Mozc のフォークではありません)。無料で、ソースはすべて公開しています。
+KinaMoci-IME(きなもち)は、Windows と Linux(fcitx5・実験的)の日本語入力(IME)です。「急いで打っても、ちゃんとした文になる」を目指しています。Rust で一から書いていて、変換エンジンも自作です(Mozc のフォークではありません)。無料で、ソースはすべて公開しています。
 
 公式サイト: <https://kinamoci.skyia.jp>
 
 ## English
 
-KinaMoci (KinaMoci-IME) is a free, open-source Japanese input method (IME) for Windows, written from scratch in Rust (it is not a fork of Mozc). Its goal is that your text comes out right even when you type in a hurry: it fixes common typos, keeps English words typed in romaji as English, and learns the words you choose. Conversion runs entirely on your PC, and what you type is never sent anywhere.
+KinaMoci (KinaMoci-IME) is a free, open-source Japanese input method (IME) for Windows, with experimental support for Linux (fcitx5), written from scratch in Rust (it is not a fork of Mozc). Its goal is that your text comes out right even when you type in a hurry: it fixes common typos, keeps English words typed in romaji as English, and learns the words you choose. Conversion runs entirely on your PC, and what you type is never sent anywhere.
 
-- **Download:** `KinaMoci-<version>-setup.exe` from the [latest release](https://github.com/Ya-hari/KinaMoci-ime/releases/latest) (the installer is available in Japanese and English)
-- **Requirements:** 64-bit (x64) Windows 10 or 11, with Microsoft IME in the Japanese language list
+- **Download:** from the [latest release](https://github.com/Ya-hari/KinaMoci-ime/releases/latest)
+  - Windows: `KinaMoci-<version>-setup.exe` (the installer is available in Japanese and English)
+  - Linux (experimental): `kinamoci-<version>-linux-x86_64.tar.zst`, version 0.6.1 or later. Extract it and run `./install.sh`; see [packaging/linux/README.md](packaging/linux/README.md) (in Japanese)
+- **Requirements:**
+  - Windows: 64-bit (x64) Windows 10 or 11, with Microsoft IME in the Japanese language list
+  - Linux: an x86_64 PC with fcitx5. The prebuilt add-on needs glibc 2.38 or later (for example Debian 13, Ubuntu 24.04 or later, Fedora 45, Arch Linux, openSUSE Tumbleweed)
 - **Status:** in development (0.x). The files are not code-signed yet; see the [code signing policy](#コード署名の方針-code-signing-policy) below
 - **Privacy:** [PRIVACY.md](PRIVACY.md) (in Japanese)
 
 ## ダウンロードと入れ方
+
+### Windows
 
 1. [最新のリリース](https://github.com/Ya-hari/KinaMoci-ime/releases/latest)から `KinaMoci-<版>-setup.exe` をダウンロードします(公式サイトのボタンからも同じものを取得できます)
 2. `setup.exe` を開きます。管理者の確認が出たら「はい」を選びます
@@ -30,6 +36,19 @@ KinaMoci (KinaMoci-IME) is a free, open-source Japanese input method (IME) for W
 - **解除:** 「設定 > アプリ > インストールされているアプリ」で、KinaMoci の「アンインストール」
 
 zip 版、ハッシュの確かめ方、更新と解除の詳しいことは [docs/install.md](docs/install.md) にあります。
+
+### Linux(fcitx5・実験的)
+
+1. [最新のリリース](https://github.com/Ya-hari/KinaMoci-ime/releases/latest)から `kinamoci-<版>-linux-x86_64.tar.zst` をダウンロードして、展開します(`tar --zstd -xf …`)
+2. 展開したフォルダで `./install.sh` を動かします。`~/.local` に入り、sudo は要りません
+3. `install.sh` が最後に表示する環境変数の行(`FCITX_ADDON_DIRS=…`)を、ログインのときの環境変数に書き写して、ログインし直します
+4. `fcitx5-configtool` で、入力メソッドの一覧に **KinaMoci** を足します
+
+- **必要なもの:** x86_64 の PC と fcitx5。作り済みのアドオンには glibc 2.38 以上が要ります。Debian 13、Ubuntu 24.04・26.04、Fedora 45、Arch Linux、openSUSE Tumbleweed で、fcitx5 が読み込めることを確かめています(コンテナの中で。デスクトップで文字を打つところまでは、まだ確かめていません)。Debian 12・Ubuntu 22.04 では使えないので、ソースからビルドしてください
+- **版:** 0.6.1 以降を使ってください。0.6.0 の Linux 版には、入れるスクリプトが入っていません
+- **解除:** `~/.local/share/kinamoci/uninstall.sh`
+
+更新のしかたや、うまく動かないときのことは [packaging/linux/README.md](packaging/linux/README.md)(配布物の中の `README-linux.md`)にあります。
 
 ## できること
 
@@ -58,7 +77,7 @@ zip 版、ハッシュの確かめ方、更新と解除の詳しいことは [do
 
 ## いまの段階
 
-開発中です(0.x)。対象は Windows の 64 ビットのアプリです。Linux は、1.0.0 の前から「実験的」として受け入れる予定です(ROADMAP の「Linux(実験的)」)。
+開発中です(0.x)。対象は、Windows の 64 ビットのアプリと、Linux の fcitx5 です。Linux は 0.6.0 からの「実験的」な対応で、1.0.0 の条件には入れません。動かないことや、途中で変わることがあります(ROADMAP の「Linux(実験的)」)。
 
 ## 名前
 
@@ -78,10 +97,12 @@ zip 版、ハッシュの確かめ方、更新と解除の詳しいことは [do
 | [`kinamoci-cli`](crates/kinamoci-cli) | ターミナルで試す CLI(`kinamoci` コマンド) |
 | [`kinamoci-eval`](crates/kinamoci-eval) | 変換の正解率を測る評価ツール |
 | [`kinamoci-corpus`](crates/kinamoci-corpus) | Wikipedia などから、コーパス・評価セット・n-gram を作るツール |
-| [`kinamoci-ipc`](crates/kinamoci-ipc) | 設定ファイルと、プロセス間の通信(名前付きパイプ)の型とクライアント |
+| [`kinamoci-ipc`](crates/kinamoci-ipc) | 設定ファイルと、プロセス間の通信(Windows は名前付きパイプ、Linux は Unix ドメインソケット)の型とクライアント |
 | [`kinamoci-server`](crates/kinamoci-server) | 変換エンジンを持つ別プロセス。状態の表示と停止の `kinamoci-ctl` も入る |
 | [`kinamoci-tsf`](crates/kinamoci-tsf) | Windows の入力メソッド(TSF の DLL) |
 | [`kinamoci-settings`](crates/kinamoci-settings) | 設定画面(GPUI) |
+
+Linux の入力メソッド(fcitx5 のアドオン、C++)は [`frontends/fcitx5/`](frontends/fcitx5) にあります。
 
 `data/` には、リポジトリに入れる小さいデータ(ローマ字表、品詞の対応表、テスト用の辞書、評価用のテストセット)を置きます。
 辞書の元データや生成した辞書は大きいのでリポジトリに入れず、`work/` と `build/` に置きます(どちらも `.gitignore` で除外)。
@@ -158,6 +179,10 @@ scripts\windows\uninstall.ps1    # 登録を消す
 ```
 
 登録しても、既定の入力方式は変わりません。Win+Space で「日本語 - KinaMoci」に切り替えます。詳しくは [docs/windows.md](docs/windows.md) です。
+
+## Linux で使う(開発版)
+
+配布版の入れ方は、上の「ダウンロードと入れ方」です。ソースから作って入れる手順(`scripts/linux/install.sh`)と、Arch 系で使える `packaging/arch/PKGBUILD` は、[docs/linux.md](docs/linux.md) にあります。
 
 ## 評価
 
