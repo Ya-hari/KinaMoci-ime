@@ -32,7 +32,7 @@ export interface Release {
 }
 
 export interface SiteData {
-  /** setup.exe と zip の、累計のダウンロード数 */
+  /** setup.exe、zip、Linux 版の、累計のダウンロード数 */
   downloads: number
   releases: Release[]
 }
@@ -51,15 +51,30 @@ export interface GitHubRelease {
   assets: { name: string; size: number; download_count: number; browser_download_url: string }[]
 }
 
-/** ファイルの形式と OS の組。path は、短い URL の最後の部分 */
-const FORMATS: { pattern: RegExp; platform: Platform; format: string; path?: string }[] = [
+/**
+ * ファイルの形式と OS の組。path は、短い URL の最後の部分。
+ * since は、その版より前のものを出さない(0.6.0 の Linux 版には、入れるスクリプトが入っていなかった)
+ */
+const FORMATS: { pattern: RegExp; platform: Platform; format: string; path?: string; since?: string }[] = [
   { pattern: /-setup\.exe$/i, platform: 'windows', format: '.exe', path: 'windows' },
   { pattern: /-windows-[^/]*\.zip$/i, platform: 'windows', format: '.zip', path: 'windows-zip' },
+  { pattern: /-linux-x86_64\.tar\.zst$/i, platform: 'linux', format: '.tar.zst', path: 'linux', since: '0.6.1' },
   { pattern: /\.dmg$/i, platform: 'macos', format: '.dmg' },
   { pattern: /\.deb$/i, platform: 'linux', format: '.deb' },
   { pattern: /\.rpm$/i, platform: 'linux', format: '.rpm' },
   { pattern: /\.AppImage$/i, platform: 'linux', format: 'AppImage' },
 ]
+
+/** a が b より前の版か(0.6.0 < 0.6.1。先行版の印は見ない) */
+function olderThan(a: string, b: string): boolean {
+  const parts = (version: string) => version.split(/[-+]/)[0]!.split('.').map(Number)
+  const [x, y] = [parts(a), parts(b)]
+  for (let i = 0; i < 3; i++) if (x[i]! !== y[i]!) return x[i]! < y[i]!
+  return false
+}
+
+/** その版で出すファイルの形式 */
+const formatsFor = (version: string) => FORMATS.filter(({ since }) => since === undefined || !olderThan(version, since))
 
 /** KinaMoci 本体のリリースか(辞書や言語モデルだけのリリースは、タグが v<数字> で始まらない) */
 export function isAppRelease(release: GitHubRelease): boolean {
@@ -70,7 +85,7 @@ export function countDownloads(releases: readonly GitHubRelease[]): number {
   return releases
     .filter(isAppRelease)
     .flatMap((release) => release.assets)
-    .filter((asset) => /(-setup\.exe|\.zip)$/i.test(asset.name))
+    .filter((asset) => /(-setup\.exe|\.zip|\.tar\.zst)$/i.test(asset.name))
     .reduce((sum, asset) => sum + asset.download_count, 0)
 }
 
@@ -107,7 +122,7 @@ function toRelease(release: GitHubRelease): Release {
     summary: summarize(tokens),
     html: marked.parser(tokens),
     url: release.html_url,
-    files: FORMATS.flatMap(({ pattern, platform, format, path }) =>
+    files: formatsFor(version).flatMap(({ pattern, platform, format, path }) =>
       release.assets
         .filter(({ name }) => pattern.test(name))
         .map(({ size, browser_download_url }) => ({
@@ -138,7 +153,7 @@ export function buildDownloads(releases: readonly GitHubRelease[]): Downloads {
   return officialReleases(releases).map((release) => ({
     version: release.tag_name.slice(1),
     files: Object.fromEntries(
-      FORMATS.flatMap(({ pattern, path }) => {
+      formatsFor(release.tag_name.slice(1)).flatMap(({ pattern, path }) => {
         const asset = release.assets.find(({ name }) => pattern.test(name))
         return path && asset ? [[path, asset.browser_download_url]] : []
       }),
@@ -147,7 +162,7 @@ export function buildDownloads(releases: readonly GitHubRelease[]): Downloads {
 }
 
 /**
- * /download/windows(最新)か /download/0.5.2/windows の行き先。なければ null。
+ * /download/windows・/download/linux(最新)か /download/0.5.2/windows の行き先。なければ null。
  * 最新は、そのファイルがある版のうちで選ぶ(公開してすぐの、ファイルがまだそろっていない版を避ける)
  */
 export function findDownload(downloads: Downloads, pathname: string): string | null {

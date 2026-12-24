@@ -27,6 +27,36 @@ describe('ダウンロード数', () => {
     expect(countDownloads([release('v0.6.0-alpha.1', { prerelease: true }), release('v0.5.0'), model])).toBe(10)
     expect(countDownloads([release('v0.5.0', { draft: true })])).toBe(0)
   })
+  test('Linux 版も足す', () => {
+    const linux = { name: 'kinamoci-0.6.1-linux-x86_64.tar.zst', size: 1, download_count: 4, browser_download_url: 'x' }
+    const sum = { ...linux, name: `${linux.name}.sha256`, download_count: 50 }
+    const base = release('v0.6.1')
+    expect(countDownloads([{ ...base, assets: [...base.assets, linux, sum] }])).toBe(9)
+  })
+})
+
+describe('Linux 版', () => {
+  const withLinux = (tag: string, published_at: string) => {
+    const base = release(tag, { published_at })
+    const name = `kinamoci-${tag.slice(1)}-linux-x86_64.tar.zst`
+    return { ...base, assets: [...base.assets, { name, size: 1, download_count: 0, browser_download_url: `${tag}/linux` }] }
+  }
+  const all = [withLinux('v0.6.0', '2026-12-23T00:00:00Z'), withLinux('v0.6.1', '2026-12-24T00:00:00Z'), withLinux('v0.10.0', '2027-01-01T00:00:00Z')]
+  test('0.6.1 から出す(0.6.0 のものには、入れるスクリプトがない)', () => {
+    const files = buildSiteData(all).releases.map(({ version, files }) => [version, files.filter((file) => file.platform === 'linux').map(({ url }) => url)])
+    expect(files).toEqual([
+      ['0.10.0', ['/download/0.10.0/linux']],
+      ['0.6.1', ['/download/0.6.1/linux']],
+      ['0.6.0', []],
+    ])
+  })
+  test('短い URL', () => {
+    const downloads = buildDownloads(all)
+    expect(findDownload(downloads, '/download/linux')).toBe('v0.10.0/linux')
+    expect(findDownload(downloads, '/download/0.6.1/linux')).toBe('v0.6.1/linux')
+    expect(findDownload(downloads, '/download/0.6.0/linux')).toBeNull()
+    expect(findDownload(buildDownloads([all[0]!]), '/download/linux')).toBeNull()
+  })
 })
 
 describe('更新情報', () => {
