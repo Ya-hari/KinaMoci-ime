@@ -32,7 +32,7 @@ runs:
     - uses: ./.github/actions/windows-rust-build
       with:
         mode: restore
-    # zenz の補正(既定オフ)。llama.cpp のビルドに要る cmake と libclang は、ランナーに入っている。
+    # zenz の補正。llama.cpp のビルドに要る cmake と libclang は、ランナーに入っている。
     # .cargo/config.toml を読ませるために、このフォルダでビルドする(crates/kinamoci-zenz/README.md)
     - name: kinamoci-zenz をビルドする
       shell: pwsh
@@ -78,6 +78,18 @@ runs:
       run: |
         gh release download "$LM_TAG" --repo "$GITHUB_REPOSITORY" --pattern lm.kmlm --dir build
         echo "$LM_SHA256  build/lm.kmlm" | sha256sum --check --strict -
+    - name: zenz の補正のモデルを取得して、照合する
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        ZENZ_TAG: zenz-v1
+        ZENZ_SHA256: |
+          00c64b3d318045a708d0cad5434faccab10f5481a49e6362864551fd0995fa58  zenz.gguf
+          13d735d0157c36334379b712519517b214897ddb5c92aebf19d4933592fd3531  zenz.gguf.meta.json
+      run: |
+        gh release download "$ZENZ_TAG" --repo "$GITHUB_REPOSITORY" --pattern 'zenz.gguf*' --dir build
+        cd build
+        printf '%s' "$ZENZ_SHA256" | sha256sum --check --strict -
     # 音声入力(既定オフ)の onnxruntime.dll。onnxruntime.yml で作って、専用のリリースに置いたもの(docs/voice-input.md)。
     # 中の Eigen は MPL-2.0 なので、修正を当てたソースを、KinaMoci のリリースにも一緒に付ける
     - name: ONNX Runtime を取得して、照合する

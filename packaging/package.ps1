@@ -7,6 +7,7 @@
 #   gh release download onnxruntime-1.32.0 --dir build\onnxruntime   (音声入力の onnxruntime.dll。docs\voice-input.md)
 #   (build\ に辞書を作る。README の「辞書を作る」)
 #   gh release download lm-v1 --pattern lm.kmlm --dir build   (言語モデル。docs\corpus.md の「配るモデル」)
+#   gh release download zenz-v1 --pattern 'zenz.gguf*' --dir build   (zenz の補正のモデル)
 #   cargo about generate --workspace --locked -o THIRD-PARTY-LICENSES.html packaging/about.hbs
 #   cargo about generate --manifest-path crates/kinamoci-zenz/Cargo.toml -c about.toml --locked -o THIRD-PARTY-LICENSES-zenz.html packaging/about.hbs
 #   packaging\package.ps1 -Version 0.1.0 -ThirdPartyLicenses THIRD-PARTY-LICENSES.html
@@ -55,7 +56,7 @@ foreach ($path in $binaries + (Join-Path $OnnxRuntimeDir 'onnxruntime.dll')) {
 # 版の情報(製品名・版・説明・著作権)が入っていること。コード署名の申し込みで要る
 & (Join-Path $PSScriptRoot 'check-version-info.ps1') -Version $Version -Files $binaries
 
-$data = 'base-mozc.kmdic', 'sudachi.kmdic', 'zipcode.kmdic', 'english.kmdic', 'mozc.kmcon', 'lm.kmlm'
+$data = 'base-mozc.kmdic', 'sudachi.kmdic', 'zipcode.kmdic', 'english.kmdic', 'mozc.kmcon', 'lm.kmlm', 'zenz.gguf', 'zenz.gguf.meta.json'
 foreach ($d in $data) { Add-File (Join-Path $DataDir $d) "data\$d" }
 
 # bin\ と data\ の SHA-256 の一覧。install.ps1 が、入れ直しのとき、260MB の辞書を読み直さずに「同じ内容か」を決めるのに使う
@@ -89,9 +90,11 @@ $previous = [Console]::OutputEncoding
 [Console]::OutputEncoding = New-Object Text.UTF8Encoding $false
 Push-Location (Join-Path $pkg 'data')
 try {
-    $markdown = & $dictool licenses @data --format markdown
+    # zenz.gguf の出典は、隣の zenz.gguf.meta.json から読む
+    $packs = @($data | Where-Object { $_ -notlike '*.meta.json' })
+    $markdown = & $dictool licenses @packs --format markdown
     if ($LASTEXITCODE -ne 0) { throw 'kinamoci-dictool licenses が失敗しました' }
-    & $dictool licenses @data --notices-dir (Join-Path $pkg 'licenses\data') | Out-Null
+    & $dictool licenses @packs --notices-dir (Join-Path $pkg 'licenses\data') | Out-Null
     if ($LASTEXITCODE -ne 0) { throw '同梱する文書を書き出せませんでした' }
 } finally {
     Pop-Location
@@ -99,7 +102,7 @@ try {
 }
 $header = @(
     '# 辞書と言語モデルのライセンス', '',
-    '`data\` の辞書・連接表・言語モデル(lm.kmlm)の出典です。同梱が必要な文書は、`licenses\data\` にあります。', ''
+    '`data\` の辞書・連接表・言語モデル(lm.kmlm)・zenz の補正のモデル(zenz.gguf)の出典です。同梱が必要な文書は、`licenses\data\` にあります。', ''
 )
 [IO.File]::WriteAllLines((Join-Path $pkg 'licenses\DATA-LICENSES.md'), [string[]]($header + $markdown))
 

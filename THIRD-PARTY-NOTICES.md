@@ -17,6 +17,17 @@ KinaMoci のリポジトリと実行ファイルに含まれる、第三者の�
 - ライセンス: Creative Commons 表示-継承 4.0 国際(CC BY-SA 4.0)。<https://creativecommons.org/licenses/by-sa/4.0/deed.ja>
 - 無保証です。条件は、上のライセンスのとおりです
 
+## zenz の補正のモデル(`zenz.gguf`)
+
+**このファイルは、KinaMoci のコード(MIT OR Apache-2.0)とは別のライセンスです。**
+
+- 対象: 配布するパッケージの `data\zenz.gguf`(リポジトリには入っていません)。出典・ライセンス・ハッシュは、隣の `zenz.gguf.meta.json` にもあります
+- 中身: かな漢字変換のモデル zenz-v3.2-xsmall(GGUF、Q5_K_M)
+- 作者・入手先: Keita Miwa(<https://huggingface.co/Miwa-Keita/zenz-v3.2-xsmall-gguf>、42cab8392a3727d1cf80932cf2275b7d523fbb9f)
+- 変更: なし(ファイルの名前だけを変えています)
+- ライセンス: Creative Commons 表示-継承 4.0 国際(CC BY-SA 4.0)。<https://creativecommons.org/licenses/by-sa/4.0/deed.ja>。改変して配るときは、同じライセンスで配る必要があります
+- 無保証です
+
 ## haas-asr(音声入力の前処理とデコード)
 
 - 対象: [crates/kinamoci-voice/src/mel.rs](crates/kinamoci-voice/src/mel.rs) と [crates/kinamoci-voice/src/haas.rs](crates/kinamoci-voice/src/haas.rs)。third-intelligence/haas-asr の `ondevice/common/`・`ondevice/onnx/` の Python のコードをもとに、Rust に書き直し、使わない機能を除いています
