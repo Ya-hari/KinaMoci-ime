@@ -1,6 +1,6 @@
 //! 管理用パイプを話す専用のスレッド。**パイプの呼び出しは、画面のスレッドでは、しない**(`docs/ipc.md`)。
 //!
-//! - 画面からは、`Command` を送る(`Save`: 設定を書く、`SaveLearning`: 学習のオン・オフも書く、`SaveChannel`: 知らせる更新の版を書く、`ClearLearning`: 学習を全部消す、`ClearTypoLog`: 打ち間違いの記録を全部消す、`Restart`: エンジンの再起動、`Quit`: 終わる)
+//! - 画面からは、`Command` を送る(`Save`: 設定を書く、`SaveLearning`: 学習のオン・オフも書く、`SaveChannel`: 知らせる更新の版を書く、`SaveVoice`: 音声入力の設定を書く、`ClearLearning`: 学習を全部消す、`ClearTypoLog`: 打ち間違いの記録を全部消す、`Restart`: エンジンの再起動、`Quit`: 終わる)
 //! - 画面へは、`Event` を、`emit` で返す(画面のスレッドに渡すのは、呼ぶ側)
 //! - `Save` は、200 ミリ秒まとめる(続けて来たら、最後の 1 つだけ書く)。書いたあと、必ず `ReloadSettings` を送る(`docs/settings.md`)
 //! - `GetStatus` は、2 秒ごと。つながっていなければ、そのたびにつなぎ直す。サーバーが止まっていても、設定ファイルは書く
@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 
 use kinamoci_ipc::client::{ClientError, ControlClient};
 use kinamoci_ipc::protocol::{EngineState, Status};
-use kinamoci_ipc::settings::{self, Settings, Warning};
+use kinamoci_ipc::settings::{self, Settings, Voice, Warning};
 use kinamoci_update::Channel;
 use serde_json::Value;
 
@@ -29,6 +29,8 @@ pub enum Command {
     SaveLearning(Settings),
     /// 知らせる更新の版(`update.channel`)を書く(すぐ書く。待っている保存があれば、一緒に書く)
     SaveChannel(Channel),
+    /// 音声入力の設定(`voice`)を書く(すぐ書く。待っている保存があれば、一緒に書く)
+    SaveVoice(Voice),
     /// 学習(覚えた語とつながり)を、サーバーに全部忘れさせる
     ClearLearning,
     /// 打ち間違いの記録を、サーバーに全部消させる
@@ -195,8 +197,12 @@ impl<T: Read + Write> Worker<T> {
         }
     }
 
-    /// 書いて、`ReloadSettings` を送る。`extra` は、`Settings` の保存では書かれない値(まとまり、キー、値)。
-    fn save(&mut self, settings: &Settings, extra: Option<(&str, &str, Value)>) -> SaveOutcome {
+    /// 書いて、`ReloadSettings` を送る。`extra` は、`Settings` の保存では書かれない値(まとまりと、その中のキー・値)。
+    fn save(
+        &mut self,
+        settings: &Settings,
+        extra: Option<(&str, &[(&str, Value)])>,
+    ) -> SaveOutcome {
         let Some(path) = self.settings_path.clone() else {
             return SaveOutcome {
                 note: "保存できませんでした: 設定の場所(APPDATA)が分かりません".into(),
@@ -207,8 +213,8 @@ impl<T: Read + Write> Worker<T> {
         let written = settings::save(&path, settings)
             .map_err(|e| e.to_string())
             .and_then(|()| {
-                extra.map_or(Ok(()), |(section, key, value)| {
-                    write_value(&path, section, key, value).map_err(|e| e.to_string())
+                extra.map_or(Ok(()), |(section, values)| {
+                    write_values(&path, section, values).map_err(|e| e.to_string())
                 })
             });
         if let Err(e) = written {
@@ -318,6 +324,15 @@ impl<T: Read + Write> Worker<T> {
         }
     }
 
+    /// 待っている保存の内容。なければ、ファイルに今ある内容。
+    fn waiting_or_saved(&self, pending: Option<(Settings, Instant)>) -> Settings {
+        match (pending, &self.settings_path) {
+            (Some((settings, _)), _) => settings,
+            (None, Some(path)) => settings::load(path).settings,
+            (None, None) => Settings::default(),
+        }
+    }
+
     /// 命令を受けて、動き続ける(`Quit` か、送り手がいなくなったら、溜まった保存を済ませて終わる)。
     pub fn run(mut self, commands: Receiver<Command>, emit: impl Fn(Event)) {
         let mut pending: Option<(Settings, Instant)> = None;
@@ -347,19 +362,27 @@ impl<T: Read + Write> Worker<T> {
                 Ok(Command::SaveLearning(settings)) => {
                     // 待っている保存の内容は、こちらに含まれている
                     pending = None;
-                    let enabled = settings.learning.enabled.into();
-                    let outcome = self.save(&settings, Some(("learning", "enabled", enabled)));
+                    let enabled = [("enabled", settings.learning.enabled.into())];
+                    let outcome = self.save(&settings, Some(("learning", &enabled)));
                     emit(Event::Saved(outcome));
                     next_poll = Instant::now();
                 }
                 Ok(Command::SaveChannel(channel)) => {
-                    let settings = match (pending.take(), &self.settings_path) {
-                        (Some((settings, _)), _) => settings,
-                        (None, Some(path)) => settings::load(path).settings,
-                        (None, None) => Settings::default(),
-                    };
-                    let extra = ("update", "channel", channel.as_str().into());
-                    let outcome = self.save(&settings, Some(extra));
+                    let settings = self.waiting_or_saved(pending.take());
+                    let values = [("channel", channel.as_str().into())];
+                    let outcome = self.save(&settings, Some(("update", &values)));
+                    emit(Event::Saved(outcome));
+                    next_poll = Instant::now();
+                }
+                Ok(Command::SaveVoice(voice)) => {
+                    let settings = self.waiting_or_saved(pending.take());
+                    let values = [
+                        ("enabled", voice.enabled.into()),
+                        ("key", serde_json::to_value(voice.key).expect("文字列")),
+                        ("clean", voice.clean.into()),
+                        ("mic", voice.mic.into()),
+                    ];
+                    let outcome = self.save(&settings, Some(("voice", &values)));
                     emit(Event::Saved(outcome));
                     next_poll = Instant::now();
                 }
@@ -391,9 +414,9 @@ impl<T: Read + Write> Worker<T> {
     }
 }
 
-/// `section.key` だけを書き換える。`kinamoci-ipc` の `apply_to` が書かないもの(`learning`・`update`)に使う。
+/// `section` の、`values` のキーだけを書き換える。`kinamoci-ipc` の `apply_to` が書かないもの(`learning`・`update`・`voice`)に使う。
 /// 先に `settings::save` を通した(JSON のオブジェクトで、版も新しすぎない)ファイルに使う。
-fn write_value(path: &Path, section: &str, key: &str, value: Value) -> std::io::Result<()> {
+fn write_values(path: &Path, section: &str, values: &[(&str, Value)]) -> std::io::Result<()> {
     let mut raw: Value = serde_json::from_str(&std::fs::read_to_string(path)?)?;
     let Some(root) = raw.as_object_mut() else {
         return Err(std::io::ErrorKind::InvalidData.into());
@@ -402,7 +425,9 @@ fn write_value(path: &Path, section: &str, key: &str, value: Value) -> std::io::
     if !section.is_object() {
         *section = serde_json::json!({});
     }
-    section[key] = value;
+    for (key, value) in values {
+        section[*key] = value.clone();
+    }
     let mut tmp = path.as_os_str().to_owned();
     tmp.push(".tmp");
     std::fs::write(&tmp, format!("{}\n", serde_json::to_string_pretty(&raw)?))?;
@@ -557,6 +582,49 @@ mod tests {
         assert_eq!(channel_in(&path), Some(Channel::Alpha));
         std::fs::write(&path, r#"{"update":{"channel":"x"}}"#).unwrap();
         assert_eq!(channel_in(&path), None);
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn 音声入力の設定を書いて_ほかの保存でも消えない() {
+        use kinamoci_ipc::settings::VoiceKey;
+        let path = temp_path("voice");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(
+            &path,
+            r#"{"format":"kinamoci-settings","version":1,"voice":{"future":1}}"#,
+        )
+        .unwrap();
+        let voice = Voice {
+            enabled: true,
+            key: VoiceKey::CtrlMuhenkan,
+            clean: false,
+            mic: Some("{a}".into()),
+        };
+        let mut settings = Settings::default();
+        settings.appearance.candidate_window.font_size = 20;
+        let (tx, rx) = mpsc::channel();
+        // 待っている見た目の保存も、一緒に書く。後から来る普通の保存でも、音声入力の設定は変わらない
+        tx.send(Command::Save(settings.clone())).unwrap();
+        tx.send(Command::SaveVoice(voice.clone())).unwrap();
+        tx.send(Command::Save(settings)).unwrap();
+        tx.send(Command::Quit).unwrap();
+        stopped_worker(path.clone()).run(rx, |_| {});
+
+        let loaded = settings::load(&path);
+        assert!(loaded.warnings.is_empty(), "{:?}", loaded.warnings);
+        assert_eq!(loaded.settings.voice, voice);
+        assert_eq!(loaded.settings.appearance.candidate_window.font_size, 20);
+        let raw: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(raw["voice"]["future"], 1);
+
+        // 既定のマイクに戻す
+        let (tx, rx) = mpsc::channel();
+        tx.send(Command::SaveVoice(Voice { mic: None, ..voice }))
+            .unwrap();
+        tx.send(Command::Quit).unwrap();
+        stopped_worker(path.clone()).run(rx, |_| {});
+        assert_eq!(settings::load(&path).settings.voice.mic, None);
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 

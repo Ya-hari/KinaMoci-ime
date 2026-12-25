@@ -105,7 +105,7 @@
 | `conversion.review_margin` | 整数 0〜5000。知らせる境目(1 位と、近い候補の点の差がこれより小さい文節に印を付ける。小さいほど、印が少ない)。**設定画面には出さない裏の値**で、保存しても書き換えない | `800` |
 | `conversion.zenz` | 真偽。実験的。Space で変換したあと、少し遅れて zenz の補正を出す([ime.md](ime.md) の `Correct`)。`kinamoci-zenz` とモデル(`zenz.gguf`)がなければ、オンでも何もしない。まだ設定画面にはなく、保存しても書き換えない | `false` |
 | `conversion.zenz_live` | 真偽。実験的。ライブ変換の途中で、手が 0.25 秒止まったときにも、zenz の補正を出す。`conversion.zenz` と `conversion.live` がオンのときだけ効く。オフにしても、Space のあとの補正は出る。まだ設定画面にはなく、保存しても書き換えない | `true` |
-| `voice.enabled` | 真偽。実験的。音声入力([voice-input.md](voice-input.md))。`voice` の 4 つは、まだ設定画面にはなく、保存しても書き換えない | `false` |
+| `voice.enabled` | 真偽。実験的。音声入力([voice-input.md](voice-input.md))。`voice` の 4 つは、設定画面の「音声入力」のページで変えられる(音声入力のプログラムが入っている版だけ。ほかのページの保存では書き換えない) | `false` |
 | `voice.key` | `"ctrl_henkan"`・`"ctrl_muhenkan"`・`"ctrl_space"`(`keys.ctrl_space` より先)・`"none"`。音声入力を呼び出すキー | `"ctrl_henkan"` |
 | `voice.clean` | 真偽。「えー」や言い直しを省く | `true` |
 | `voice.mic` | 文字列か `null`。マイクの id(`kinamoci-voice --list-mics` で出るもの)。`null` は Windows の既定 | `null` |

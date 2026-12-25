@@ -21,6 +21,7 @@ use crate::open::{self, Page};
 use crate::theme;
 use crate::update_page::UpdatePage;
 use crate::user_words_page::UserWordsPage;
+use crate::voice_page::VoicePage;
 use crate::worker::{self, Command, Event, StatusView, Worker};
 
 /// サーバーにつなぐ(挨拶まで)。
@@ -109,6 +110,9 @@ struct SettingsView {
     confirm_clear_typo: bool,
     user_words: Entity<UserWordsPage>,
     update: Entity<UpdatePage>,
+    voice: Entity<VoicePage>,
+    /// 音声入力のプログラムが入っていない版では、一覧に「音声入力」を出さない
+    voice_available: bool,
     /// 色の一式に反映した、(ダークか、アクセントの色)
     applied: Option<(bool, String)>,
 }
@@ -158,10 +162,19 @@ impl SettingsView {
         // 新しい版が見つかったら、左の一覧とホームも描き直す
         let update = cx.new(|cx| UpdatePage::new(commands.clone(), window, cx));
         cx.observe(&update, |_, _, cx| cx.notify()).detach();
+        let voice = cx.new(|cx| {
+            let mut voice = VoicePage::new(settings.voice.clone(), commands.clone(), window, cx);
+            if page == Page::Voice {
+                voice.open(cx);
+            }
+            voice
+        });
         Self {
             page,
             user_words,
             update,
+            voice,
+            voice_available: crate::voice::program().is_some(),
             settings,
             radius_bounds: Rc::default(),
             font_bounds: Rc::default(),
@@ -261,33 +274,44 @@ impl SettingsView {
                     .font_weight(FontWeight::SEMIBOLD)
                     .child("KinaMoci"),
             )
-            .children(Page::ALL.map(|page| {
-                let selected = page == self.page;
-                h_flex()
-                    .id(page.title())
-                    .h(px(34.))
-                    .px(px(12.))
-                    .rounded(px(6.))
-                    .cursor_pointer()
-                    .when(selected, |item| {
-                        item.bg(theme::nav_selected())
-                            .font_weight(FontWeight::SEMIBOLD)
-                    })
-                    .when(!selected, |item| item.hover(|s| s.bg(theme::hover())))
-                    .child(page.title())
-                    .when(page == Page::Update && update_found, |item| {
-                        item.child(div().flex_1())
-                            .child(div().size(px(6.)).rounded(px(3.)).bg(theme::accent()))
-                    })
-                    .on_click(cx.listener(move |view, _, _, cx| {
-                        view.page = page;
-                        view.confirm_clear = false;
-                        if page == Page::UserWords {
-                            view.user_words.update(cx, |p, cx| p.reload(cx));
-                        }
-                        cx.notify();
-                    }))
-            }))
+            .children(
+                Page::ALL
+                    .into_iter()
+                    .filter(|page| *page != Page::Voice || self.voice_available)
+                    .map(|page| {
+                        let selected = page == self.page;
+                        h_flex()
+                            .id(page.title())
+                            .h(px(34.))
+                            .px(px(12.))
+                            .rounded(px(6.))
+                            .cursor_pointer()
+                            .when(selected, |item| {
+                                item.bg(theme::nav_selected())
+                                    .font_weight(FontWeight::SEMIBOLD)
+                            })
+                            .when(!selected, |item| item.hover(|s| s.bg(theme::hover())))
+                            .child(page.title())
+                            .when(page == Page::Update && update_found, |item| {
+                                item.child(div().flex_1())
+                                    .child(div().size(px(6.)).rounded(px(3.)).bg(theme::accent()))
+                            })
+                            .on_click(cx.listener(move |view, _, _, cx| {
+                                if view.page == Page::Voice && page != Page::Voice {
+                                    view.voice.update(cx, |p, _| p.leave());
+                                }
+                                view.page = page;
+                                view.confirm_clear = false;
+                                if page == Page::Voice {
+                                    view.voice.update(cx, |p, cx| p.open(cx));
+                                }
+                                if page == Page::UserWords {
+                                    view.user_words.update(cx, |p, cx| p.reload(cx));
+                                }
+                                cx.notify();
+                            }))
+                    }),
+            )
     }
 
     fn home(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
@@ -1159,6 +1183,7 @@ impl Render for SettingsView {
             Page::Appearance => self.appearance(cx),
             Page::Input => self.input(),
             Page::Conversion => self.conversion(cx),
+            Page::Voice => vec![self.voice.clone().into_any_element()],
             Page::Dictionaries => self.dictionaries(),
             Page::UserWords => vec![self.user_words.clone().into_any_element()],
             Page::Learning => self.learning(cx),
