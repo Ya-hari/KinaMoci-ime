@@ -1,4 +1,4 @@
-//! 「変換」のページの、zenz の補正の欄(実験的)。オン・オフ、途中の補正、モデルのダウンロードと削除。
+//! 「変換」のページの、zenz の補正の欄。オン・オフ、途中の補正、モデルのダウンロードと削除。
 //! 補正の動きは docs/ime.md、ダウンロードの決まりは docs/update.md。
 //!
 //! - 既定はオン。モデルは KinaMoci と一緒に入る。入っていない版では、ここからダウンロードする
@@ -291,7 +291,7 @@ impl Render for ZenzSection {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let downloading = matches!(self.state, State::Downloading { .. });
         let mut rows = vec![
-            group("zenz の補正(実験的)"),
+            group("zenz の補正"),
             row(
                 "zenz で補正する",
                 "変換のすぐあとに、小さな言語モデル(zenz)の直しを出す。文字は、この PC の外に出ません",

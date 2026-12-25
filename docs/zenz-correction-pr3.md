@@ -1,6 +1,6 @@
 # zenz の補正・本体(PR 3)の作りと、測った結果
 
-計画は [zenz-correction-plan.md](zenz-correction-plan.md)、DLL とのやり取りは [ime.md](ime.md) の `Correct`。0.7.0 に、既定はオフの実験的な機能として入れます。
+計画は [zenz-correction-plan.md](zenz-correction-plan.md)、DLL とのやり取りは [ime.md](ime.md) の `Correct`。0.7.0 に入れます(既定はオン)。
 
 ## 作り
 
