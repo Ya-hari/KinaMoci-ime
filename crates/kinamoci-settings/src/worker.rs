@@ -1,6 +1,6 @@
 //! 管理用パイプを話す専用のスレッド。**パイプの呼び出しは、画面のスレッドでは、しない**(`docs/ipc.md`)。
 //!
-//! - 画面からは、`Command` を送る(`Save`: 設定を書く、`SaveLearning`: 学習のオン・オフも書く、`SaveChannel`: 知らせる更新の版を書く、`SaveVoice`: 音声入力の設定を書く、`ClearLearning`: 学習を全部消す、`ClearTypoLog`: 打ち間違いの記録を全部消す、`Restart`: エンジンの再起動、`Quit`: 終わる)
+//! - 画面からは、`Command` を送る(`Save`: 設定を書く、`SaveLearning`: 学習のオン・オフも書く、`SaveChannel`: 知らせる更新の版を書く、`SaveVoice`: 音声入力の設定を書く、`SaveZenz`: zenz の補正の設定を書く、`ClearLearning`: 学習を全部消す、`ClearTypoLog`: 打ち間違いの記録を全部消す、`Restart`: エンジンの再起動、`Quit`: 終わる)
 //! - 画面へは、`Event` を、`emit` で返す(画面のスレッドに渡すのは、呼ぶ側)
 //! - `Save` は、200 ミリ秒まとめる(続けて来たら、最後の 1 つだけ書く)。書いたあと、必ず `ReloadSettings` を送る(`docs/settings.md`)
 //! - `GetStatus` は、2 秒ごと。つながっていなければ、そのたびにつなぎ直す。サーバーが止まっていても、設定ファイルは書く
@@ -11,7 +11,7 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
 use kinamoci_ipc::client::{ClientError, ControlClient};
-use kinamoci_ipc::protocol::{EngineState, Status};
+use kinamoci_ipc::protocol::{EngineState, Status, ZenzState};
 use kinamoci_ipc::settings::{self, Settings, Voice, Warning};
 use kinamoci_update::Channel;
 use serde_json::Value;
@@ -31,6 +31,8 @@ pub enum Command {
     SaveChannel(Channel),
     /// 音声入力の設定(`voice`)を書く(すぐ書く。待っている保存があれば、一緒に書く)
     SaveVoice(Voice),
+    /// zenz の補正の設定(`conversion.zenz`・`conversion.zenz_live`)を書く(すぐ書く。待っている保存があれば、一緒に書く)
+    SaveZenz { enabled: bool, live: bool },
     /// 学習(覚えた語とつながり)を、サーバーに全部忘れさせる
     ClearLearning,
     /// 打ち間違いの記録を、サーバーに全部消させる
@@ -59,6 +61,8 @@ pub struct StatusView {
     /// (id, 名前)
     pub dictionaries: Vec<(String, String)>,
     pub learned_words: String,
+    /// zenz の補正の状態(止まっている・古いサーバーなら `None`)
+    pub zenz: Option<ZenzState>,
     pub settings_path: String,
     pub warnings: Vec<String>,
 }
@@ -83,6 +87,7 @@ impl StatusView {
             uptime: String::new(),
             dictionaries: Vec::new(),
             learned_words: "—".into(),
+            zenz: None,
             settings_path: settings_path.into(),
             warnings: Vec::new(),
         }
@@ -109,6 +114,7 @@ impl StatusView {
             learned_words: status
                 .learned_words
                 .map_or_else(|| "—".to_string(), |n| n.to_string()),
+            zenz: status.zenz,
             settings_path: status.settings.path.clone(),
             warnings: format_warnings(&status.settings.warnings),
         }
@@ -386,6 +392,13 @@ impl<T: Read + Write> Worker<T> {
                     emit(Event::Saved(outcome));
                     next_poll = Instant::now();
                 }
+                Ok(Command::SaveZenz { enabled, live }) => {
+                    let settings = self.waiting_or_saved(pending.take());
+                    let values = [("zenz", enabled.into()), ("zenz_live", live.into())];
+                    let outcome = self.save(&settings, Some(("conversion", &values)));
+                    emit(Event::Saved(outcome));
+                    next_poll = Instant::now();
+                }
                 Ok(Command::ClearLearning) => {
                     let outcome = self.clear_learning();
                     emit(Event::Saved(outcome));
@@ -414,7 +427,7 @@ impl<T: Read + Write> Worker<T> {
     }
 }
 
-/// `section` の、`values` のキーだけを書き換える。`kinamoci-ipc` の `apply_to` が書かないもの(`learning`・`update`・`voice`)に使う。
+/// `section` の、`values` のキーだけを書き換える。`kinamoci-ipc` の `apply_to` が書かないもの(`learning`・`update`・`voice` と、`conversion` の `zenz`・`zenz_live`)に使う。
 /// 先に `settings::save` を通した(JSON のオブジェクトで、版も新しすぎない)ファイルに使う。
 fn write_values(path: &Path, section: &str, values: &[(&str, Value)]) -> std::io::Result<()> {
     let mut raw: Value = serde_json::from_str(&std::fs::read_to_string(path)?)?;
@@ -582,6 +595,35 @@ mod tests {
         assert_eq!(channel_in(&path), Some(Channel::Alpha));
         std::fs::write(&path, r#"{"update":{"channel":"x"}}"#).unwrap();
         assert_eq!(channel_in(&path), None);
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn 補正の設定を書いて_ほかの保存でも消えない() {
+        let path = temp_path("zenz");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(
+            &path,
+            r#"{"format":"kinamoci-settings","version":1,"conversion":{"review_margin":900}}"#,
+        )
+        .unwrap();
+        let mut settings = settings::load(&path).settings;
+        settings.conversion.prediction = false;
+        let (tx, rx) = mpsc::channel();
+        // 待っている保存も、一緒に書く。後から来る普通の保存は、画面を開いたときの値(オフ)を持っているが、戻さない
+        tx.send(Command::Save(settings.clone())).unwrap();
+        tx.send(Command::SaveZenz {
+            enabled: true,
+            live: false,
+        })
+        .unwrap();
+        tx.send(Command::Save(settings)).unwrap();
+        tx.send(Command::Quit).unwrap();
+        stopped_worker(path.clone()).run(rx, |_| {});
+
+        let conversion = settings::load(&path).settings.conversion;
+        assert!(conversion.zenz && !conversion.zenz_live && !conversion.prediction);
+        assert_eq!(conversion.review_margin, 900);
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 

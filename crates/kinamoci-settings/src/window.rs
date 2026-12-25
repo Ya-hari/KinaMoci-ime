@@ -23,6 +23,7 @@ use crate::update_page::UpdatePage;
 use crate::user_words_page::UserWordsPage;
 use crate::voice_page::VoicePage;
 use crate::worker::{self, Command, Event, StatusView, Worker};
+use crate::zenz_section::{self, ZenzSection};
 
 /// サーバーにつなぐ(挨拶まで)。
 #[cfg(windows)]
@@ -113,6 +114,8 @@ struct SettingsView {
     voice: Entity<VoicePage>,
     /// 音声入力のプログラムが入っていない版では、一覧に「音声入力」を出さない
     voice_available: bool,
+    /// zenz の補正の欄。補正のプログラムが入っていない版では、`None`
+    zenz: Option<Entity<ZenzSection>>,
     /// 色の一式に反映した、(ダークか、アクセントの色)
     applied: Option<(bool, String)>,
 }
@@ -129,7 +132,7 @@ impl SettingsView {
         cx.spawn(async move |this, cx| {
             while let Some(event) = events.next().await {
                 let updated = this.update(cx, |view, cx| {
-                    view.receive(event);
+                    view.receive(event, cx);
                     cx.notify();
                 });
                 if updated.is_err() {
@@ -169,8 +172,12 @@ impl SettingsView {
             }
             voice
         });
+        let zenz = zenz_section::available().then(|| {
+            cx.new(|cx| ZenzSection::new(&settings.conversion, commands.clone(), window, cx))
+        });
         Self {
             page,
+            zenz,
             user_words,
             update,
             voice,
@@ -192,9 +199,14 @@ impl SettingsView {
         }
     }
 
-    fn receive(&mut self, event: Event) {
+    fn receive(&mut self, event: Event, cx: &mut Context<Self>) {
         match event {
-            Event::Status(status) => self.status = status,
+            Event::Status(status) => {
+                if let Some(zenz) = &self.zenz {
+                    zenz.update(cx, |z, cx| z.set_server(status.zenz, cx));
+                }
+                self.status = status;
+            }
             Event::Saved(outcome) => {
                 self.note = outcome.note;
                 self.note_failed = outcome.failed;
@@ -299,6 +311,9 @@ impl SettingsView {
                             .on_click(cx.listener(move |view, _, _, cx| {
                                 if view.page == Page::Voice && page != Page::Voice {
                                     view.voice.update(cx, |p, _| p.leave());
+                                }
+                                if let Some(zenz) = &view.zenz {
+                                    zenz.update(cx, |z, _| z.leave());
                                 }
                                 view.page = page;
                                 view.confirm_clear = false;
@@ -606,7 +621,7 @@ impl SettingsView {
                     .flatten(),
             )
         };
-        vec![
+        let mut rows = vec![
             group("ライブ変換"),
             row(
                 "ライブ変換",
@@ -730,6 +745,9 @@ impl SettingsView {
                         )
                     }),
             ),
+        ];
+        rows.extend(self.zenz.clone().map(IntoElement::into_any_element));
+        rows.extend([
             controls::notice("ここから下の機能はまだ使えません。並べた項目と値は仮の表示です。"),
             group("候補の並べ方"),
             row(
@@ -753,7 +771,8 @@ impl SettingsView {
                 "",
                 controls::switch("show-clauses", false, None),
             ),
-        ]
+        ]);
+        rows
     }
 
     fn dictionaries(&self) -> Vec<AnyElement> {

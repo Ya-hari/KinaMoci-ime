@@ -4,6 +4,7 @@
 mod add_word;
 mod add_word_window;
 mod controls;
+mod download;
 mod model;
 mod open;
 mod theme;
@@ -18,6 +19,7 @@ mod voice;
 mod voice_page;
 mod window;
 mod worker;
+mod zenz_section;
 
 fn main() {
     // 更新の確かめ(`--check-update`)と、通知のボタンのリンク(`--link`)。画面を作るのは、リンクの「開く」だけ。

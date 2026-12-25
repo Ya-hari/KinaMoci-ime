@@ -795,7 +795,7 @@ impl Settings {
             "english_detect".into(),
             json!(self.conversion.english_detect),
         );
-        // 裏の値(`review_margin`)と、まだ画面にない `zenz`・`zenz_live` は、設定画面が扱わないので、書かない(ファイルに書いた値が残る)
+        // 裏の値(`review_margin`)は設定画面が扱わず、`zenz`・`zenz_live` はその欄が別に書くので、ここでは書かない(ファイルに書いた値が残る)
         conversion.insert("review_notice".into(), json!(self.conversion.review_notice));
         conversion.insert(
             "review_delay_ms".into(),

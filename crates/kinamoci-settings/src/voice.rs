@@ -6,7 +6,6 @@ use std::io::{BufRead, BufReader};
 use std::path::PathBuf;
 use std::process::{Child, ChildStdin, Command, Stdio};
 
-use kinamoci_update::{ModelError, VerifyError};
 use serde_json::Value;
 
 /// Windows の設定の「マイク」のページ。開くのは、この決まった場所だけ
@@ -161,28 +160,6 @@ impl Meter {
     }
 }
 
-/// モデルを置けなかった・消せなかったわけを、画面の文にする。やめたときは `None`。
-pub fn failure(error: &ModelError) -> Option<String> {
-    Some(match error {
-        ModelError::Cancelled => return None,
-        ModelError::Verify(VerifyError::TrustRootOutdated(_)) => {
-            "確かめるための鍵が古いようで、本物か確かめられませんでした。KinaMoci を新しい版にしてから、もう一度試してください".into()
-        }
-        ModelError::Verify(e) => format!("本物だと確かめられなかったので、使いません({e})"),
-        ModelError::DiskFull => {
-            "ディスクの空きが足りません。空きを増やしてオンにし直すと、続きから始めます".into()
-        }
-        ModelError::InUse => {
-            "音声入力のモデルを使っている最中です。1 分ほど待ってから、もう一度試してください".into()
-        }
-        ModelError::Busy => "ほかの設定画面で、ダウンロードしています".into(),
-        ModelError::Http(e) => {
-            format!("ダウンロードできませんでした({e})。オンにし直すと、続きから始めます")
-        }
-        ModelError::Io(e) => format!("ファイルを変えられませんでした: {e}"),
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -217,15 +194,5 @@ mod tests {
         let other = r#"{"event":"error","message":"x","settings":"https://example.com"}"#;
         assert!(matches!(parse_sound(other), Some(Err(p)) if !p.in_windows_settings));
         assert_eq!(parse_sound("x"), None);
-    }
-
-    #[test]
-    fn 失敗の文() {
-        assert_eq!(failure(&ModelError::Cancelled), None);
-        let old = ModelError::Verify(VerifyError::TrustRootOutdated("x".into()));
-        assert!(failure(&old).unwrap().contains("新しい版"));
-        let forged = ModelError::Verify(VerifyError::HashMismatch);
-        assert!(failure(&forged).unwrap().contains("使いません"));
-        assert!(failure(&ModelError::InUse).unwrap().contains("1 分ほど"));
     }
 }
