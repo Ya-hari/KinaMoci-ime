@@ -202,7 +202,7 @@ jobs:
           cd dist
           [ -s "KinaMoci-$VERSION-setup.exe" ] && [ -s "KinaMoci-$VERSION-windows-x64.zip" ]
           [ -s "kinamoci-$VERSION-linux-x86_64.tar.zst" ]
-          tr -d '\r' < SHA256SUMS.txt | sha256sum -c -
+          sha256sum --check --strict SHA256SUMS.txt
           sha256sum -c "kinamoci-$VERSION-linux-x86_64.tar.zst.sha256"
       - name: このリポジトリのワークフローで作られた証明を付ける
         id: attest
@@ -232,7 +232,7 @@ jobs:
           gh release download "$tag" --dir verify
           cd verify
           ls -l
-          tr -d '\r' < SHA256SUMS.txt | sha256sum -c -
+          sha256sum --check --strict SHA256SUMS.txt
           sha256sum -c "kinamoci-$VERSION-linux-x86_64.tar.zst.sha256"
           for f in *.zip *-setup.exe *.tar.zst; do
             gh attestation verify "$f" --repo "$GITHUB_REPOSITORY" --bundle "KinaMoci-$VERSION.sigstore.json" \

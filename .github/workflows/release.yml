@@ -201,7 +201,7 @@ jobs:
           gh release download "$TAG" --dir verify --clobber
           cd verify
           ls -l
-          tr -d '\r' < SHA256SUMS.txt | sha256sum -c -
+          sha256sum --check --strict SHA256SUMS.txt
           bundle="KinaMoci-${TAG#v}.sigstore.json"
           [ -s "$bundle" ] || { echo "::error::証明の束($bundle)が添付されていません"; exit 1; }
           for f in *.zip *-setup.exe; do
