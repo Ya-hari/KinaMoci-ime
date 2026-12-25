@@ -1,0 +1,17 @@
+{
+  "tag": "zenz-v1",
+  "files": [
+    {
+      "name": "zenz.gguf",
+      "size": 20970304,
+      "sha256": "00c64b3d318045a708d0cad5434faccab10f5481a49e6362864551fd0995fa58",
+      "source": "https://huggingface.co/Miwa-Keita/zenz-v3.2-xsmall-gguf/resolve/42cab8392a3727d1cf80932cf2275b7d523fbb9f/ggml-model-Q5_K_M.gguf"
+    },
+    {
+      "name": "zenz.gguf.meta.json",
+      "size": 1887,
+      "sha256": "13d735d0157c36334379b712519517b214897ddb5c92aebf19d4933592fd3531",
+      "source": "crates/kinamoci-update/models/zenz.gguf.meta.json"
+    }
+  ]
+}

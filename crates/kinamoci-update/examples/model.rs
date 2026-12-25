@@ -1,14 +1,18 @@
-//! 手で試す: 音声入力のモデルをダウンロードして、確かめて、置く(約 690 MB)。
+//! 手で試す: モデルをダウンロードして、確かめて、置く(voice は約 690 MB、zenz は約 21 MB)。
 //!
-//! cargo run -p kinamoci-update --example model -- <置き場所>
+//! cargo run -p kinamoci-update --example model -- voice|zenz <置き場所>
 use std::sync::atomic::AtomicBool;
 
 use kinamoci_update::Model;
 
 fn main() {
-    let dir = std::env::args().nth(1).expect("置き場所");
+    let model = match std::env::args().nth(1).as_deref() {
+        Some("voice") => Model::voice(),
+        Some("zenz") => Model::zenz(),
+        _ => panic!("voice か zenz"),
+    };
+    let dir = std::env::args().nth(2).expect("置き場所");
     let dir = std::path::Path::new(&dir);
-    let model = Model::voice();
     let mut shown = u64::MAX;
     let result = model.download(dir, &AtomicBool::new(false), &mut |n| {
         let percent = n * 100 / model.size();

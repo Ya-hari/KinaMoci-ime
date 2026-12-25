@@ -48,7 +48,7 @@
 
 モデルを足すときは、`models/<タグ>.json` と `<タグ>.md`(リリースの説明文)、`Model` の関数、`model.yml` の選択肢を足す。置き場所は、利用者ごとの `%LOCALAPPDATA%\KinaMoci\` の下に、モデルごとのフォルダを 1 つ使う。リリースの作り方は [release.md](release.md) の「モデルのリリース」。
 
-手で試す: `cargo run -p kinamoci-update --example model -- <置き場所>`(リリース `voice-v1` ができてから)。
+手で試す: `cargo run -p kinamoci-update --example model -- voice <置き場所>`(リリース `voice-v1` ができてから。zenz は `voice` を `zenz` に変え、`zenz-v1` ができてから)。
 
 ## 設定画面の引数(`src/update_check.rs`)
 
