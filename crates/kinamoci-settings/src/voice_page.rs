@@ -6,8 +6,7 @@
 //! - 設定ファイルに書くのは `worker.rs`(`Command::SaveVoice`)
 
 use std::path::PathBuf;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::Ordering;
 use std::sync::mpsc::Sender;
 
 use futures::StreamExt as _;
@@ -17,6 +16,7 @@ use kinamoci_ipc::settings::{self, Voice, VoiceKey};
 use kinamoci_update::{Model, model};
 
 use crate::controls::{self, Click};
+use crate::download::{self, State, Step};
 use crate::theme;
 use crate::voice::{self, Meter, Mic, Problem, Sound};
 use crate::window::{group, note, row};
@@ -25,6 +25,7 @@ use crate::worker::Command;
 /// 音の大きさを見せる時間の上限(0.1 秒ごとの回数)。止め忘れても、マイクを開いたままにしない
 const METER_LIMIT: u32 = 600;
 const METER_WIDTH: f32 = 180.;
+const NAME: &str = "音声入力";
 
 const KEYS: [(&str, VoiceKey); 4] = [
     ("Ctrl+変換", VoiceKey::CtrlHenkan),
@@ -32,24 +33,6 @@ const KEYS: [(&str, VoiceKey); 4] = [
     ("Ctrl+Space", VoiceKey::CtrlSpace),
     ("なし", VoiceKey::None),
 ];
-
-/// モデルの状態。
-enum State {
-    /// ない(途中まで取ってあるバイト数)
-    Missing(u64),
-    /// ダウンロード中(取ってあるバイト数)。`cancel` を真にすると、やめる
-    Downloading {
-        got: u64,
-        cancel: Arc<AtomicBool>,
-    },
-    Removing,
-    Installed,
-}
-
-enum Step {
-    Got(u64),
-    Done(Result<(), model::ModelError>),
-}
 
 /// 音の大きさを見せているところ。
 struct Listening {
@@ -155,19 +138,11 @@ impl VoicePage {
         .detach();
     }
 
-    fn busy(&self) -> bool {
-        matches!(self.state, State::Downloading { .. } | State::Removing)
-    }
-
     fn look_at_model(&mut self) {
-        if self.busy() {
+        if self.state.busy() {
             return;
         }
-        self.state = match &self.dir {
-            Some(dir) if self.model.installed(dir) => State::Installed,
-            Some(dir) => State::Missing(self.model.partial(dir)),
-            None => State::Missing(0),
-        };
+        self.state = State::look(&self.model, self.dir.as_deref());
     }
 
     fn save(&mut self, cx: &mut Context<Self>) {
@@ -191,7 +166,7 @@ impl VoicePage {
     }
 
     fn download(&mut self, cx: &mut Context<Self>) {
-        if self.busy() {
+        if self.state.busy() {
             return;
         }
         let Some(dir) = self.dir.clone() else {
@@ -200,24 +175,8 @@ impl VoicePage {
             return;
         };
         self.error = None;
-        let cancel = Arc::new(AtomicBool::new(false));
-        self.state = State::Downloading {
-            got: self.model.partial(&dir),
-            cancel: Arc::clone(&cancel),
-        };
-        let model = self.model.clone();
-        let (steps, mut incoming) = futures::channel::mpsc::unbounded();
-        std::thread::spawn(move || {
-            let mut shown = 0;
-            let result = model.download(&dir, &cancel, &mut |got| {
-                // 描き直しは、1 MB ごと
-                if megabytes(got) != megabytes(shown) {
-                    shown = got;
-                    let _ = steps.unbounded_send(Step::Got(got));
-                }
-            });
-            let _ = steps.unbounded_send(Step::Done(result));
-        });
+        let (state, mut incoming) = download::start(&self.model, dir);
+        self.state = state;
         cx.spawn(async move |page, cx| {
             while let Some(step) = incoming.next().await {
                 let updated = page.update(cx, |page, cx| {
@@ -246,7 +205,7 @@ impl VoicePage {
                         self.voice.enabled = true;
                         self.save(cx);
                     }
-                    Err(e) => self.error = voice::failure(&e),
+                    Err(e) => self.error = download::failure(NAME, &e),
                 }
             }
         }
@@ -256,7 +215,7 @@ impl VoicePage {
     fn remove(&mut self, cx: &mut Context<Self>) {
         self.confirm_remove = false;
         self.error = None;
-        let Some(dir) = self.dir.clone().filter(|_| !self.busy()) else {
+        let Some(dir) = self.dir.clone().filter(|_| !self.state.busy()) else {
             return;
         };
         if self.voice.enabled {
@@ -275,7 +234,10 @@ impl VoicePage {
             let _ = page.update(cx, |page, cx| {
                 page.state = State::Missing(0);
                 page.look_at_model();
-                page.error = result.err().as_ref().and_then(voice::failure);
+                page.error = result
+                    .err()
+                    .as_ref()
+                    .and_then(|e| download::failure(NAME, e));
                 cx.notify();
             });
         })
@@ -381,7 +343,7 @@ impl VoicePage {
                     "音声入力をオフにして、モデルを消します。使うときは、またダウンロードします"
                         .into()
                 } else {
-                    model_text(&self.state, self.model.size(), self.voice.enabled)
+                    download::model_text(NAME, &self.state, self.model.size(), self.voice.enabled)
                 },
                 self.model_buttons(cx),
             ),
@@ -610,61 +572,10 @@ fn mic_choices(mics: &[Mic], loaded: bool, chosen: Option<&str>) -> Vec<(Option<
     choices
 }
 
-fn megabytes(bytes: u64) -> u64 {
-    bytes / 1_000_000
-}
-
-fn model_text(state: &State, total: u64, enabled: bool) -> String {
-    let size = megabytes(total + 500_000);
-    match state {
-        State::Installed => format!("入っています({size} MB)"),
-        State::Missing(0) if enabled => {
-            format!("モデルがないので、使えません。GitHub からダウンロードします(約 {size} MB)")
-        }
-        State::Missing(0) => {
-            format!("音声入力をオンにすると、GitHub からダウンロードします(約 {size} MB)")
-        }
-        State::Missing(n) => {
-            format!(
-                "途中まであります({} / {size} MB)。続きから始められます",
-                megabytes(*n)
-            )
-        }
-        State::Downloading { cancel, .. } if cancel.load(Ordering::Relaxed) => {
-            "やめています…".into()
-        }
-        State::Downloading { got, .. } if *got >= total => "本物か確かめています…".into(),
-        State::Downloading { got, .. } => {
-            format!("ダウンロードしています… {} / {size} MB", megabytes(*got))
-        }
-        State::Removing => "消しています…".into(),
-    }
-}
-
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
-    use std::sync::atomic::AtomicBool;
-
-    use super::{State, mic_choices, model_text};
+    use super::mic_choices;
     use crate::voice::Mic;
-
-    const TOTAL: u64 = 689_660_321;
-
-    #[test]
-    fn モデルの行の文() {
-        let text = |state, enabled| model_text(&state, TOTAL, enabled);
-        assert!(text(State::Missing(0), false).contains("オンにすると"));
-        assert!(text(State::Missing(0), true).contains("使えません"));
-        assert!(text(State::Missing(34_500_000), false).contains("34 / 690 MB"));
-        let at = |got, stop| State::Downloading {
-            got,
-            cancel: Arc::new(AtomicBool::new(stop)),
-        };
-        assert!(text(at(34_500_000, false), false).contains("34 / 690 MB"));
-        assert!(text(at(TOTAL, false), false).contains("確かめています"));
-        assert!(text(at(1, true), false).contains("やめています"));
-    }
 
     #[test]
     fn 選んであるマイクは_外れていても出す() {
