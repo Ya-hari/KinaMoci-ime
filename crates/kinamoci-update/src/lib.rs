@@ -7,6 +7,7 @@
 //! - [`parse_link`]: 通知のボタンから届く `kinamoci:` のリンク
 //! - [`background::run`]: サインインのときの確かめの流れ(1 日 1 回・同じ版は 1 回)
 //! - [`background::refresh`]: 設定画面の中での確かめ(1 日 1 回かどうかは、呼ぶ側が見る)
+//! - [`Model`]: 使う人だけがダウンロードするモデル(音声入力など。複数のファイルで 1 組)
 //!
 //! 入れる(setup.exe を動かす)のは、画面で持ち主が押したときだけ。この crate は動かさない。
 //! 計画は docs/update.md。
@@ -15,6 +16,7 @@ pub mod background;
 pub mod channel;
 pub mod http;
 pub mod link;
+pub mod model;
 pub mod release;
 pub mod state;
 pub mod verify;
@@ -24,6 +26,7 @@ use std::path::{Path, PathBuf};
 
 pub use channel::Channel;
 pub use link::{Link, parse_link};
+pub use model::{Model, ModelError};
 pub use release::{Candidate, RELEASES_PAGE};
 pub use semver::Version;
 pub use state::State;

@@ -1,0 +1,98 @@
+name: Model
+
+# 使う人だけがダウンロードするモデル(音声入力の voice-v1 など)のリリースを作る。手で動かしたときだけ。
+# 中身は crates/kinamoci-update/models/ の <タグ>.json(ファイルの一覧)と <タグ>.md(説明文)。
+# publish を付けなければ、ファイルを集めて確かめるだけで、リリースは作らない。説明は docs/release.md。
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: どのモデルか(models/ にある一覧の名前)
+        required: true
+        type: choice
+        options: [voice-v1]
+      publish:
+        description: リリースを作って公開する(main からだけ。説明文を、持ち主が確かめたあとで)
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: model-${{ inputs.tag }}
+  cancel-in-progress: false
+
+env:
+  TAG: ${{ inputs.tag }}
+  MODELS: crates/kinamoci-update/models
+
+jobs:
+  check:
+    if: ${{ !inputs.publish }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: ファイルを集めて、大きさとハッシュを確かめる
+        run: |
+          set -euo pipefail
+          test -s "$MODELS/$TAG.md"
+          bash scripts/release/fetch-model.sh "$MODELS/$TAG.json" dist
+
+  publish:
+    # 設定画面は、main から動いたこのワークフローの証明だけを認める(crates/kinamoci-update/src/verify.rs)
+    if: ${{ inputs.publish && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: 同じタグのリリースがないか確かめる
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # 公開したモデルは差し替えない。変えるときは、次のタグ(voice-v2 など)にする
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            echo "::error::$TAG は、もうあります"
+            exit 1
+          fi
+      - name: ファイルを集めて、大きさとハッシュを確かめる
+        run: |
+          set -euo pipefail
+          test -s "$MODELS/$TAG.md"
+          bash scripts/release/fetch-model.sh "$MODELS/$TAG.json" dist
+          (cd dist && sha256sum -- * > ../SHA256SUMS.txt)
+      - name: このリポジトリのワークフローで集めた証明を付ける
+        id: attest
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: dist/*
+      # 「最新のリリース」にならないように、先行リリースの印を付ける(lm-v1 と同じ)
+      - name: リリースを作る
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BUNDLE: ${{ steps.attest.outputs.bundle-path }}
+        run: |
+          set -euo pipefail
+          cp "$BUNDLE" "$TAG.sigstore.json"
+          gh release create "$TAG" dist/* SHA256SUMS.txt "$TAG.sigstore.json" --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" --title "$(sed -n '1s/^# //p' "$MODELS/$TAG.md")" --notes-file <(tail -n +3 "$MODELS/$TAG.md") \
+            --prerelease --latest=false
+      - name: 公開したファイルのハッシュと来歴を確かめる
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir verify
+          cd verify
+          sha256sum -c SHA256SUMS.txt
+          for f in $(jq -r '.files[].name' "../$MODELS/$TAG.json"); do
+            gh attestation verify "$f" --repo "$GITHUB_REPOSITORY" --bundle "$TAG.sigstore.json" \
+              --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/model.yml" --source-ref refs/heads/main
+          done

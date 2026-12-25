@@ -16,6 +16,8 @@ pub enum HttpError {
     Network(String),
     /// 200 以外の応答
     Status(u32),
+    /// 途中からの続きを、もらえなかった(はじめから取り直す)
+    NoRange,
     /// 上限より大きい
     TooLarge,
     /// 書き込めない
@@ -30,6 +32,7 @@ impl fmt::Display for HttpError {
             Self::BadUrl(u) => write!(f, "読めない URL です: {u}"),
             Self::Network(e) => write!(f, "つながりません: {e}"),
             Self::Status(s) => write!(f, "GitHub の応答が {s} でした"),
+            Self::NoRange => f.write_str("途中からの続きを、もらえませんでした"),
             Self::TooLarge => f.write_str("ファイルが大きすぎます"),
             Self::Io(e) => write!(f, "書き込めません: {e}"),
             Self::Unsupported => f.write_str("この OS では読めません"),
@@ -56,8 +59,20 @@ pub fn split_url(url: &str) -> Result<(&str, &str), HttpError> {
 
 /// GET して、本文を `out` に書く。`max_bytes` を超えたら止める。書いたバイト数を返す
 pub fn get(url: &str, accept: &str, max_bytes: u64, out: &mut dyn Write) -> Result<u64, HttpError> {
+    get_from(url, accept, 0, max_bytes, out)
+}
+
+/// `from` バイト目から先を GET する。返すのは、今回書いたバイト数(`max_bytes` も、今回の分の上限)。
+/// 相手が続きに応じないときは、何も書かずに [`HttpError::NoRange`]
+pub fn get_from(
+    url: &str,
+    accept: &str,
+    from: u64,
+    max_bytes: u64,
+    out: &mut dyn Write,
+) -> Result<u64, HttpError> {
     let (host, path) = split_url(url)?;
-    imp::get(host, path, accept, max_bytes, out)
+    imp::get(host, path, accept, from, max_bytes, out)
 }
 
 #[cfg(windows)]
@@ -106,6 +121,7 @@ mod imp {
         host: &str,
         path: &str,
         accept: &str,
+        from: u64,
         max_bytes: u64,
         out: &mut dyn Write,
     ) -> Result<u64, HttpError> {
@@ -172,9 +188,11 @@ mod imp {
             )
         };
 
-        let headers: Vec<u16> = format!("Accept: {accept}\r\nX-GitHub-Api-Version: 2022-11-28\r\n")
-            .encode_utf16()
-            .collect();
+        let mut headers = format!("Accept: {accept}\r\nX-GitHub-Api-Version: 2022-11-28\r\n");
+        if from > 0 {
+            headers.push_str(&format!("Range: bytes={from}-\r\n"));
+        }
+        let headers: Vec<u16> = headers.encode_utf16().collect();
         // SAFETY: request は開いている取っ手。headers はこの関数の中で生きている。本文は送らない
         unsafe { WinHttpSendRequest(request.0, Some(&headers), None, 0, 0, 0) }
             .map_err(net("WinHttpSendRequest"))?;
@@ -196,8 +214,11 @@ mod imp {
             )
         }
         .map_err(net("WinHttpQueryHeaders"))?;
-        if status != 200 {
-            return Err(HttpError::Status(status));
+        match (status, from) {
+            (200, 0) | (206, 1..) => {}
+            // 200 は、続きではなく、はじめからの中身
+            (200 | 416, 1..) => return Err(HttpError::NoRange),
+            _ => return Err(HttpError::Status(status)),
         }
 
         let mut total: u64 = 0;
@@ -238,6 +259,7 @@ mod imp {
         _host: &str,
         _path: &str,
         _accept: &str,
+        _from: u64,
         _max_bytes: u64,
         _out: &mut dyn Write,
     ) -> Result<u64, HttpError> {
