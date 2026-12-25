@@ -355,6 +355,11 @@ pub fn state_dir() -> Option<PathBuf> {
     }
 }
 
+/// zenz の補正のモデルの置き場所。設定画面が置き、サーバーが読む。
+pub fn zenz_model_dir() -> Option<PathBuf> {
+    data_dir().map(|dir| dir.join("zenz-model"))
+}
+
 #[cfg(unix)]
 fn xdg_dir(env_key: &str, fallback_under_home: &str) -> Option<PathBuf> {
     if let Some(dir) = std::env::var_os(env_key).filter(|v| !v.is_empty()) {

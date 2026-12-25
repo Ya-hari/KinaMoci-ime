@@ -1,0 +1,28 @@
+{
+  "description": "かな漢字変換のモデル",
+  "domain": "conversion",
+  "file": {
+    "sha256": "00c64b3d318045a708d0cad5434faccab10f5481a49e6362864551fd0995fa58",
+    "size": 20970304
+  },
+  "format": "kinamoci-meta",
+  "license": "CC-BY-SA-4.0",
+  "name": "zenz-v3.2-xsmall(かな漢字変換のモデル。GGUF、Q5_K_M)",
+  "sources": [
+    {
+      "attribution": "zenz-v3.2-xsmall by Keita Miwa(https://huggingface.co/Miwa-Keita/zenz-v3.2-xsmall-gguf)\nLicensed under the Creative Commons Attribution-ShareAlike 4.0 International License(https://creativecommons.org/licenses/by-sa/4.0/).",
+      "homepage": "https://huggingface.co/Miwa-Keita/zenz-v3.2-xsmall-gguf",
+      "id": "zenz-xsmall",
+      "license": "CC-BY-SA-4.0",
+      "name": "zenz-v3.2-xsmall(かな漢字変換のモデル。GGUF、Q5_K_M)",
+      "notices": [
+        {
+          "path": "NOTICE.txt",
+          "text": "zenz-v3.2-xsmall(かな漢字変換のモデル。GGUF、Q5_K_M)\n\n作者: Keita Miwa\n入手先: https://huggingface.co/Miwa-Keita/zenz-v3.2-xsmall-gguf (版 42cab8392a3727d1cf80932cf2275b7d523fbb9f)\nライセンス: Creative Commons 表示-継承 4.0 国際(CC BY-SA 4.0)\n  https://creativecommons.org/licenses/by-sa/4.0/legalcode.ja\n変更: なし(ファイルの名前だけを変えています)\n\nこのモデルは、KinaMoci のコード(MIT OR Apache-2.0)とは別のライセンスです。\nモデルを改変して配るときは、同じライセンス(CC BY-SA 4.0)で配る必要があります。無保証です。\n\n前の版(zenz-v2.5)の説明には、ku-nlp/gpt2-small-japanese-char(CC BY-SA 4.0)を使ったとあります。\n  https://huggingface.co/ku-nlp/gpt2-small-japanese-char\nこの版(v3.2)の説明には、書かれていません。\n"
+        }
+      ],
+      "revision": "42cab8392a3727d1cf80932cf2275b7d523fbb9f"
+    }
+  ],
+  "version": 0
+}

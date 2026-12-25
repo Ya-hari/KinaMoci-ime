@@ -65,7 +65,7 @@ Windows 版のビルドは、main で作った Rust のキャッシュを読み�
 - GitHub の「最新のリリース」は正式な版のまま。release-please は、`.release-please-manifest.json` の版と同じタグだけを見るので、先行版のタグがあっても次の版は変わらない
 - 正式な版に戻すときは、正式な版の `setup.exe` を上書きで入れる
 
-## モデルのリリース(voice-v1 など)
+## モデルのリリース(voice-v1・zenz-v1)
 
 設定画面でオンにしたときにダウンロードするモデルは、アプリの版とは別のリリースに置く。Actions の「**Model**」([model.yml](../.github/workflows/model.yml))を、手で動かしたときだけできる。
 

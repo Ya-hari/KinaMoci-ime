@@ -10,7 +10,7 @@ on:
         description: どのモデルか(models/ にある一覧の名前)
         required: true
         type: choice
-        options: [voice-v1]
+        options: [voice-v1, zenz-v1]
       publish:
         description: リリースを作って公開する(main からだけ。説明文を、持ち主が確かめたあとで)
         type: boolean

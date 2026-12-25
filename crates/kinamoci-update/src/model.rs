@@ -106,6 +106,11 @@ impl Model {
         Self::parse(include_str!("../models/voice-v1.json"))
     }
 
+    /// zenz の補正のモデル(zenz-v3.2-xsmall)
+    pub fn zenz() -> Self {
+        Self::parse(include_str!("../models/zenz-v1.json"))
+    }
+
     fn parse(json: &str) -> Self {
         serde_json::from_str(json).expect("埋め込んだ一覧は読める")
     }
@@ -412,9 +417,9 @@ mod tests {
 
     #[test]
     fn 埋め込んだ一覧() {
-        let m = Model::voice();
-        assert_eq!(m.tag, "voice-v1");
-        for f in &m.files {
+        let (voice, zenz) = (Model::voice(), Model::zenz());
+        assert_eq!([&*voice.tag, &*zenz.tag], ["voice-v1", "zenz-v1"]);
+        for f in voice.files.iter().chain(&zenz.files) {
             assert!(f.size > 0 && f.sha256.len() == 64, "{}", f.name);
             assert!(
                 f.sha256
@@ -433,6 +438,23 @@ mod tests {
                 f.name
             );
         }
+    }
+
+    /// `kinamoci-zenz` は、起動のときにモデルを META と照らす。一覧と食い違うと、置いても動かない
+    #[test]
+    fn zenz_の_meta_は_一覧のモデルを指す() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("models/zenz.gguf.meta.json");
+        let [model, meta] = &Model::zenz().files[..] else {
+            panic!("2 つのはず");
+        };
+        assert_eq!(model.name, "zenz.gguf");
+        assert_eq!(meta.name, "zenz.gguf.meta.json");
+        assert_eq!(meta.size, len(&path));
+        assert_eq!(meta.sha256, verify::sha256_file(&path).unwrap());
+        let json: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap();
+        assert_eq!(json["file"]["size"], model.size);
+        assert_eq!(json["file"]["sha256"], model.sha256);
     }
 
     #[test]

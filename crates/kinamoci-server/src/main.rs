@@ -274,11 +274,16 @@ fn main() {
     unix_signal::install(Arc::clone(&state));
     let zenz_model = value_of("--zenz-model")
         .map(std::path::PathBuf::from)
-        .unwrap_or_else(|| data_dir.join(kinamoci_server::zenz::MODEL_FILE));
-    let zenz_exe = value_of("--zenz-exe")
-        .map(std::path::PathBuf::from)
-        .unwrap_or_else(default_zenz_exe);
-    state.configure_zenz(kinamoci_server::zenz::Launch::new(zenz_exe, &zenz_model));
+        .or_else(|| {
+            kinamoci_ipc::settings::zenz_model_dir()
+                .map(|d| d.join(kinamoci_server::zenz::MODEL_FILE))
+        });
+    if let Some(model) = zenz_model {
+        let exe = value_of("--zenz-exe")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(default_zenz_exe);
+        state.configure_zenz(kinamoci_server::zenz::Launch::new(exe, &model));
+    }
     let voice_model = value_of("--voice-model")
         .map(std::path::PathBuf::from)
         .or_else(|| kinamoci_ipc::settings::data_dir().map(|d| d.join("voice-model")));

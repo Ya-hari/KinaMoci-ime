@@ -43,7 +43,7 @@ const MAX_FAILURES: u32 = 3;
 /// 頼みに、これより長く答えがなければ、固まったとみなして立て直す。
 const STUCK: Duration = Duration::from_secs(5);
 
-/// モデルのファイル名(辞書と同じフォルダ)。隣に、META(`zenz.gguf.meta.json`)が要る。
+/// モデルのファイル名(`kinamoci_ipc::settings::zenz_model_dir` の中)。隣に、META(`zenz.gguf.meta.json`)が要る。
 pub const MODEL_FILE: &str = "zenz.gguf";
 
 /// 動かすプログラムと引数。
