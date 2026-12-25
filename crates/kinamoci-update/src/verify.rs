@@ -21,6 +21,9 @@ pub const ALLOWED_SIGNERS: &[&str] = &[
     "https://github.com/Ya-hari/KinaMoci-ime/.github/workflows/release.yml@refs/heads/main",
     "https://github.com/Ya-hari/KinaMoci-ime/.github/workflows/prerelease.yml@refs/heads/main",
 ];
+/// モデルのリリース(`voice-v1` など)を作るワークフロー。setup.exe の証明には使わせない
+pub const MODEL_SIGNERS: &[&str] =
+    &["https://github.com/Ya-hari/KinaMoci-ime/.github/workflows/model.yml@refs/heads/main"];
 /// GitHub Actions の証明の発行元
 pub const ISSUER: &str = "https://token.actions.githubusercontent.com";
 
@@ -116,12 +119,27 @@ pub fn verify_download(
 
 /// 来歴の証明だけを、ファイルの SHA-256(16 進)で確かめる
 pub fn verify_provenance(sha256_hex: &str, bundle_json: &str) -> Result<(), VerifyError> {
-    verify_provenance_with_root(sha256_hex, bundle_json, SIGSTORE_PRODUCTION_TRUSTED_ROOT)
+    verify_provenance_by(sha256_hex, bundle_json, ALLOWED_SIGNERS)
+}
+
+/// 証明を作ってよいワークフローを決めて、確かめる
+pub fn verify_provenance_by(
+    sha256_hex: &str,
+    bundle_json: &str,
+    signers: &[&str],
+) -> Result<(), VerifyError> {
+    verify_provenance_with_root(
+        sha256_hex,
+        bundle_json,
+        signers,
+        SIGSTORE_PRODUCTION_TRUSTED_ROOT,
+    )
 }
 
 fn verify_provenance_with_root(
     sha256_hex: &str,
     bundle_json: &str,
+    signers: &[&str],
     root_json: &str,
 ) -> Result<(), VerifyError> {
     let digest = Sha256Hash::from_hex(sha256_hex).map_err(|_| VerifyError::HashMismatch)?;
@@ -132,7 +150,7 @@ fn verify_provenance_with_root(
     let verifier =
         Verifier::new(&root).map_err(|e| VerifyError::TrustRootOutdated(e.to_string()))?;
     let mut mismatch = None;
-    for signer in ALLOWED_SIGNERS {
+    for signer in signers {
         let policy = VerificationPolicy::new(*signer, ISSUER);
         match verifier.verify(digest, &bundle, &policy) {
             Ok(_) => return Ok(()),
@@ -141,7 +159,7 @@ fn verify_provenance_with_root(
             Err(e) => return Err(classify(e)),
         }
     }
-    Err(classify(mismatch.expect("ALLOWED_SIGNERS は空でない")))
+    Err(classify(mismatch.expect("signers は空でない")))
 }
 
 /// 鍵の一覧が古いときに出るもの(知らない公開の記録、証明書をたどれない)は、手で入れてもらう。
@@ -234,6 +252,14 @@ mod tests {
     }
 
     #[test]
+    fn モデルのワークフローでは_setup_の証明を認めない() {
+        assert!(matches!(
+            verify_provenance_by(SETUP_050, BUNDLE_050, MODEL_SIGNERS),
+            Err(VerifyError::Forged(_))
+        ));
+    }
+
+    #[test]
     fn 署名を壊した束は偽物() {
         let mut b: serde_json::Value = serde_json::from_str(BUNDLE_050).unwrap();
         let sig = b["dsseEnvelope"]["signatures"][0]["sig"]
@@ -256,6 +282,7 @@ mod tests {
         let r = verify_provenance_with_root(
             SETUP_050,
             BUNDLE_050,
+            ALLOWED_SIGNERS,
             sigstore_verify::trust_root::SIGSTORE_STAGING_TRUSTED_ROOT,
         );
         let e = r.unwrap_err();
