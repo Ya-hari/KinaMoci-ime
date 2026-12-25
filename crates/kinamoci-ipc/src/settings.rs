@@ -339,6 +339,11 @@ pub fn data_dir() -> Option<PathBuf> {
     }
 }
 
+/// 音声入力のモデルの置き場所。設定画面が置き、サーバーが読む。
+pub fn voice_model_dir() -> Option<PathBuf> {
+    data_dir().map(|dir| dir.join("voice-model"))
+}
+
 /// ログなどの状態ファイルを置くディレクトリ(Windows: `%LOCALAPPDATA%\KinaMoci`、Unix: `$XDG_STATE_HOME/kinamoci` または `$HOME/.local/state/kinamoci`)。
 pub fn state_dir() -> Option<PathBuf> {
     #[cfg(windows)]
@@ -754,7 +759,7 @@ impl Settings {
 
     /// `raw` の、知っているキーだけを書き換える(知らないキーは、そのまま残す)。
     ///
-    /// `app_modes`・`keys`・`learning`・`voice`・`default_initial_mode` は、**書き換えない**(設定画面に、まだ編集の項目がない。
+    /// `app_modes`・`keys`・`learning`・`voice`・`default_initial_mode` は、**書き換えない**(設定画面に編集の項目がないか、そのページが別に書く。
     /// 書き戻すと、読めなかった行や、新しい版が足した項目を、消してしまうため)。
     pub fn apply_to(&self, raw: &mut Value) {
         if !raw.is_object() {

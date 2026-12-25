@@ -47,7 +47,7 @@ pub fn switch(id: impl Into<ElementId>, checked: bool, on: Option<Click>) -> Any
 /// ラジオボタン(16px の丸と名前。選ばれているものは、太い輪)。
 pub fn radio(
     id: impl Into<ElementId>,
-    label: &'static str,
+    label: impl Into<SharedString>,
     checked: bool,
     on: Option<Click>,
 ) -> AnyElement {
@@ -73,7 +73,7 @@ pub fn radio(
             row.cursor_pointer().on_click(move |e, w, cx| on(e, w, cx))
         })
         .child(mark)
-        .child(label)
+        .child(label.into())
         .into_any_element()
 }
 

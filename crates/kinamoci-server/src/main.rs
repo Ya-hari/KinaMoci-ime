@@ -286,7 +286,7 @@ fn main() {
     }
     let voice_model = value_of("--voice-model")
         .map(std::path::PathBuf::from)
-        .or_else(|| kinamoci_ipc::settings::data_dir().map(|d| d.join("voice-model")));
+        .or_else(kinamoci_ipc::settings::voice_model_dir);
     if let Some(model) = voice_model {
         let exe = value_of("--voice-exe")
             .map(std::path::PathBuf::from)
