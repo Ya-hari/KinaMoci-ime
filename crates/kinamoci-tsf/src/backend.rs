@@ -147,6 +147,8 @@ pub struct Backend<C: Connector> {
     correct_after: Option<u32>,
     /// `Correct` を送ってよい(そのあとキーが来ていない)
     correct_armed: bool,
+    /// 音声入力の様子(最後の答えに付いていたもの)
+    voice: Option<ime::Voice>,
 }
 
 /// `Correct` を送った結果。
@@ -209,6 +211,7 @@ impl<C: Connector> Backend<C> {
             review_armed: false,
             correct_after: None,
             correct_armed: false,
+            voice: None,
         };
         backend.mode = backend.builtin_initial_mode();
         backend.local = backend.fresh_local();
@@ -237,6 +240,7 @@ impl<C: Connector> Backend<C> {
         self.user_toggled = false;
         self.mode_synced = false;
         self.candidates = None;
+        self.voice = None;
         self.local = self.fresh_local();
         self.shown = None;
         self.pending = None;
@@ -275,6 +279,7 @@ impl<C: Connector> Backend<C> {
         // サーバーが答えた
         self.timeouts = 0;
         let candidates = out.candidates.take();
+        let voice = out.voice.take();
         self.message = match out.notice {
             Some(ime::Notice::Registered) => Some("登録しました"),
             Some(ime::Notice::CannotRegister) => Some("登録できませんでした"),
@@ -283,12 +288,23 @@ impl<C: Connector> Backend<C> {
         };
         let out = self.apply(from_ipc_output(out));
         self.candidates = candidates;
+        self.voice = voice;
         out
     }
 
-    /// 入力中か(画面に、下線つきの文字が出ているか)。
+    /// 入力中か(画面に、下線つきの文字が出ているか、音声入力をしているか)。
     pub fn is_composing(&self) -> bool {
-        self.shown.is_some() || self.pending.is_some()
+        self.shown.is_some() || self.pending.is_some() || self.is_dictating()
+    }
+
+    /// 音声入力をしているか(文が確定していない間も含む)。
+    pub fn is_dictating(&self) -> bool {
+        self.voice.as_ref().is_some_and(|v| v.active)
+    }
+
+    /// 音声入力の様子(終わったあとの知らせも含む)。
+    pub fn voice(&self) -> Option<&ime::Voice> {
+        self.voice.as_ref()
     }
 
     /// サーバーにつながっているか。
@@ -333,7 +349,7 @@ impl<C: Connector> Backend<C> {
             }
             // 入力中でなければ、`local` は、何もない状態。サーバーも同じ決まりなので、ここで答えられる。
             // 割り当てを変えられるキー(変換・無変換・Ctrl+Space)だけは、設定がサーバーにあるので、いつも聞く
-            let ask = event.is_assignable();
+            let ask = event.is_assignable() || may_call_voice(event);
             if !ask && !self.local.test_key(event) {
                 return false;
             }
@@ -344,7 +360,8 @@ impl<C: Connector> Backend<C> {
             }
         }
         let Some(remote) = self.remote.as_mut() else {
-            return self.local.test_key(event);
+            // 音声入力は、サーバーがないと使えない(アプリに渡す)
+            return !may_call_voice(event) && self.local.test_key(event);
         };
         if self.resync.is_some() {
             // 次の `send_key` で、画面の文字を確定して、そろえる
@@ -463,7 +480,8 @@ impl<C: Connector> Backend<C> {
         match result {
             Ok(out) => {
                 self.server_errors = 0;
-                let composing = self.is_composing();
+                // 音声入力だけをしていて、文字がまだないときは、新しい入力の始まりとして覚える
+                let composing = self.shown.is_some();
                 self.take_key_output(event, out, composing)
             }
             Err(ClientError::Server(body)) if self.keep_after_server_error(&body) => {
@@ -531,6 +549,7 @@ impl<C: Connector> Backend<C> {
         self.forget_review();
         self.watch_backspace = None;
         self.shown = None;
+        self.voice = None;
         self.candidates = None;
         self.pending = None;
         self.typed = None;
@@ -683,6 +702,70 @@ impl<C: Connector> Backend<C> {
         }
     }
 
+    /// 設定で、音声入力がオンか(メニューに項目を出すか)。つながらなければ `false`。
+    pub fn voice_enabled(&mut self) -> bool {
+        self.ask_voice(ime::VoiceAction::Query, false)
+            .is_some_and(|r| r.enabled)
+    }
+
+    /// 音声入力を始める。続いていれば、話し終わりにする(メニューから)。
+    pub fn toggle_voice(&mut self, no_learning: bool) -> Option<Output> {
+        self.forget_review();
+        let out = self
+            .ask_voice(ime::VoiceAction::Toggle, no_learning)?
+            .output?;
+        self.typed = None;
+        Some(self.apply_remote(out))
+    }
+
+    /// 音声入力の、ここまでの文と様子を聞く。前と変わっていなければ `None`。
+    /// 接続が使えなくなったら、キーのときと同じく、逃げ道に移る(画面の文字は、次のキーで確定する)。
+    pub fn poll_voice(&mut self) -> Option<Output> {
+        if !self.is_dictating() {
+            return None;
+        }
+        let before = (self.shown.clone(), self.voice.clone());
+        let Some(out) = self
+            .ask_voice(ime::VoiceAction::Poll, false)
+            .and_then(|r| r.output)
+        else {
+            self.voice = None;
+            return None;
+        };
+        let out = self.apply_remote(out);
+        let changed = out.committed.is_some() || before != (self.shown.clone(), self.voice.clone());
+        changed.then_some(out)
+    }
+
+    fn ask_voice(
+        &mut self,
+        action: ime::VoiceAction,
+        no_learning: bool,
+    ) -> Option<ime::VoiceResult> {
+        if self.pending.is_some() || self.restored || self.resync.is_some() {
+            return None;
+        }
+        if !self.is_composing() {
+            self.ensure_connected();
+        }
+        let remote = self.remote.as_mut()?;
+        match remote.client.voice(remote.session, action, no_learning) {
+            Ok(result) => {
+                self.timeouts = 0;
+                Some(result)
+            }
+            // 古いサーバー(知らない method)でも、接続は使える
+            Err(ClientError::Server(body)) => {
+                self.log_server_error(&body);
+                None
+            }
+            Err(e) => {
+                self.fail_over(&e, true);
+                None
+            }
+        }
+    }
+
     // ---- 内部 ----------------------------------------------------------------
 
     fn forget_review(&mut self) {
@@ -695,6 +778,7 @@ impl<C: Connector> Backend<C> {
     fn apply(&mut self, out: Output) -> Output {
         self.shown = out.preedit.clone();
         self.candidates = None;
+        self.voice = None;
         self.restored = false;
         if self.shown.is_none() {
             self.typed = None;
@@ -707,8 +791,9 @@ impl<C: Connector> Backend<C> {
     }
 
     fn drop_remote(&mut self) {
-        // 接続を閉じれば、サーバーは、その接続の Session を片付ける
+        // 接続を閉じれば、サーバーは、その接続の Session を片付ける(音声入力も止める)
         self.remote = None;
+        self.voice = None;
         self.server_errors = 0;
         self.resync = None;
     }
@@ -1126,6 +1211,13 @@ fn starts_input(event: &KeyEvent) -> bool {
         Key::ToggleMode => true,
         _ => false,
     }
+}
+
+/// 音声入力を呼び出すことがあるキー(Ctrl+変換・Ctrl+無変換)。本当に呼び出すかは、設定を持つサーバーが決める。
+/// Ctrl+Space も選べるが、割り当てを変えられるキーなので、もともと聞いている。
+fn may_call_voice(event: &KeyEvent) -> bool {
+    let m = event.modifiers;
+    matches!(event.key, Key::Henkan | Key::Muhenkan) && m.ctrl && !m.alt && !m.shift
 }
 
 fn committed(text: String) -> Output {

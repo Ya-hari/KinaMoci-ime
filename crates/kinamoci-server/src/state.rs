@@ -19,6 +19,7 @@ use kinamoci_ipc::settings::{self, Loaded, Settings, Warning};
 use kinamoci_ipc::timefmt::format_utc_rfc3339;
 use serde_json::Value;
 
+use crate::voice::Voice;
 use crate::zenz::{Launch, Zenz};
 
 /// ファイルが変わったかを見分けるための、更新時刻と大きさ(ファイルがなければ `None`)。
@@ -74,6 +75,8 @@ pub struct ServerState {
     user_dictionary_path: Mutex<Option<PathBuf>>,
     /// 少し遅れて出る補正(設定 `conversion.zenz` がオンのときだけ動く)
     zenz: Zenz,
+    /// 音声入力(設定 `voice.enabled` がオンのときだけ使う)
+    voice: Voice,
 }
 
 /// 今日(1970-01-01 からの日数)。
@@ -137,6 +140,7 @@ impl ServerState {
             user_dictionary: Arc::new(RwLock::new(UserDictionary::new())),
             user_dictionary_path: Mutex::new(None),
             zenz: Zenz::default(),
+            voice: Voice::default(),
         }
     }
 
@@ -153,6 +157,10 @@ impl ServerState {
 
     pub fn zenz(&self) -> &Zenz {
         &self.zenz
+    }
+
+    pub fn voice(&self) -> &Voice {
+        &self.voice
     }
 
     /// ユーザー辞書を `path` から読んで、以後ここに保存する。
@@ -614,6 +622,16 @@ impl ServerState {
             .loaded
             .settings
             .keys
+    }
+
+    pub fn voice_settings(&self) -> settings::Voice {
+        self.inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .loaded
+            .settings
+            .voice
+            .clone()
     }
 
     pub fn conversion_settings(&self) -> settings::Conversion {

@@ -247,6 +247,44 @@ pub struct TypoRecord {
     pub enabled: bool,
 }
 
+/// 音声入力を呼び出すキー。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VoiceKey {
+    /// Ctrl+変換
+    #[default]
+    CtrlHenkan,
+    /// Ctrl+無変換
+    CtrlMuhenkan,
+    /// Ctrl+Space(`keys.ctrl_space` より先)
+    CtrlSpace,
+    /// キーでは呼び出さない(タスクバーの右クリックだけ)
+    None,
+}
+
+/// 音声入力(実験的。モデルのファイルがあるときだけ動く)。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Voice {
+    /// 既定はオフ
+    pub enabled: bool,
+    pub key: VoiceKey,
+    /// 「えー」や言い直しを省く。既定はオン
+    pub clean: bool,
+    /// マイクの id。`None` なら、Windows の既定
+    pub mic: Option<String>,
+}
+
+impl Default for Voice {
+    fn default() -> Voice {
+        Voice {
+            enabled: false,
+            key: VoiceKey::default(),
+            clean: true,
+            mic: None,
+        }
+    }
+}
+
 /// 設定(version 1)。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Settings {
@@ -255,6 +293,7 @@ pub struct Settings {
     pub keys: Keys,
     pub learning: Learning,
     pub typo_record: TypoRecord,
+    pub voice: Voice,
     /// 利用者の、アプリごとの最初の入力モード。組み込みの一覧より先に見る
     pub app_modes: Vec<AppModeRule>,
     /// どの一覧にも合わないアプリの、最初の入力モード
@@ -600,6 +639,36 @@ impl Settings {
             &mut settings.learning.enabled,
             &mut warnings,
         );
+        flag(
+            "voice.enabled",
+            &["voice", "enabled"],
+            &mut settings.voice.enabled,
+            &mut warnings,
+        );
+        flag(
+            "voice.clean",
+            &["voice", "clean"],
+            &mut settings.voice.clean,
+            &mut warnings,
+        );
+        if let Some(value) = lookup(root, &["voice", "key"]) {
+            match VoiceKey::deserialize(value) {
+                Ok(key) => settings.voice.key = key,
+                Err(_) => warnings.push(Warning::new(
+                    "voice.key",
+                    "\"ctrl_henkan\"・\"ctrl_muhenkan\"・\"ctrl_space\"・\"none\" のどれでもありません。既定値(\"ctrl_henkan\")にしました",
+                )),
+            }
+        }
+        if let Some(value) = lookup(root, &["voice", "mic"]) {
+            match Option::<String>::deserialize(value) {
+                Ok(mic) => settings.voice.mic = mic.filter(|m| !m.is_empty()),
+                Err(_) => warnings.push(Warning::new(
+                    "voice.mic",
+                    "文字列ではありません。Windows の既定のマイクにしました",
+                )),
+            }
+        }
         let keys = &mut settings.keys;
         for (name, out) in [
             ("henkan", &mut keys.henkan),
@@ -671,6 +740,7 @@ impl Settings {
         self.apply_to(&mut value);
         value["learning"] = serde_json::to_value(self.learning).expect("JSON にできる");
         value["keys"] = serde_json::to_value(self.keys).expect("JSON にできる");
+        value["voice"] = serde_json::to_value(&self.voice).expect("JSON にできる");
         value["default_initial_mode"] =
             serde_json::to_value(self.default_initial_mode).expect("文字列");
         value["app_modes"] = serde_json::to_value(&self.app_modes).expect("JSON にできる");
@@ -679,7 +749,7 @@ impl Settings {
 
     /// `raw` の、知っているキーだけを書き換える(知らないキーは、そのまま残す)。
     ///
-    /// `app_modes`・`keys`・`learning`・`default_initial_mode` は、**書き換えない**(設定画面に、まだ編集の項目がない。
+    /// `app_modes`・`keys`・`learning`・`voice`・`default_initial_mode` は、**書き換えない**(設定画面に、まだ編集の項目がない。
     /// 書き戻すと、読めなかった行や、新しい版が足した項目を、消してしまうため)。
     pub fn apply_to(&self, raw: &mut Value) {
         if !raw.is_object() {
@@ -1211,6 +1281,41 @@ mod tests {
         let mut raw = json!({ "conversion": { "review_margin": 500 } });
         Settings::default().apply_to(&mut raw);
         assert_eq!(raw["conversion"]["review_margin"], json!(500));
+    }
+
+    #[test]
+    fn voice_is_off_by_default_and_kept_on_save() {
+        let voice = Settings::default().voice;
+        assert!(!voice.enabled && voice.clean && voice.mic.is_none());
+        assert_eq!(voice.key, VoiceKey::CtrlHenkan);
+        let mut raw = json!({"format": FORMAT, "version": 1, "voice":
+            {"enabled": true, "key": "ctrl_space", "clean": false, "mic": "{0.0.1}.{x}", "note": "future"}});
+        let loaded = Settings::from_value(&raw);
+        assert!(loaded.warnings.is_empty());
+        assert_eq!(
+            loaded.settings.voice,
+            Voice {
+                enabled: true,
+                key: VoiceKey::CtrlSpace,
+                clean: false,
+                mic: Some("{0.0.1}.{x}".into()),
+            }
+        );
+        let before = raw["voice"].clone();
+        loaded.settings.apply_to(&mut raw);
+        assert_eq!(raw["voice"], before);
+        // 読めない値は、その項目だけ既定に戻す
+        let loaded = Settings::from_value(&json!({"format": FORMAT, "version": 1, "voice":
+            {"enabled": true, "key": "f5", "mic": 3}}));
+        assert_eq!(
+            loaded.settings.voice,
+            Voice {
+                enabled: true,
+                ..Voice::default()
+            }
+        );
+        let keys: Vec<_> = loaded.warnings.iter().map(|w| w.key.as_str()).collect();
+        assert_eq!(keys, ["voice.key", "voice.mic"]);
     }
 
     #[test]

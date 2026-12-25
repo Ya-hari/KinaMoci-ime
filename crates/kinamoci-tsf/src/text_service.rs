@@ -15,6 +15,7 @@ use std::mem::ManuallyDrop;
 use std::rc::Rc;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, OnceLock};
+use std::time::{Duration, Instant};
 
 use kinamoci_core::romaji::RomajiTable;
 use kinamoci_core::session::{Key, KeyEvent, Mode, Notice, Output, Preedit, PreeditState};
@@ -37,7 +38,9 @@ use windows::Win32::UI::TextServices::{
 use windows::Win32::UI::WindowsAndMessaging::{
     GA_ROOT, GUITHREADINFO, GetAncestor, GetForegroundWindow, GetGUIThreadInfo, GetWindowRect,
 };
-use windows::core::{BOOL, ComObject, GUID, IUnknownImpl, Interface, Ref, Result, implement};
+use windows::core::{
+    BOOL, ComObject, GUID, IUnknown, IUnknownImpl, Interface, Ref, Result, implement,
+};
 
 use kinamoci_core::app_modes;
 use kinamoci_ipc::ime::{Candidates, CandidatesKind, ReviewSuggestion, WindowLook};
@@ -383,30 +386,36 @@ fn log_anchor_failure(tried: &[String], partial: bool, fallback_found: bool) {
     );
 }
 
+/// [`caret_anchor`] の中身(編集セッションの中で呼ぶ)。
+fn caret_position(context: &ITfContext, ec: u32) -> Result<Option<Anchor>> {
+    let mut selection = [TF_SELECTION::default()];
+    let mut fetched = 0;
+    call!(context.GetSelection(ec, TF_DEFAULT_SELECTION, &mut selection, &mut fetched))?;
+    let [selection] = selection;
+    // `range` は、受け取った側が手放す
+    Ok(ManuallyDrop::into_inner(selection.range)
+        .and_then(|range| text_position(context, ec, &range)))
+}
+
 /// いまのカーソルの、画面の上の位置(読み取りだけ。文書は変えない)。アプリが教えられなければ `None`。
 fn caret_anchor(context: &ITfContext, client_id: u32) -> Option<Anchor> {
     let found = Rc::new(Cell::new(None));
     let out = Rc::clone(&found);
     let session_context = context.clone();
     let read = run_edit_session(context, client_id, TF_ES_SYNC, move |ec| {
-        let mut selection = [TF_SELECTION::default()];
-        let mut fetched = 0;
-        call!(session_context.GetSelection(
-            ec,
-            TF_DEFAULT_SELECTION,
-            &mut selection,
-            &mut fetched
-        ))?;
-        let [selection] = selection;
-        // `range` は、受け取った側が手放す
-        if let Some(range) = std::mem::ManuallyDrop::into_inner(selection.range) {
-            out.set(text_position(&session_context, ec, &range));
-        }
+        out.set(caret_position(&session_context, ec)?);
         Ok(())
     });
     // 位置が読めないアプリでは、知らせを出さないだけ
     read.ok()?;
     found.get()
+}
+
+/// この入力欄を表示している窓が、いま手前にあるか。窓が分からなければ `None`。
+fn in_front(context: &ITfContext) -> Option<bool> {
+    let view = call!(context.GetActiveView()).ok()?;
+    let owner = call!(view.GetWnd()).ok().filter(|w| !w.is_invalid())?;
+    Some(is_foreground(owner))
 }
 
 /// 候補の対象の部分(変換中は、選んでいる文節。入力中は、予測が置き換える末尾)。
@@ -461,6 +470,8 @@ struct Shown {
 struct AfterPreedit {
     candidates: Option<Candidates>,
     message: Option<&'static str>,
+    /// 音声入力の様子
+    voice: Option<String>,
     clause: Option<Clause>,
     /// 書くときに調べた、窓の位置
     anchor: Rc<Cell<Option<Anchor>>>,
@@ -592,6 +603,9 @@ fn finish_composition(
 
 /// 印を出している間、位置を読み直す間隔(ミリ秒)。
 const REVIEW_TRACK_MS: u32 = 150;
+
+/// タスクバーのメニューから音声入力を始めたとき、アプリが手前に戻るまで待つ時間。
+const VOICE_FRONT_LIMIT: Duration = Duration::from_secs(3);
 
 /// 送る前の誤変換の知らせの印を出している(出そうとしている)所。
 struct Marked {
@@ -743,6 +757,10 @@ pub struct TextService {
     review_error_logged: Cell<bool>,
     /// 最後に候補の窓に出した見た目(候補がないときに、「もしかして」だけの窓を出すため)
     last_look: RefCell<Option<WindowLook>>,
+    /// 音声入力を始めてから、アプリがまだ手前に戻っていないときの、始めた時刻。戻ったら `None`
+    voice_waits_front: Cell<Option<Instant>>,
+    /// 音声入力を始めたときの、フォーカスのある入力欄(移ったら、録音をやめる)
+    voice_home: RefCell<Option<IUnknown>>,
     _keep: KeepLoaded,
 }
 
@@ -786,6 +804,8 @@ impl TextService {
             review_overlay: RefCell::new(ReviewOverlay::default()),
             review_error_logged: Cell::new(false),
             last_look: RefCell::new(None),
+            voice_waits_front: Cell::new(None),
+            voice_home: RefCell::new(None),
             _keep: KeepLoaded::new(),
         }
     }
@@ -941,9 +961,25 @@ impl TextService {
         });
     }
 
+    /// 音声入力の様子を聞くのをやめる(サーバーの録音は、`Backend` の側で止める)。
+    fn stop_following_voice(&self) {
+        review_timer::disarm(Use::Voice);
+        let home = self.voice_home.try_borrow_mut().map(|mut h| h.take());
+        // 借りていない状態で手放す
+        drop(home);
+    }
+
+    /// いま、フォーカスのある入力欄。
+    fn focused_field(&self) -> Option<IUnknown> {
+        let thread_mgr = self.with_state(|s| s.thread_mgr.clone()).flatten()?;
+        let document = call!(thread_mgr.GetFocus()).ok()?;
+        call!(document.GetTop()).ok()?.cast().ok()
+    }
+
     /// 入力が止まった状態に戻す(失敗したときなど)。画面の文字は、そのまま残る。
     fn reset(&self) {
         self.stop_review();
+        self.stop_following_voice();
         if let Ok(mut composition) = self.composition.try_borrow_mut() {
             *composition = None;
         }
@@ -978,6 +1014,7 @@ impl ITfTextInputProcessor_Impl for TextService_Impl {
             });
             self.set_mode_query(None);
             self.stop_review();
+            self.stop_following_voice();
             self.published_mode.set(None);
             if let Some((Some(thread_mgr), _)) = &taken {
                 self.remove_indicator(thread_mgr);
@@ -1089,6 +1126,13 @@ impl ITfKeyEventSink_Impl for TextService_Impl {
                 .unwrap_or(false);
             // つなぎ直して、モードが変わることがある
             self.show_mode();
+            // アプリに渡すキーでも、出したままの知らせは消す(音声入力の間は、様子を出し続ける)
+            let dictating = self
+                .with_state(|s| s.backend.is_dictating())
+                .unwrap_or(false);
+            if !eaten && !dictating && self.notice_shown.replace(false) {
+                self.with_candidate_window(CandidateWindow::hide);
+            }
             Ok(BOOL::from(eaten))
         })
     }
@@ -1201,6 +1245,7 @@ impl TextService_Impl {
             if let Some(delay) = delay {
                 self.schedule_correction(&context, delay, self.review_key.get());
             }
+            self.follow_voice(&context);
         }
         if let Some((mode, look)) = popup
             && !keyboard_disabled(&context)
@@ -1281,6 +1326,195 @@ impl TextService_Impl {
             }
             Ok(())
         })
+    }
+
+    /// 音声入力の様子を聞くタイマーを掛ける(続いていなければ、止める)。キーを処理するたびに呼ぶ。
+    fn follow_voice(&self, context: &ITfContext) {
+        let delay = self
+            .with_state(|s| s.backend.voice().and_then(|v| v.poll_after_ms))
+            .flatten();
+        let Some(delay) = delay else {
+            self.stop_following_voice();
+            return;
+        };
+        if self.voice_home.try_borrow().is_ok_and(|h| h.is_none()) {
+            let field = self.focused_field();
+            if let Ok(mut home) = self.voice_home.try_borrow_mut() {
+                *home = field;
+            }
+        }
+        let service = self.to_object();
+        let context = context.clone();
+        review_timer::arm(Use::Voice, delay, move || service.run_voice(context));
+    }
+
+    /// 音声入力の、ここまでの文を聞いて、変わっていれば画面に出す。
+    /// ほかの入力欄やアプリに移っていたら、録音をやめる(出ている文字は、そのまま残る)。
+    fn run_voice(&self, context: ITfContext) {
+        if !self.is_active() {
+            return;
+        }
+        if !self.voice_may_continue(&context) {
+            log!("voice input stopped: another window or field is in use");
+            self.reset();
+            return;
+        }
+        let out = self.with_state(|s| s.backend.poll_voice()).flatten();
+        if let Some(out) = out {
+            if let Err(e) = self.show_voice(&context, out) {
+                log!("showing the voice input failed: {e}");
+                self.reset();
+                return;
+            }
+        } else if !self
+            .with_state(|s| s.backend.is_dictating())
+            .unwrap_or(false)
+        {
+            // サーバーが使えなくなった
+            self.with_candidate_window(CandidateWindow::hide);
+        }
+        self.follow_voice(&context);
+    }
+
+    /// 音声入力を始めた入力欄が、まだ使われているか。
+    fn voice_may_continue(&self, context: &ITfContext) -> bool {
+        let field = self.focused_field();
+        let home = self.voice_home.try_borrow().ok().and_then(|h| h.clone());
+        if field.is_none() || field != home || keyboard_disabled(context) {
+            return false;
+        }
+        match (in_front(context), self.voice_waits_front.get()) {
+            (Some(false), None) => false,
+            // メニューを閉じた直後は、タスクバーが手前のことがある
+            (Some(false), Some(since)) => since.elapsed() < VOICE_FRONT_LIMIT,
+            _ => {
+                self.voice_waits_front.set(None);
+                true
+            }
+        }
+    }
+
+    /// 音声入力の答えを、画面に出す。キーの処理の外なので、アプリの都合で後回しになることがある。
+    /// 後回しの間にキーが来たら、書かない(そのキーの答えが、全体を書き直す)。確定だけは、必ず書く。
+    fn show_voice(&self, context: &ITfContext, out: Output) -> Result<()> {
+        let Some(client_id) = self.with_state(|s| s.client_id) else {
+            return Ok(());
+        };
+        let composition = Rc::clone(&self.composition);
+        let Some(preedit) = out.preedit else {
+            let message = self
+                .with_state(|s| s.backend.voice().map(|v| v.message.clone()))
+                .flatten();
+            if out.committed.is_some() || self.composition.try_borrow().is_ok_and(|c| c.is_some()) {
+                finish_composition(
+                    context.clone(),
+                    client_id,
+                    composition,
+                    out.committed,
+                    TF_ES_ASYNCDONTCARE,
+                    None,
+                )?;
+            }
+            match message {
+                // 出ている窓の場所のまま、言葉だけを変える
+                Some(message) => {
+                    self.show_small_window(&message, Style::Notice, &WindowLook::default(), None)
+                }
+                None => self.with_candidate_window(CandidateWindow::hide),
+            }
+            return Ok(());
+        };
+        let Some((shown, after)) = self.prepare(preedit) else {
+            return Ok(());
+        };
+        let sink: ITfCompositionSink = self.to_interface();
+        let service = self.to_object();
+        let inner = context.clone();
+        let key = self.review_key.get();
+        run_edit_session(context, client_id, TF_ES_ASYNCDONTCARE, move |ec| {
+            if service.review_key.get() != key {
+                return Ok(());
+            }
+            match write_preedit(&inner, ec, &sink, &composition, shown) {
+                Ok(()) => service.after_preedit(&inner, after),
+                Err(e) => {
+                    log!("writing the voice input failed: {e}");
+                    service.reset();
+                }
+            }
+            Ok(())
+        })
+    }
+
+    /// 音声入力をしているか。設定がオフ・サーバーが使えないなら `None`(メニューに、項目を出さない)。
+    pub(crate) fn voice_state(&self) -> Option<bool> {
+        if !self.is_active() {
+            return None;
+        }
+        self.with_state(|s| {
+            let dictating = s.backend.is_dictating();
+            (dictating || s.backend.voice_enabled()).then_some(dictating)
+        })
+        .flatten()
+    }
+
+    /// タスクバーのメニューから、音声入力を始める・話し終わりにする。
+    pub(crate) fn toggle_voice(&self) {
+        let Some((thread_mgr, client_id)) = self
+            .with_state(|s| s.thread_mgr.clone().map(|t| (t, s.client_id)))
+            .flatten()
+        else {
+            return;
+        };
+        let context = call!(thread_mgr.GetFocus()).and_then(|document| call!(document.GetTop()));
+        let Ok(context) = context else {
+            return;
+        };
+        if keyboard_disabled(&context) {
+            return;
+        }
+        self.stop_review();
+        let service = self.to_object();
+        let inner = context.clone();
+        // キーの処理の外では、同期の読み取りを断るアプリがある。読めたところで始める
+        let session = EditSession::create(move |ec| {
+            let private = input_scope::is_private_field(&inner, ec).unwrap_or(false);
+            let anchor = caret_position(&inner, ec).ok().flatten();
+            service.toggle_voice_in(&inner, private, anchor);
+            Ok(())
+        });
+        let asked = call!(context.RequestEditSession(
+            client_id,
+            &session,
+            TF_ES_ASYNCDONTCARE | TF_ES_READ
+        ))
+        .and_then(|hr| hr.ok());
+        if let Err(e) = asked {
+            log!("could not start the voice input from the menu: {e}");
+        }
+    }
+
+    fn toggle_voice_in(&self, context: &ITfContext, private: bool, anchor: Option<Anchor>) {
+        self.voice_waits_front.set(Some(Instant::now()));
+        let Some(out) = self
+            .with_state(|s| s.backend.toggle_voice(private))
+            .flatten()
+        else {
+            return;
+        };
+        let empty = out.preedit.is_none();
+        if let Err(e) = self.show_voice(context, out) {
+            log!("showing the voice input failed: {e}");
+            self.reset();
+            return;
+        }
+        let message = self
+            .with_state(|s| s.backend.voice().map(|v| v.message.clone()))
+            .flatten();
+        if let Some(message) = message.filter(|_| empty) {
+            self.show_notice(&message, anchor);
+        }
+        self.follow_voice(context);
     }
 
     /// 手が止まった: サーバーに、間違っていそうな文節を聞いて、その真下に印の窓を重ねる。
@@ -1625,6 +1859,9 @@ impl TextService_Impl {
         if candidates.is_none() {
             self.with_candidate_window(CandidateWindow::hide);
         }
+        let voice = self
+            .with_state(|s| s.backend.voice().map(|v| v.message.clone()))
+            .flatten();
         let Some(preedit) = out.preedit else {
             // 知らせは、入力中の文字に付けて出すもの。なければ、捨てる
             self.with_state(|s| s.backend.take_message());
@@ -1632,7 +1869,7 @@ impl TextService_Impl {
             let notice = out.notice == Some(Notice::EngineNotReady);
             let anchor = Rc::new(Cell::new(None));
             finish_composition(
-                context,
+                context.clone(),
                 client_id,
                 composition,
                 out.committed,
@@ -1641,6 +1878,10 @@ impl TextService_Impl {
             )?;
             if notice {
                 self.show_notice("準備中です", anchor.get());
+            }
+            if let Some(voice) = voice {
+                // まだ文がない。カーソルのそばに、様子だけを出す
+                self.show_notice(&voice, caret_anchor(&context, client_id));
             }
             return Ok(());
         };
@@ -1671,6 +1912,9 @@ impl TextService_Impl {
             .with_state(|s| s.backend.candidates().cloned())
             .flatten();
         let message = self.with_state(|s| s.backend.take_message()).flatten();
+        let voice = self
+            .with_state(|s| s.backend.voice().map(|v| v.message.clone()))
+            .flatten();
         let anchor = Rc::new(Cell::new(None));
         let atom = match preedit.state {
             PreeditState::Input => input_atom,
@@ -1687,7 +1931,8 @@ impl TextService_Impl {
             });
         let shown = Shown {
             clause,
-            anchor: (candidates.is_some() || message.is_some()).then(|| Rc::clone(&anchor)),
+            anchor: (candidates.is_some() || message.is_some() || voice.is_some())
+                .then(|| Rc::clone(&anchor)),
             text: preedit.text,
             cursor: preedit.cursor,
             atom,
@@ -1697,6 +1942,7 @@ impl TextService_Impl {
             AfterPreedit {
                 candidates,
                 message,
+                voice,
                 clause,
                 anchor,
             },
@@ -1708,6 +1954,7 @@ impl TextService_Impl {
         let AfterPreedit {
             candidates,
             message,
+            voice,
             clause,
             anchor,
         } = after;
@@ -1731,6 +1978,8 @@ impl TextService_Impl {
             self.show_candidates(&candidates, anchor.get(), message);
         } else if let Some(message) = message {
             self.show_notice(message, anchor.get());
+        } else if let Some(voice) = voice {
+            self.show_notice(&voice, anchor.get());
         }
     }
 
@@ -1835,28 +2084,34 @@ impl TextService_Impl {
             Mode::Hiragana => "あ",
             Mode::Direct => "A",
         };
-        self.show_small_window(text, Style::Mode, look, anchor);
+        self.show_small_window(text, Style::Mode, look, Some(anchor));
     }
 
     /// 短い知らせを、文字のそばに出す(「準備中です」など)。次のキーで消える。位置が分からなければ、出さない。
     fn show_notice(&self, text: &str, anchor: Option<Anchor>) {
-        let Some(anchor) = anchor else {
-            return;
-        };
-        self.show_small_window(text, Style::Notice, &WindowLook::default(), anchor);
+        if anchor.is_some() {
+            self.show_small_window(text, Style::Notice, &WindowLook::default(), anchor);
+        }
     }
 
-    fn show_small_window(&self, text: &str, style: Style, look: &WindowLook, anchor: Anchor) {
+    /// `anchor` が `None` なら、出ている窓の中身だけを変える。
+    fn show_small_window(
+        &self,
+        text: &str,
+        style: Style,
+        look: &WindowLook,
+        anchor: Option<Anchor>,
+    ) {
         self.with_candidate_window(|window| {
             window.set_note(None);
             let result = window.show(
-                &[text.to_string()],
+                &candidate_layout::notice_lines(text),
                 None,
                 style,
                 "",
                 look,
-                Some(anchor.rect),
-                anchor.owner,
+                anchor.map(|a| a.rect),
+                anchor.and_then(|a| a.owner),
             );
             match result {
                 Ok(()) => self.notice_shown.set(true),

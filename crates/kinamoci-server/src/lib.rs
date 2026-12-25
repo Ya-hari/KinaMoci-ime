@@ -9,6 +9,7 @@
 //! - `single`(Windows のみ)… 1 つだけにする(名前付きミューテックス)。起動したら、辞書もパイプも触る前に取る
 //! - `ctl`(Windows のみ)… `kinamoci-ctl`(状態を見る・止める)の中身
 
+pub mod dictation;
 pub mod engine;
 pub mod ime_serve;
 pub mod learning_store;
@@ -19,6 +20,7 @@ pub mod serve;
 pub mod state;
 pub mod typo_store;
 pub mod userdict_store;
+pub mod voice;
 pub mod zenz;
 
 #[cfg(any(windows, unix))]

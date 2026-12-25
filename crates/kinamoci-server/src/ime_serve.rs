@@ -17,15 +17,17 @@ use kinamoci_core::userdict;
 use kinamoci_ipc::ime::{
     self, CorrectResult, CreateSessionResult, HelloResult, KeyParams, MAX_SESSIONS, Request,
     ReviewMark, ReviewResult, ReviewSuggestion, SessionParams, SuggestionParams, TestKeyResult,
+    VoiceAction, VoiceParams, VoiceResult,
 };
 use kinamoci_ipc::protocol::{
     ErrorBody, ErrorCode, PROTOCOL_VERSION, RequestMessage, ResponseMessage, SUPPORTED_PROTOCOLS,
 };
-use kinamoci_ipc::settings::{self, InitialMode, Settings};
+use kinamoci_ipc::settings::{self, InitialMode, Settings, VoiceKey};
 #[cfg(test)]
 use serde_json::Value;
 use serde_json::json;
 
+use crate::dictation::{self, Dictation, Press};
 use crate::log;
 use crate::serve::{Outcome, reply, serve_loop};
 use crate::state::ServerState;
@@ -209,7 +211,71 @@ fn to_wire(output: session::Output) -> ime::Output {
         watch_backspace: false,
         review_after_ms: None,
         correct_after_ms: None,
+        voice: None,
     }
+}
+
+/// 音声入力を呼び出すキーか。設定は、修飾キーが合うときだけ見る。
+fn calls_voice(state: &ServerState, params: &KeyParams) -> bool {
+    let ime::Modifiers {
+        ctrl, alt, shift, ..
+    } = params.modifiers;
+    let wanted = match params.key {
+        ime::Key::Henkan => VoiceKey::CtrlHenkan,
+        ime::Key::Muhenkan => VoiceKey::CtrlMuhenkan,
+        ime::Key::Space => VoiceKey::CtrlSpace,
+        _ => return false,
+    };
+    if !ctrl || alt || shift {
+        return false;
+    }
+    let voice = state.voice_settings();
+    voice.enabled && voice.key == wanted
+}
+
+/// 音声入力の答え。`committed` は確定する文、`voice` は出す言葉。
+fn voice_output(
+    session: &Session,
+    committed: Option<String>,
+    voice: Option<ime::Voice>,
+) -> ime::Output {
+    ime::Output {
+        consumed: true,
+        committed,
+        mode: Some(to_wire_mode(session.mode())),
+        voice,
+        ..ime::Output::default()
+    }
+}
+
+/// 続いている音声入力の、いまの文と様子。
+fn dictating(session: &Session, dictation: &Dictation) -> ime::Output {
+    let text = dictation.text();
+    ime::Output {
+        preedit: (!text.is_empty()).then(|| ime::Preedit {
+            text: text.to_string(),
+            cursor: text.chars().count(),
+            state: ime::PreeditState::Input,
+        }),
+        ..voice_output(session, None, Some(dictation.voice()))
+    }
+}
+
+/// 終わったあとの知らせ(音声入力は、もう続いていない)。
+fn voice_notice(message: &str) -> Option<ime::Voice> {
+    Some(ime::Voice {
+        message: message.to_string(),
+        active: false,
+        poll_after_ms: None,
+    })
+}
+
+/// 音声入力の間に来たキーの、扱い。
+enum VoiceKeyed {
+    /// これで答える
+    Reply(Box<ime::Output>),
+    /// ふつうのキーとして続ける。`Some` なら、音声入力の文を、先に確定する
+    Continue(Option<String>),
 }
 
 /// 1 つの接続の状態。
@@ -221,6 +287,8 @@ struct ImeConnection {
     app: Option<String>,
     /// 頼んである補正(Session ごとに、最後の 1 つ)
     corrections: HashMap<u64, Correction>,
+    /// 音声入力をしている Session。接続が切れると、いっしょに消えて、録音も止まる
+    dictations: HashMap<u64, Dictation>,
 }
 
 /// 少し遅れて出る補正の、進み具合。
@@ -256,7 +324,105 @@ impl ImeConnection {
             next_session: 1,
             app: None,
             corrections: HashMap::new(),
+            dictations: HashMap::new(),
         }
+    }
+
+    /// 音声入力を始める。入力中の文字があれば、`text` に続けて確定する。
+    fn start_voice(
+        &mut self,
+        state: &ServerState,
+        id: u64,
+        no_learning: bool,
+        text: String,
+    ) -> ime::Output {
+        drop_correction(&mut self.corrections, state.zenz(), id);
+        self.dictations.remove(&id);
+        let s = self.sessions.get_mut(&id).expect("呼ぶ側が確かめた");
+        s.set_typo_record(state.typo_record_enabled());
+        let committed = s.commit().committed;
+        state.record_typo_events(&s.take_typo_events());
+        let committed = Some(text + &committed.unwrap_or_default()).filter(|t| !t.is_empty());
+        if no_learning {
+            let message = "パスワードの欄やプライベートの窓では、音声入力を使えません";
+            return voice_output(s, committed, voice_notice(message));
+        }
+        let voice = state.voice_settings();
+        let dictation = Dictation::new(state.voice().start(voice.mic, voice.clean));
+        self.dictations.insert(id, dictation);
+        ime::Output {
+            committed,
+            ..self.poll_voice(id)
+        }
+    }
+
+    /// 音声入力の、いまの様子。終わっていれば、片付ける。
+    fn poll_voice(&mut self, id: u64) -> ime::Output {
+        let s = &self.sessions[&id];
+        let Some(dictation) = self.dictations.get_mut(&id) else {
+            // もう終わっている(別のキーで終わった、など)。画面は変えない
+            return ime::Output {
+                preedit: to_wire(session::Output {
+                    preedit: s.preedit(),
+                    ..session::Output::default()
+                })
+                .preedit,
+                ..voice_output(s, None, None)
+            };
+        };
+        dictation.update();
+        let out = match dictation.settled() {
+            Some(Press::End(Some(text))) => voice_output(s, Some(text), None),
+            Some(_) => voice_output(s, None, voice_notice(dictation.message())),
+            None => return dictating(s, dictation),
+        };
+        self.dictations.remove(&id);
+        out
+    }
+
+    /// 音声入力に関わるキーなら、処理する。
+    fn voice_key(&mut self, state: &ServerState, params: &KeyParams) -> VoiceKeyed {
+        let id = params.session;
+        let Some(s) = self.sessions.get(&id) else {
+            return VoiceKeyed::Continue(None);
+        };
+        let calls = calls_voice(state, params);
+        let Some(dictation) = self.dictations.get_mut(&id) else {
+            return if calls {
+                VoiceKeyed::Reply(Box::new(self.start_voice(
+                    state,
+                    id,
+                    params.no_learning,
+                    String::new(),
+                )))
+            } else {
+                VoiceKeyed::Continue(None)
+            };
+        };
+        if !dictation.eats(params, calls) {
+            return VoiceKeyed::Reply(Box::new(ime::Output {
+                consumed: false,
+                ..dictating(s, dictation)
+            }));
+        }
+        dictation.update();
+        let out = match dictation.press(params, calls) {
+            Press::Keep => {
+                dictation.update();
+                dictating(s, dictation)
+            }
+            Press::End(text) => {
+                let out = voice_output(s, text, None);
+                self.dictations.remove(&id);
+                out
+            }
+            Press::Restart(text) => self.start_voice(state, id, params.no_learning, text),
+            Press::PassOn(text) => {
+                self.dictations.remove(&id);
+                return VoiceKeyed::Continue(Some(text));
+            }
+        };
+        VoiceKeyed::Reply(Box::new(out))
     }
 
     fn dispatch(&mut self, state: &ServerState, message: &RequestMessage) -> Outcome {
@@ -325,6 +491,7 @@ impl ImeConnection {
             }
             Request::DeleteSession(SessionParams { session }) => {
                 drop_correction(&mut self.corrections, state.zenz(), session);
+                self.dictations.remove(&session);
                 match self.sessions.remove(&session) {
                     Some(_) => reply(ResponseMessage::ok(id, json!({}))),
                     None => unknown_session(id, session),
@@ -336,93 +503,139 @@ impl ImeConnection {
                     s.set_space_width(to_space_width(state.conversion_settings().space_width));
                     s.set_key_bindings(to_key_bindings(state.key_settings()));
                     s.set_page_size(state.window_look().page_size.into());
-                    ok(
-                        id,
-                        &TestKeyResult {
-                            eaten: s.test_key(&to_core_event(&params)),
-                        },
-                    )
+                    let calls = calls_voice(state, &params);
+                    let eaten = if let Some(dictation) = self.dictations.get(&params.session) {
+                        dictation.eats(&params, calls)
+                    } else if params.modifiers.ctrl
+                        && matches!(params.key, ime::Key::Henkan | ime::Key::Muhenkan)
+                    {
+                        // 音声入力のほかには、まだ動きがない(アプリに渡す)
+                        calls
+                    } else {
+                        calls || s.test_key(&to_core_event(&params))
+                    };
+                    ok(id, &TestKeyResult { eaten })
                 }
                 None => unknown_session(id, params.session),
             },
-            Request::SendKey(params) => match self.sessions.get_mut(&params.session) {
-                Some(s) => {
-                    // 変換器は、呼び出しごとに、いま使えるものを渡す(読み込み中なら、None)
-                    let engine = state.engine();
-                    // 設定の読み直しが、次のキーから効く
-                    let conversion = state.conversion_settings();
-                    s.set_live(to_live_options(conversion));
-                    s.set_space_width(to_space_width(conversion.space_width));
-                    s.set_key_bindings(to_key_bindings(state.key_settings()));
-                    s.set_prediction(conversion.prediction);
-                    s.set_typo_absorption(conversion.typo_absorption);
-                    if let Some(engine) = engine.as_deref() {
-                        engine.set_english_enabled(conversion.english_detect);
-                    }
-                    // 打ち間違いの記録: 設定がオンのときだけ。パスワード欄などでは、Session が溜めない
-                    s.set_typo_record(state.typo_record_enabled());
-                    // 学習: オンなら、共有の学習を渡す。パスワード欄などでは、覚えない
-                    s.set_learning(state.learning_for_session());
-                    s.set_no_learning(params.no_learning);
-                    let look = state.window_look();
-                    s.set_page_size(look.page_size.into());
-                    if conversion.prediction {
-                        state.ensure_prediction_ready();
-                    }
-                    let before = s.mode();
-                    let out = s.send_key(&to_core_event(&params), engine.as_deref());
-                    let toggled = s.mode() != before;
-                    let register = s.take_register();
-                    state.record_typo_events(&s.take_typo_events());
-                    let mut wire = reply_of(s, out, &look);
-                    if let Some(request) = register {
-                        wire.notice = handle_register(state, &request);
-                    }
-                    if toggled && state.settings().appearance.mode_popup {
-                        wire.mode_popup = Some(look);
-                    }
-                    if conversion.review_notice {
-                        // 入力中は、手が止まってから。Space で変換したら、すぐ
-                        wire.review_after_ms = wire.preedit.as_ref().map(|p| match p.state {
-                            ime::PreeditState::Input => conversion.review_delay_ms.into(),
-                            ime::PreeditState::Converting => 0,
-                        });
-                    }
-                    // 補正: Space で変換した直後に頼む。前の頼みは、どのキーでも捨てる
-                    drop_correction(&mut self.corrections, state.zenz(), params.session);
-                    if conversion.zenz
-                        && let Some(ticket) = s
-                            .correction_reading()
-                            .and_then(|reading| state.zenz().request(reading, zenz::LIMIT))
-                    {
-                        self.corrections
-                            .insert(params.session, Correction::Asked(ticket));
-                        wire.correct_after_ms = Some(zenz::POLL_MS);
-                        // 補正で文字が変わることがあるので、誤変換の知らせは、そのあとにする
-                        if let Some(after) = &mut wire.review_after_ms {
-                            *after = zenz::LIMIT.as_millis() as u32;
+            Request::SendKey(params) => {
+                let spoken = match self.voice_key(state, &params) {
+                    VoiceKeyed::Reply(out) => return ok(id, &out),
+                    VoiceKeyed::Continue(spoken) => spoken,
+                };
+                match self.sessions.get_mut(&params.session) {
+                    Some(s) => {
+                        // 変換器は、呼び出しごとに、いま使えるものを渡す(読み込み中なら、None)
+                        let engine = state.engine();
+                        // 設定の読み直しが、次のキーから効く
+                        let conversion = state.conversion_settings();
+                        s.set_live(to_live_options(conversion));
+                        s.set_space_width(to_space_width(conversion.space_width));
+                        s.set_key_bindings(to_key_bindings(state.key_settings()));
+                        s.set_prediction(conversion.prediction);
+                        s.set_typo_absorption(conversion.typo_absorption);
+                        if let Some(engine) = engine.as_deref() {
+                            engine.set_english_enabled(conversion.english_detect);
                         }
-                    } else if conversion.zenz
-                        && conversion.zenz_live
-                        && state.zenz().state() == zenz::ZenzState::Ready
-                        && s.live_correction_reading().is_some()
-                    {
-                        // ライブ変換の途中は、手が止まってから頼む(打つたびには頼まない)
-                        self.corrections
-                            .insert(params.session, Correction::WhenPaused);
-                        wire.correct_after_ms = Some(zenz::PAUSE_MS);
-                        if let Some(after) = &mut wire.review_after_ms {
-                            let settled = zenz::PAUSE_MS + zenz::LIVE_LIMIT.as_millis() as u32;
-                            *after = settled.max(*after);
+                        // 打ち間違いの記録: 設定がオンのときだけ。パスワード欄などでは、Session が溜めない
+                        s.set_typo_record(state.typo_record_enabled());
+                        // 学習: オンなら、共有の学習を渡す。パスワード欄などでは、覚えない
+                        s.set_learning(state.learning_for_session());
+                        s.set_no_learning(params.no_learning);
+                        let look = state.window_look();
+                        s.set_page_size(look.page_size.into());
+                        if conversion.prediction {
+                            state.ensure_prediction_ready();
                         }
+                        let before = s.mode();
+                        let out = s.send_key(&to_core_event(&params), engine.as_deref());
+                        let toggled = s.mode() != before;
+                        let register = s.take_register();
+                        state.record_typo_events(&s.take_typo_events());
+                        let mut wire = reply_of(s, out, &look);
+                        if let Some(request) = register {
+                            wire.notice = handle_register(state, &request);
+                        }
+                        if toggled && state.settings().appearance.mode_popup {
+                            wire.mode_popup = Some(look);
+                        }
+                        if conversion.review_notice {
+                            // 入力中は、手が止まってから。Space で変換したら、すぐ
+                            wire.review_after_ms = wire.preedit.as_ref().map(|p| match p.state {
+                                ime::PreeditState::Input => conversion.review_delay_ms.into(),
+                                ime::PreeditState::Converting => 0,
+                            });
+                        }
+                        // 補正: Space で変換した直後に頼む。前の頼みは、どのキーでも捨てる
+                        drop_correction(&mut self.corrections, state.zenz(), params.session);
+                        if conversion.zenz
+                            && let Some(ticket) = s
+                                .correction_reading()
+                                .and_then(|reading| state.zenz().request(reading, zenz::LIMIT))
+                        {
+                            self.corrections
+                                .insert(params.session, Correction::Asked(ticket));
+                            wire.correct_after_ms = Some(zenz::POLL_MS);
+                            // 補正で文字が変わることがあるので、誤変換の知らせは、そのあとにする
+                            if let Some(after) = &mut wire.review_after_ms {
+                                *after = zenz::LIMIT.as_millis() as u32;
+                            }
+                        } else if conversion.zenz
+                            && conversion.zenz_live
+                            && state.zenz().state() == zenz::ZenzState::Ready
+                            && s.live_correction_reading().is_some()
+                        {
+                            // ライブ変換の途中は、手が止まってから頼む(打つたびには頼まない)
+                            self.corrections
+                                .insert(params.session, Correction::WhenPaused);
+                            wire.correct_after_ms = Some(zenz::PAUSE_MS);
+                            if let Some(after) = &mut wire.review_after_ms {
+                                let settled = zenz::PAUSE_MS + zenz::LIVE_LIMIT.as_millis() as u32;
+                                *after = settled.max(*after);
+                            }
+                        }
+                        if let Some(text) = spoken {
+                            dictation::join(text, params.key, &mut wire);
+                        }
+                        ok(id, &wire)
                     }
-                    ok(id, &wire)
+                    None => unknown_session(id, params.session),
                 }
-                None => unknown_session(id, params.session),
-            },
+            }
+            Request::Voice(VoiceParams {
+                session,
+                action,
+                no_learning,
+            }) => {
+                if !self.sessions.contains_key(&session) {
+                    return unknown_session(id, session);
+                }
+                let enabled = state.voice_settings().enabled;
+                let output = match action {
+                    VoiceAction::Query => None,
+                    VoiceAction::Poll => Some(self.poll_voice(session)),
+                    VoiceAction::Toggle => match self.dictations.get(&session) {
+                        Some(dictation) if dictation.voice().poll_after_ms.is_some() => {
+                            dictation.stop();
+                            Some(self.poll_voice(session))
+                        }
+                        // 前の文が、確定を待っている
+                        Some(dictation) => {
+                            let text = dictation.text().to_string();
+                            Some(self.start_voice(state, session, no_learning, text))
+                        }
+                        None if enabled => {
+                            Some(self.start_voice(state, session, no_learning, String::new()))
+                        }
+                        None => None,
+                    },
+                };
+                ok(id, &VoiceResult { enabled, output })
+            }
             Request::Reset(SessionParams { session }) => match self.sessions.get_mut(&session) {
                 Some(s) => {
                     drop_correction(&mut self.corrections, state.zenz(), session);
+                    self.dictations.remove(&session);
                     s.reset();
                     reply(ResponseMessage::ok(id, json!({})))
                 }
@@ -527,7 +740,11 @@ impl ImeConnection {
                     s.set_typo_record(state.typo_record_enabled());
                     let out = s.commit();
                     state.record_typo_events(&s.take_typo_events());
-                    ok(id, &reply_of(s, out, &state.window_look()))
+                    let mut wire = reply_of(s, out, &state.window_look());
+                    if let Some(dictation) = self.dictations.remove(&session) {
+                        dictation::join(dictation.text().to_string(), ime::Key::Other, &mut wire);
+                    }
+                    ok(id, &wire)
                 }
                 None => unknown_session(id, session),
             },
@@ -597,10 +814,14 @@ fn guarded(
                     | Request::TestKey(KeyParams { session, .. })
                     | Request::Reset(SessionParams { session })
                     | Request::Commit(SessionParams { session })
-                    | Request::Correct(SessionParams { session }),
+                    | Request::Correct(SessionParams { session })
+                    | Request::Voice(VoiceParams { session, .. }),
                 ) => Some(session),
                 _ => None,
             };
+            if let Some(id) = session {
+                connection.dictations.remove(&id);
+            }
             if let Some(old) = session.and_then(|id| connection.sessions.get_mut(&id)) {
                 let mode = old.mode();
                 let mut fresh = Session::new(romaji_table());
@@ -1622,6 +1843,215 @@ mod tests {
         let status = state.status();
         assert_eq!(status.engine, EngineState::Running);
         assert_eq!(status.dictionaries[0].id, "mini");
+    }
+
+    /// 音声入力のにせのプロセスを使う状態。
+    fn state_with_voice(name: &str, voice: &str) -> ServerState {
+        let dir =
+            std::env::temp_dir().join(format!("kinamoci-server-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("settings.json");
+        std::fs::write(
+            &path,
+            format!(r#"{{"format":"kinamoci-settings","version":1,"voice":{voice}}}"#),
+        )
+        .unwrap();
+        let state = ServerState::new("1", Some(path));
+        let _ = std::fs::remove_dir_all(&dir);
+        state.set_engine(mini(), Vec::new());
+        state
+            .voice()
+            .configure(crate::voice::tests::fake(std::path::Path::new("unused")));
+        state
+    }
+
+    /// 1 つの接続で、続けて頼む。
+    struct Talk<'a>(&'a ServerState, ImeConnection);
+
+    impl Talk<'_> {
+        fn new(state: &ServerState) -> Talk<'_> {
+            let mut talk = Talk(state, ImeConnection::new());
+            talk.ask(hello());
+            talk.ask(Request::CreateSession);
+            talk
+        }
+
+        fn ask(&mut self, request: Request) -> Value {
+            let response = self.1.dispatch(self.0, &request.to_message(1)).response;
+            result_of(&response).clone()
+        }
+
+        fn params(key: Key, ctrl: bool) -> KeyParams {
+            KeyParams {
+                session: 1,
+                key,
+                modifiers: Modifiers {
+                    ctrl,
+                    ..Modifiers::default()
+                },
+                no_learning: false,
+            }
+        }
+
+        fn eaten(&mut self, key: Key, ctrl: bool) -> bool {
+            self.ask(Request::TestKey(Self::params(key, ctrl)))["eaten"] == json!(true)
+        }
+
+        fn press(&mut self, key: Key) -> Output {
+            serde_json::from_value(self.ask(Request::SendKey(Self::params(key, false)))).unwrap()
+        }
+
+        /// 音声入力を呼び出すキー(Ctrl+変換)。
+        fn call(&mut self) -> Output {
+            serde_json::from_value(self.ask(Request::SendKey(Self::params(Key::Henkan, true))))
+                .unwrap()
+        }
+
+        fn voice(&mut self, action: VoiceAction) -> VoiceResult {
+            serde_json::from_value(self.ask(Request::Voice(VoiceParams {
+                session: 1,
+                action,
+                no_learning: false,
+            })))
+            .unwrap()
+        }
+
+        /// `done` になるまで、様子を聞く。
+        fn poll(&mut self, what: &str, done: impl Fn(&Output) -> bool) -> Output {
+            let mut last = None;
+            crate::voice::tests::wait(what, || {
+                last = self.voice(VoiceAction::Poll).output;
+                last.as_ref().is_some_and(&done)
+            });
+            last.unwrap()
+        }
+
+        /// 始めて、下書きが出るまで待つ。
+        fn hear(&mut self) {
+            assert!(self.call().voice.unwrap().active);
+            self.poll("下書き", |o| shown(o) == "今日は");
+        }
+    }
+
+    fn shown(out: &Output) -> &str {
+        out.preedit.as_ref().map_or("", |p| &p.text)
+    }
+
+    #[test]
+    fn voice_does_nothing_unless_switched_on() {
+        let state = state_with_voice("voice-off", "{}");
+        let mut talk = Talk::new(&state);
+        assert!(!talk.eaten(Key::Henkan, true));
+        assert_eq!(talk.voice(VoiceAction::Query), VoiceResult::default());
+        assert_eq!(talk.voice(VoiceAction::Toggle), VoiceResult::default());
+        // 入力中でも、いままでどおりアプリに渡す
+        talk.press(Key::Char { ch: 'a' });
+        assert!(!talk.eaten(Key::Henkan, true));
+        assert!(talk.eaten(Key::Henkan, false));
+    }
+
+    #[test]
+    fn the_key_starts_and_stops_and_enter_commits() {
+        let state = state_with_voice("voice-on", r#"{"enabled":true}"#);
+        let mut talk = Talk::new(&state);
+        assert!(talk.voice(VoiceAction::Query).enabled);
+        assert!(talk.eaten(Key::Henkan, true) && !talk.eaten(Key::Muhenkan, true));
+        // 打ちかけの文字は、確定してから始める
+        talk.press(Key::Char { ch: 'a' });
+        let started = talk.call();
+        assert_eq!(started.committed.as_deref(), Some("あ"));
+        assert_eq!(started.voice.unwrap().poll_after_ms, Some(100));
+        // 文が出るまで、矢印やショートカットはアプリに渡す
+        if talk.1.dictations[&1].text().is_empty() {
+            assert!(!talk.eaten(Key::Left, false) && !talk.eaten(Key::Char { ch: 'c' }, true));
+        }
+        assert!(talk.eaten(Key::Escape, false));
+        talk.poll("下書き", |o| shown(o) == "今日は");
+        assert!(talk.eaten(Key::Left, false));
+        assert_eq!(shown(&talk.press(Key::Space)), "今日は");
+        talk.call();
+        let done = talk.poll("終わり", |o| {
+            o.voice.as_ref().is_some_and(|v| v.poll_after_ms.is_none())
+        });
+        assert_eq!(shown(&done), "今日は晴れです。");
+        assert!(done.voice.unwrap().active);
+        assert_eq!(shown(&talk.press(Key::Backspace)), "今日は晴れです");
+        let out = talk.press(Key::Enter);
+        assert_eq!(out.committed.as_deref(), Some("今日は晴れです"));
+        assert_eq!((out.preedit, out.voice), (None, None));
+        assert!(!talk.eaten(Key::Enter, false));
+    }
+
+    #[test]
+    fn enter_while_listening_commits_after_the_last_words() {
+        let state = state_with_voice("voice-enter", r#"{"enabled":true}"#);
+        let mut talk = Talk::new(&state);
+        talk.hear();
+        let out = talk.press(Key::Enter);
+        assert_eq!(out.committed, None);
+        let out = talk.poll("確定", |o| o.committed.is_some());
+        assert_eq!(out.committed.as_deref(), Some("今日は晴れです。"));
+        assert_eq!((out.preedit, out.voice), (None, None));
+    }
+
+    #[test]
+    fn other_keys_end_it() {
+        let state = state_with_voice("voice-keys", r#"{"enabled":true}"#);
+        let mut talk = Talk::new(&state);
+        // Esc は取り消し
+        talk.hear();
+        let out = talk.press(Key::Escape);
+        assert_eq!((out.committed, out.preedit, out.voice), (None, None, None));
+        // 文字は、ここまでの文を確定して、続きを打つ
+        talk.hear();
+        let out = talk.press(Key::Char { ch: 'a' });
+        assert_eq!(out.committed.as_deref(), Some("今日は"));
+        assert_eq!(out.preedit.unwrap().text, "あ");
+        talk.press(Key::Escape);
+        talk.hear();
+        let out = talk.press(Key::ToggleMode);
+        assert_eq!(out.committed.as_deref(), Some("今日は"));
+        assert_eq!(out.mode, Some(ime::Mode::Direct));
+        // 直接入力でも使える。入力を始めない文字は、確定に足す
+        talk.hear();
+        let out = talk.press(Key::Char { ch: '5' });
+        assert_eq!(out.committed.as_deref(), Some("今日は5"));
+        // アプリが入力を終わらせたら、録音もやめる
+        talk.hear();
+        talk.ask(Request::Reset(SessionParams { session: 1 }));
+        assert!(talk.1.dictations.is_empty());
+        let out = talk.voice(VoiceAction::Poll).output.unwrap();
+        assert_eq!((out.preedit, out.voice), (None, None));
+        // メニューから始めて、もう一度で終わりにして、確定する
+        assert!(
+            talk.voice(VoiceAction::Toggle)
+                .output
+                .unwrap()
+                .voice
+                .unwrap()
+                .active
+        );
+        talk.poll("下書き", |o| shown(o) == "今日は");
+        talk.voice(VoiceAction::Toggle);
+        talk.poll("終わり", |o| shown(o) == "今日は晴れです。");
+        let out = talk.ask(Request::Commit(SessionParams { session: 1 }));
+        assert_eq!(out["committed"], "今日は晴れです。");
+    }
+
+    #[test]
+    fn it_tells_why_it_cannot_listen() {
+        let state = state_with_voice("voice-blocked", r#"{"enabled":true,"mic":"blocked"}"#);
+        let mut talk = Talk::new(&state);
+        // パスワードの欄では、プロセスも起動しない
+        let mut params = Talk::params(Key::Henkan, true);
+        params.no_learning = true;
+        let out: Output = serde_json::from_value(talk.ask(Request::SendKey(params))).unwrap();
+        assert!(!out.voice.unwrap().active && talk.1.dictations.is_empty());
+        // Windows の設定で止められている
+        talk.call();
+        let out = talk.poll("理由", |o| o.voice.as_ref().is_some_and(|v| !v.active));
+        assert_eq!(out.voice.unwrap().message, "許可がない");
+        assert!(talk.1.dictations.is_empty());
     }
 
     #[test]

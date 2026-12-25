@@ -26,6 +26,7 @@ use crate::stop;
 pub enum Command {
     Hiragana,
     Direct,
+    Voice,
     Usage,
     Settings,
     Recovery,
@@ -33,9 +34,11 @@ pub enum Command {
 }
 
 /// 並び順(`None` は区切り線)。
-const ITEMS: [Option<(Command, &str)>; 8] = [
+const ITEMS: [Option<(Command, &str)>; 9] = [
     Some((Command::Hiragana, "ひらがな")),
     Some((Command::Direct, "英数")),
+    // 設定で、音声入力がオンのときだけ出す
+    Some((Command::Voice, "音声入力を始める")),
     None,
     Some((Command::Usage, "使い方")),
     Some((Command::Settings, "設定を開く")),
@@ -62,7 +65,7 @@ fn target(command: Command, dll: &Path) -> Option<(PathBuf, Option<&'static str>
     let version_dir = dll.parent()?;
     let settings = || version_dir.join("kinamoci-settings.exe");
     match command {
-        Command::Hiragana | Command::Direct => None,
+        Command::Hiragana | Command::Direct | Command::Voice => None,
         Command::Usage => Some((settings(), Some("--page usage"))),
         Command::Settings => Some((settings(), None)),
         Command::About => Some((settings(), Some("--page about"))),
@@ -76,7 +79,10 @@ fn target(command: Command, dll: &Path) -> Option<(PathBuf, Option<&'static str>
 
 /// 選べるか。開くものがある項目は、このアプリから開いてよくて、ファイルがあるときだけ。
 fn available(command: Command, dll: Option<&Path>, may_open: bool) -> bool {
-    if matches!(command, Command::Hiragana | Command::Direct) {
+    if matches!(
+        command,
+        Command::Hiragana | Command::Direct | Command::Voice
+    ) {
         return true;
     }
     may_open
@@ -93,7 +99,8 @@ fn dll() -> Option<PathBuf> {
     registration::dll_path().ok().map(PathBuf::from)
 }
 
-fn fill(menu: HMENU, mode: Mode) -> windows::core::Result<()> {
+/// `voice` は、音声入力をしているか(`None` なら、設定がオフなので、項目を出さない)。
+fn fill(menu: HMENU, mode: Mode, voice: Option<bool>) -> windows::core::Result<()> {
     let dll = dll();
     let may_open = !stop::is_app_container() && !launcher::is_elevated();
     for item in ITEMS {
@@ -101,6 +108,11 @@ fn fill(menu: HMENU, mode: Mode) -> windows::core::Result<()> {
             // SAFETY: `menu` は、作ったばかりの有効なメニュー
             unsafe { AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null()) }?;
             continue;
+        };
+        let label = match (command, voice) {
+            (Command::Voice, None) => continue,
+            (Command::Voice, Some(true)) => "音声入力を終わる",
+            _ => label,
         };
         let mut flags = MF_STRING | MF_BYCOMMAND;
         if !available(command, dll.as_deref(), may_open) {
@@ -123,7 +135,7 @@ fn fill(menu: HMENU, mode: Mode) -> windows::core::Result<()> {
 /// `at`(画面の座標)にメニューを出して、選ばれるまで待つ。選ばれなければ `None`。
 ///
 /// **この中で、メッセージが処理される(アプリから呼び戻される)ので、何も借りたまま呼ばない。**
-pub fn show(at: POINT, mode: Mode) -> Option<Command> {
+pub fn show(at: POINT, mode: Mode, voice: Option<bool>) -> Option<Command> {
     // メニューの持ち主には、このスレッドの窓が要る
     // SAFETY: このスレッドの、フォーカスのある窓(なければアクティブな窓)を読むだけ
     let owner = unsafe {
@@ -140,7 +152,7 @@ pub fn show(at: POINT, mode: Mode) -> Option<Command> {
     }
     // SAFETY: 空のメニューを作る(下で消す)
     let menu = unsafe { CreatePopupMenu() }.ok()?;
-    let chosen = match fill(menu, mode) {
+    let chosen = match fill(menu, mode, voice) {
         Ok(()) => {
             // SAFETY: `menu` と `owner` は有効。`TPM_RETURNCMD` なので、戻り値は選んだ番号
             let chosen = unsafe {
@@ -210,7 +222,7 @@ mod tests {
     #[test]
     fn every_item_has_its_own_number() {
         let commands: Vec<Command> = ITEMS.iter().flatten().map(|(c, _)| *c).collect();
-        assert_eq!(commands.len(), 6);
+        assert_eq!(commands.len(), 7);
         for command in commands {
             assert_eq!(from_id(id(command)), Some(command));
         }
