@@ -154,8 +154,13 @@ runs:
         $setup = Get-ChildItem dist -Filter *-setup.exe
         packaging/check-version-info.ps1 -Version $version -Files $setup.FullName
         $hash = (Get-FileHash $setup.FullName -Algorithm SHA256).Hash.ToLower()
-        Add-Content -Path dist/SHA256SUMS.txt -Value "$hash  $($setup.Name)" -Encoding ASCII
+        # 行末は LF にそろえる(Add-Content だと CRLF になり、sha256sum -c が読めない)
+        $sums = Join-Path $PWD 'dist\SHA256SUMS.txt'
+        [IO.File]::AppendAllText($sums, "$hash  $($setup.Name)`n")
         $eigen = Get-ChildItem build/onnxruntime -Filter eigen-*.tar.gz
         Copy-Item $eigen.FullName dist
         $hash = (Get-FileHash $eigen.FullName -Algorithm SHA256).Hash.ToLower()
-        Add-Content -Path dist/SHA256SUMS.txt -Value "$hash  $($eigen.Name)" -Encoding ASCII
+        [IO.File]::AppendAllText($sums, "$hash  $($eigen.Name)`n")
+    - name: SHA256SUMS.txt を、そのまま sha256sum -c で確かめられること
+      shell: bash
+      run: cd dist && sha256sum --check --strict SHA256SUMS.txt
