@@ -7,7 +7,7 @@
 3. 同じワークフロー([release.yml](../.github/workflows/release.yml))が、Windows でビルドして、zip・`setup.exe`・`SHA256SUMS.txt`・ビルドの証明を付ける。証明の束(sigstore の bundle)も `KinaMoci-<版>.sigstore.json` として添付する(1 つの束が zip と setup.exe の両方を含む)。設定画面の更新の確かめ(0.6.0 から)は、GitHub に聞かずに、この束で本物かを確かめる
 4. 同じワークフローの `package-linux` が、Ubuntu でビルドして、Linux 版(`kinamoci-<版>-linux-x86_64.tar.zst` と `.tar.zst.sha256`)とビルドの証明を付ける。作り方は [build-linux-package](../.github/actions/build-linux-package/action.yml)
 
-版は、release-please が `Cargo.toml`・`Cargo.lock`・fcitx5 アドオンの `frontends/fcitx5/CMakeLists.txt`(末尾に `x-release-please-version` の印がある行)・Arch Linux の `packaging/arch/PKGBUILD`(`x-release-please-start-version` と `x-release-please-end` の印の間)を一緒に上げる(`release-please-config.json` の `extra-files`)。先行版では、PKGBUILD は書き換えない(Arch の pkgver は `-` を含められず、先行版のビルドでも使わないため)。
+版は、release-please が `Cargo.toml`・`Cargo.lock`(`crates/kinamoci-zenz` のものも)・fcitx5 アドオンの `frontends/fcitx5/CMakeLists.txt`(末尾に `x-release-please-version` の印がある行)・Arch Linux の `packaging/arch/PKGBUILD`(`x-release-please-start-version` と `x-release-please-end` の印の間)を一緒に上げる(`release-please-config.json` の `extra-files`)。先行版では、PKGBUILD は書き換えない(Arch の pkgver は `-` を含められず、先行版のビルドでも使わないため)。
 
 Windows 版のビルドは、main で作った Rust のキャッシュを読み、依存している crate のライセンスの一覧は、同じワークフローの Linux の仕事(`licenses`)で作る(下の「ビルドのキャッシュ」)。
 
@@ -96,7 +96,11 @@ scripts/release/insert-contributors.sh notes.md contributors.md > notes-new.md
 
 言語モデル(`lm.kmlm`)は、ここでは作らない。モデル専用のリリース `lm-v1` から取得して、SHA-256 を照合してから入れる([corpus.md](corpus.md) の「配るモデル」。値は、ビルドの手順 [build-package](../.github/actions/build-package/action.yml) にもある)。
 
-版は、`Cargo.toml` の `workspace.package.version` と、`Cargo.lock` の KinaMoci の crate を、release-please が書き換える。
+音声入力の `onnxruntime.dll` も、ここでは作らない。専用のリリース `onnxruntime-1.32.0` から取得して、SHA-256 を照合する([voice-input.md](voice-input.md) の「ビルドの方法」)。中の Eigen(MPL-2.0)のために、修正を当てたソース(`eigen-*.tar.gz`)を、KinaMoci のリリースにも毎回添付する。
+
+zenz の補正の `kinamoci-zenz.exe` は、workspace の外の crate なので、`crates/kinamoci-zenz` に移って別にビルドする(キャッシュなしで 4〜5 分)。依存のライセンスの一覧も、別のファイル(`THIRD-PARTY-LICENSES-zenz.html`)になる。モデルは、どちらも配布物に入れない(上の「モデルのリリース」)。
+
+版は、`Cargo.toml` の `workspace.package.version` と、`crates/kinamoci-zenz/Cargo.toml`、それぞれの `Cargo.lock` の KinaMoci の crate を、release-please が書き換える。
 
 実行ファイル・DLL・`setup.exe` のプロパティ(製品名・版・説明・著作権)も、この版から自動で入る([version_info.rs](../build-support/version_info.rs) と `kinamoci.iss`)。そろっていないと、[check-version-info.ps1](../packaging/check-version-info.ps1) が CI とパッケージの作成を止める。コード署名の条件なので、実行ファイルを足すときは、ここにも足す。
 

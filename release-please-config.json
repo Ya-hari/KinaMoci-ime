@@ -23,6 +23,8 @@
       "extra-files": [
         { "type": "toml", "path": "Cargo.toml", "jsonpath": "$.workspace.package.version" },
         { "type": "toml", "path": "Cargo.lock", "jsonpath": "$.package[?(@.name.value.indexOf('kinamoci-') === 0)].version" },
+        { "type": "toml", "path": "crates/kinamoci-zenz/Cargo.toml", "jsonpath": "$.package.version" },
+        { "type": "toml", "path": "crates/kinamoci-zenz/Cargo.lock", "jsonpath": "$.package[?(@.name.value.indexOf('kinamoci-') === 0)].version" },
         { "type": "generic", "path": "frontends/fcitx5/CMakeLists.txt" },
         { "type": "generic", "path": "packaging/arch/PKGBUILD" }
       ]

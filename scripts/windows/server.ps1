@@ -3,6 +3,7 @@
 #
 # 置き場所(docs\ime.md):
 #   %ProgramFiles%\KinaMoci\<ハッシュ>\kinamoci_tsf.dll・kinamoci-server.exe・kinamoci-ctl.exe   ← 作り直すたびに、別のフォルダ
+#   (同じフォルダに、あれば、設定画面・音声入力(kinamoci-voice.exe・onnxruntime.dll)・zenz の補正(kinamoci-zenz.exe)。サーバーが、自分の隣から使う)
 #   %ProgramFiles%\KinaMoci\data\base-mozc.kmdic・sudachi.kmdic・zipcode.kmdic・english.kmdic・mozc.kmcon・lm.kmlm            ← 辞書と言語モデルは共通(約 260MB)
 # サーバーは、自分の隣の ..\data を、辞書の場所として使う。
 #
@@ -12,6 +13,15 @@ $RunKeyPath = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
 # 値の中に、`kinamoci-server` が入る(recover.ps1 の段 1 が、この名前で見つけて外す)
 $RunValueName = 'KinaMociServer'
 $DataFileNames = @('base-mozc.kmdic', 'sudachi.kmdic', 'zipcode.kmdic', 'english.kmdic', 'mozc.kmcon', 'lm.kmlm')
+
+# サーバーの隣に置く、なくても動くもの。あるものだけを入れる
+$OptionalProgramNames = @('kinamoci-settings.exe', 'kinamoci-voice.exe', 'onnxruntime.dll', 'kinamoci-zenz.exe')
+
+# 元になるサーバーの隣にある、$OptionalProgramNames のファイルの場所。
+function Get-OptionalPrograms([string]$serverExe) {
+    $dir = Split-Path -Parent $serverExe
+    return @($OptionalProgramNames | ForEach-Object { Join-Path $dir $_ } | Where-Object { Test-Path -LiteralPath $_ })
+}
 
 # 元になるファイルがそろっているか。足りなければ、説明つきの例外にする。
 function Assert-ServerSources([string]$serverExe, [string]$ctlExe, [string]$dataDir) {
@@ -26,7 +36,7 @@ function Assert-ServerSources([string]$serverExe, [string]$ctlExe, [string]$data
     if ($missing.Count -gt 0) { throw "サーバーに要るファイルが、見つかりません:`n  $($missing -join "`n  ")`n  サーバーを入れずに、DLL だけ登録するときは -NoServer を付けてください。" }
 }
 
-# サーバーの 3 つ(DLL・サーバー・ctl)から決める、フォルダ名のもと(12 文字)。どれかが変われば、別のフォルダになる。
+# プログラム(DLL・サーバー・ctl と、あれば $OptionalProgramNames)から決める、フォルダ名のもと(12 文字)。どれかが変われば、別のフォルダになる。
 function Get-ReleaseHash([string[]]$files) {
     $text = ($files | ForEach-Object { Get-PackageFileHash $_ }) -join ''
     $bytes = [Text.Encoding]::ASCII.GetBytes($text)
@@ -156,7 +166,8 @@ function Stop-KinaMociServer([string]$ctl, [int]$waitMs = 5000) {
 }
 
 # 登録されている DLL の隣にある、サーバー・ctl の場所(なければ $null)。
-# 学習の記録・打ち間違いの記録(typo-log)・ユーザー辞書を消す(解除で、利用者が選んだときだけ呼ぶ)。いまの利用者の分の、決まった名前のファイルだけ。
+# 学習の記録・打ち間違いの記録(typo-log)・ユーザー辞書・ダウンロードしたモデル(音声入力と zenz)を消す(解除で、利用者が選んだときだけ呼ぶ)。
+# いまの利用者の分の、決まった名前のファイルとフォルダだけ。
 # 設定とログは残す。消せなかったファイルを返す
 function Remove-UserData {
     $files = @()
@@ -169,6 +180,10 @@ function Remove-UserData {
         $files += Join-Path $env:LOCALAPPDATA 'KinaMoci\update-state.json'
         # ダウンロードした setup.exe(版ごとのフォルダ)
         $files += Join-Path $env:LOCALAPPDATA 'KinaMoci\updates'
+        # モデル。.part はダウンロードの途中、.old は入れ替えの途中(kinamoci-update の model.rs)
+        foreach ($model in 'voice-model', 'zenz-model') {
+            foreach ($suffix in '', '.part', '.old') { $files += Join-Path $env:LOCALAPPDATA "KinaMoci\$model$suffix" }
+        }
     }
     $left = @()
     foreach ($f in $files) {
@@ -179,11 +194,11 @@ function Remove-UserData {
 }
 
 # 解除の途中で起動し直されたサーバーが残っていれば、終わらせる(動いたままだと、終わるときに、学習の記録を書き戻す)。
-# 本人のセッションの、インストール先のサーバーだけ。残っていなければ $true
+# サーバーが動かす音声入力と zenz も(モデルを開いたままだと、消せない)。本人のセッションの、インストール先のものだけ。残っていなければ $true
 function Stop-LeftoverServer {
     $session = (Get-Process -Id $PID).SessionId
     $root = Get-InstallRoot
-    $find = { @(Get-Process -Name 'kinamoci-server' -ErrorAction SilentlyContinue | Where-Object { $_.SessionId -eq $session -and $_.Path -like "$root\*" }) }
+    $find = { @(Get-Process -Name 'kinamoci-server', 'kinamoci-voice', 'kinamoci-zenz' -ErrorAction SilentlyContinue | Where-Object { $_.SessionId -eq $session -and $_.Path -like "$root\*" }) }
     foreach ($p in (& $find)) {
         try { Stop-Process -Id $p.Id -Force -ErrorAction Stop; [void]$p.WaitForExit(5000) } catch { }
     }

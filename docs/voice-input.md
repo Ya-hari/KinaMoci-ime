@@ -211,12 +211,15 @@ ONNX Runtime に組み込まれている Eigen を、**音声入力に限った�
 
 - **Eigen には、ONNX Runtime が当てている修正を、そのまま当てる。** ONNX Runtime 1.32.0 は、ビルドのときに Eigen 5.0.1 へ修正を 2 つ当てる(`cmake/patches/eigen/`)。1 つは IBM Z 用、もう 1 つは、SSE4.2 を使わないビルドで大きな 64 ビット整数の比較を誤る不具合を直すもの。KinaMoci からは、これ以外の修正を加えない
 - **配るときに、修正を当てた Eigen のソースを、KinaMoci のリリースに一緒に付ける。** MPL-2.0 の 3.2 は、実行できる形で配るとき、修正を含むソースを受け取れるようにし、その方法を知らせることを求めているため
-- **配るときに**、[THIRD-PARTY-NOTICES.md](../THIRD-PARTY-NOTICES.md) に、ONNX Runtime と Eigen のライセンスの表示と、上のソースの入手先を書く。ONNX Runtime に付いている `ThirdPartyNotices.txt` も一緒に配る。いまは配るものに入っていないので、まだ足していない
+- [THIRD-PARTY-NOTICES.md](../THIRD-PARTY-NOTICES.md) に、ONNX Runtime と Eigen のライセンスの表示と、上のソースの入手先を書く。ONNX Runtime に付いている `LICENSE` と `ThirdPartyNotices.txt` も、配布物の `licenses\onnxruntime\` に入れる
 - `cargo deny` と `cargo about` は crate だけを調べるので、ONNX Runtime の中の Eigen は見つけない。版を上げるときは、`ThirdPartyNotices.txt` と、Eigen に当てる修正を人が確かめる
 
 ### ビルドの方法
 
-GitHub Actions の [ONNX Runtime](../.github/workflows/onnxruntime.yml) を手で動かすと、`onnxruntime.dll`、ライセンスの表示、修正を当てた Eigen のソース、使った版とハッシュの記録(`BUILD-INFO.txt`)が、成果物として残る。製品のリリースのワークフローには、まだつないでいない。
+GitHub Actions の [ONNX Runtime](../.github/workflows/onnxruntime.yml) を手で動かすと、`onnxruntime.dll`、ライセンスの表示、修正を当てた Eigen のソース、使った版とハッシュの記録(`BUILD-INFO.txt`)が、成果物として残る(90 日)。
+
+- できたものは、確かめてから、専用のリリース `onnxruntime-<版>` に置く(公開なので、1 回ごとに持ち主が決める)。配布物のビルド([build-package](../.github/actions/build-package/action.yml))は、そこから取って、決めてあるハッシュと照らす。毎回ビルドしないのは、30 分以上かかるため
+- 版を替えるときは、build-package のタグとハッシュ、[THIRD-PARTY-NOTICES.md](../THIRD-PARTY-NOTICES.md) を一緒に直す
 
 - 公式の手順は Visual Studio 2022 が前提なので、`windows-2022` で動かす。Linux から Windows 向けに作る公式の手順はない
 - `--no_telemetry` で、利用状況の収集を外す

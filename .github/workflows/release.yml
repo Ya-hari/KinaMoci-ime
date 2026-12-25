@@ -77,10 +77,14 @@ jobs:
           rustup update stable --no-self-update
           rustup default stable
       - uses: ./.github/actions/third-party-licenses
+        with:
+          zenz-output: THIRD-PARTY-LICENSES-zenz.html
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: third-party-licenses
-          path: THIRD-PARTY-LICENSES.html
+          path: |
+            THIRD-PARTY-LICENSES.html
+            THIRD-PARTY-LICENSES-zenz.html
           if-no-files-found: error
           retention-days: 7
 
@@ -125,7 +129,7 @@ jobs:
         run: |
           set -euo pipefail
           cp "$BUNDLE" "dist/KinaMoci-${TAG#v}.sigstore.json"
-          gh release upload "$TAG" dist/*.zip dist/*-setup.exe dist/SHA256SUMS.txt dist/*.sigstore.json --repo "$GITHUB_REPOSITORY" --clobber
+          gh release upload "$TAG" dist/*.zip dist/*-setup.exe dist/eigen-*.tar.gz dist/SHA256SUMS.txt dist/*.sigstore.json --repo "$GITHUB_REPOSITORY" --clobber
       # マージしたリリース PR の本文にある、説明文の下書き(持ち主が読んで、マージしたもの)を、リリースの説明文にする。
       # 下書きがなければ(印がない)、release-please の説明文のまま、次の手順で関わった人を足す。説明は docs/release.md
       - name: リリースの説明文を、リリース PR の下書きにする
@@ -221,6 +225,7 @@ jobs:
           path: |
             dist/*.zip
             dist/*-setup.exe
+            dist/eigen-*.tar.gz
             dist/SHA256SUMS.txt
           retention-days: 7
 
