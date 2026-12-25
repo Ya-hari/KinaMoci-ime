@@ -158,7 +158,7 @@ impl Summary {
             } else {
                 chars / cases as f64
             },
-            mean_rank: (found > 0).then(|| rank_sum as f64 / found as f64),
+            mean_rank: (found > 0).then_some(rank_sum as f64 / found as f64),
             unwanted_cases,
             unwanted_hits,
         }
