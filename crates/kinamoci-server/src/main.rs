@@ -30,40 +30,6 @@ fn default_voice_exe() -> std::path::PathBuf {
         .with_file_name(format!("kinamoci-voice{}", std::env::consts::EXE_SUFFIX))
 }
 
-#[cfg(any(windows, unix))]
-fn default_data_dir() -> std::path::PathBuf {
-    let exe_dir = std::env::current_exe()
-        .ok()
-        .and_then(|p| p.parent().map(std::path::Path::to_path_buf))
-        .unwrap_or_default();
-    #[cfg(windows)]
-    let candidates = [exe_dir.join("..").join("data"), exe_dir.join("data")];
-    #[cfg(unix)]
-    let candidates = {
-        let mut dirs = vec![
-            exe_dir.join("..").join("data"),
-            exe_dir.join("data"),
-            exe_dir
-                .join("..")
-                .join("share")
-                .join("kinamoci")
-                .join("data"),
-        ];
-        if let Some(user_data) = kinamoci_ipc::settings::data_dir() {
-            dirs.push(user_data.join("data"));
-        }
-        dirs.push(std::path::PathBuf::from("/usr/local/share/kinamoci/data"));
-        dirs.push(std::path::PathBuf::from("/usr/share/kinamoci/data"));
-        dirs
-    };
-    for dir in &candidates {
-        if dir.is_dir() {
-            return dir.clone();
-        }
-    }
-    exe_dir.join("data")
-}
-
 #[cfg(unix)]
 mod unix_signal {
     use std::sync::Arc;
@@ -262,7 +228,7 @@ fn main() {
     };
     let data_dir = value_of("--data-dir")
         .map(std::path::PathBuf::from)
-        .unwrap_or_else(default_data_dir);
+        .unwrap_or_else(kinamoci_ipc::settings::installed_data_dir);
     log!(
         "starting: version={version} pid={} pipe={pipe_path} ime-pipe={ime_pipe_path} settings={settings_path:?} data={}",
         std::process::id(),
@@ -272,18 +238,25 @@ fn main() {
     let state = Arc::new(ServerState::new(version, settings_path));
     #[cfg(unix)]
     unix_signal::install(Arc::clone(&state));
-    let zenz_model = value_of("--zenz-model")
+    // zenz のモデル: インストール先にあれば、それを使う。なければ、設定画面が置いたもの
+    let zenz_models = match value_of("--zenz-model") {
+        Some(model) => vec![model.into()],
+        None => std::iter::once(data_dir.clone())
+            .chain(kinamoci_ipc::settings::zenz_model_dir())
+            .map(|dir| dir.join(kinamoci_ipc::settings::ZENZ_MODEL_FILE))
+            .collect(),
+    };
+    let zenz_exe = value_of("--zenz-exe")
         .map(std::path::PathBuf::from)
-        .or_else(|| {
-            kinamoci_ipc::settings::zenz_model_dir()
-                .map(|d| d.join(kinamoci_server::zenz::MODEL_FILE))
-        });
-    if let Some(model) = zenz_model {
-        let exe = value_of("--zenz-exe")
-            .map(std::path::PathBuf::from)
-            .unwrap_or_else(default_zenz_exe);
-        state.configure_zenz(kinamoci_server::zenz::Launch::new(exe, &model));
-    }
+        .unwrap_or_else(default_zenz_exe);
+    state.configure_zenz(
+        zenz_models
+            .iter()
+            .map(|model: &std::path::PathBuf| {
+                kinamoci_server::zenz::Launch::new(zenz_exe.clone(), model)
+            })
+            .collect(),
+    );
     let voice_model = value_of("--voice-model")
         .map(std::path::PathBuf::from)
         .or_else(kinamoci_ipc::settings::voice_model_dir);

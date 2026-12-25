@@ -22,6 +22,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 pub use kinamoci_ipc::protocol::ZenzState;
+use kinamoci_ipc::settings::zenz_cpu_supported;
 
 use crate::log;
 
@@ -42,9 +43,6 @@ const MAX_FAILURES: u32 = 3;
 
 /// 頼みに、これより長く答えがなければ、固まったとみなして立て直す。
 const STUCK: Duration = Duration::from_secs(5);
-
-/// モデルのファイル名(`kinamoci_ipc::settings::zenz_model_dir` の中)。隣に、META(`zenz.gguf.meta.json`)が要る。
-pub const MODEL_FILE: &str = "zenz.gguf";
 
 /// 動かすプログラムと引数。
 #[derive(Debug, Clone)]
@@ -122,6 +120,9 @@ struct Job {
 }
 
 struct Slot {
+    /// 動かし方の候補(モデルの場所ごと。先にあるものを使う)
+    launches: Vec<Launch>,
+    /// オンにしたときに選んだもの
     launch: Option<Launch>,
     on: bool,
     /// オンにした直後(専用のスレッドが、失敗の回数を 0 に戻して、起動し直す)
@@ -151,6 +152,7 @@ impl Default for Zenz {
         Zenz {
             shared: Arc::new(Shared {
                 slot: Mutex::new(Slot {
+                    launches: Vec::new(),
                     launch: None,
                     on: false,
                     fresh: false,
@@ -174,9 +176,9 @@ impl Drop for Zenz {
 }
 
 impl Zenz {
-    /// 動かすプログラムを決める(まだ動かさない)。
-    pub fn configure(&self, launch: Launch) {
-        lock(&self.shared.slot).launch = Some(launch);
+    /// 動かすプログラムの候補を決める(まだ動かさない)。ファイルがそろっている、最初のものを使う。
+    pub fn configure(&self, launches: Vec<Launch>) {
+        lock(&self.shared.slot).launches = launches;
     }
 
     /// 設定に合わせて、動かす・止める。何度呼んでもよい(動かせなかったときは、ファイルを見直す)。
@@ -194,14 +196,15 @@ impl Zenz {
             return;
         }
         let before = slot.state;
-        slot.state = if !cpu_supported() {
+        slot.state = if !zenz_cpu_supported() {
             ZenzState::UnsupportedCpu
-        } else if !slot.launch.as_ref().is_some_and(Launch::installed) {
-            ZenzState::NotInstalled
-        } else {
+        } else if let Some(launch) = slot.launches.iter().find(|l| l.installed()).cloned() {
+            slot.launch = Some(launch);
             slot.on = true;
             slot.fresh = true;
             ZenzState::Starting
+        } else {
+            ZenzState::NotInstalled
         };
         if slot.state != before {
             log!("zenz: {:?}", slot.state);
@@ -264,21 +267,6 @@ impl Zenz {
             limit,
             answer,
         })
-    }
-}
-
-/// llama.cpp のビルドが前提にしている命令(AVX2 など)が、この CPU にあるか。ないまま動かすと、落ちる。
-fn cpu_supported() -> bool {
-    #[cfg(target_arch = "x86_64")]
-    {
-        std::arch::is_x86_feature_detected!("avx2")
-            && std::arch::is_x86_feature_detected!("fma")
-            && std::arch::is_x86_feature_detected!("f16c")
-            && std::arch::is_x86_feature_detected!("bmi2")
-    }
-    #[cfg(not(target_arch = "x86_64"))]
-    {
-        true
     }
 }
 
@@ -576,7 +564,7 @@ pub(crate) mod tests {
 
     fn started() -> Zenz {
         let zenz = Zenz::default();
-        zenz.configure(fake("echo"));
+        zenz.configure(vec![fake("echo")]);
         zenz.set_enabled(true);
         wait_for("ready", || zenz.state() == ZenzState::Ready);
         zenz
@@ -594,7 +582,7 @@ pub(crate) mod tests {
 
     #[test]
     fn answers_come_back_for_each_request() {
-        if !cpu_supported() {
+        if !zenz_cpu_supported() {
             return;
         }
         let zenz = started();
@@ -611,7 +599,7 @@ pub(crate) mod tests {
 
     #[test]
     fn a_cancelled_request_stops_and_the_next_one_works() {
-        if !cpu_supported() {
+        if !zenz_cpu_supported() {
             return;
         }
         let zenz = started();
@@ -631,7 +619,7 @@ pub(crate) mod tests {
 
     #[test]
     fn a_crash_loses_only_that_answer() {
-        if !cpu_supported() {
+        if !zenz_cpu_supported() {
             return;
         }
         let zenz = started();
@@ -649,17 +637,17 @@ pub(crate) mod tests {
 
     #[test]
     fn it_gives_up_after_failing_in_a_row_and_tries_again_when_switched_on() {
-        if !cpu_supported() {
+        if !zenz_cpu_supported() {
             return;
         }
         let zenz = Zenz::default();
-        zenz.configure(fake("crash"));
+        zenz.configure(vec![fake("crash")]);
         zenz.set_enabled(true);
         wait_for("failed", || zenz.state() == ZenzState::Failed);
         assert!(zenz.request("あ", LIMIT).is_none());
         zenz.set_enabled(true);
         assert_eq!(zenz.state(), ZenzState::Failed);
-        zenz.configure(fake("echo"));
+        zenz.configure(vec![fake("echo")]);
         zenz.set_enabled(false);
         zenz.set_enabled(true);
         wait_for("ready", || zenz.state() == ZenzState::Ready);
@@ -667,7 +655,7 @@ pub(crate) mod tests {
 
     #[test]
     fn missing_files_are_reported_and_checked_again() {
-        if !cpu_supported() {
+        if !zenz_cpu_supported() {
             return;
         }
         let zenz = Zenz::default();
@@ -675,10 +663,11 @@ pub(crate) mod tests {
         assert_eq!(zenz.state(), ZenzState::NotInstalled);
         let mut launch = fake("echo");
         launch.needs = vec!["no-such-model.gguf".into()];
-        zenz.configure(launch);
+        zenz.configure(vec![launch.clone()]);
         zenz.set_enabled(true);
         assert_eq!(zenz.state(), ZenzState::NotInstalled);
-        zenz.configure(fake("echo"));
+        // 1 つ目の場所になければ、次の場所を使う
+        zenz.configure(vec![launch, fake("echo"), fake("crash")]);
         zenz.set_enabled(true);
         wait_for("ready", || zenz.state() == ZenzState::Ready);
     }
