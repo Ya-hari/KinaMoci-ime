@@ -103,7 +103,7 @@
 | `conversion.review_notice` | 真偽。送る前の誤変換の知らせ(手が止まったら、間違っていそうな文節の下線を変える。[misconversion-notice-plan.md](misconversion-notice-plan.md)) | `true` |
 | `conversion.review_delay_ms` | 整数 200〜5000。手が止まってから、知らせるまでの時間(ミリ秒) | `800` |
 | `conversion.review_margin` | 整数 0〜5000。知らせる境目(1 位と、近い候補の点の差がこれより小さい文節に印を付ける。小さいほど、印が少ない)。**設定画面には出さない裏の値**で、保存しても書き換えない | `800` |
-| `conversion.zenz` | 真偽。実験的。Space で変換したあと、少し遅れて zenz の補正を出す([ime.md](ime.md) の `Correct`)。`kinamoci-zenz`(サーバーの隣)とモデル(`%LOCALAPPDATA%\KinaMoci\zenz-model` の `zenz.gguf`。サーバーの `--zenz-model` で変えられる)がなければ、オンでも何もしない。設定画面では「変換」のページにある(`kinamoci-zenz` が入っている版だけ) | `false` |
+| `conversion.zenz` | 真偽。実験的。Space で変換したあと、少し遅れて zenz の補正を出す([ime.md](ime.md) の `Correct`)。`kinamoci-zenz`(サーバーの隣)とモデル(`zenz.gguf`。インストール先の `data` にあればそれを、なければ `%LOCALAPPDATA%\KinaMoci\zenz-model` を使う。サーバーの `--zenz-model` で変えられる)がなければ、オンでも何もしない。AVX2 などがない CPU でも動かさず、設定画面に理由を出す(この値は変えない)。設定画面では「変換」のページにある(`kinamoci-zenz` が入っている版だけ) | `true` |
 | `conversion.zenz_live` | 真偽。実験的。ライブ変換の途中で、手が 0.25 秒止まったときにも、zenz の補正を出す。`conversion.zenz` と `conversion.live` がオンのときだけ効く。オフにしても、Space のあとの補正は出る。設定画面では「変換」のページにある(`kinamoci-zenz` が入っている版だけ) | `true` |
 | `voice.enabled` | 真偽。実験的。音声入力([voice-input.md](voice-input.md))。`voice` の 4 つは、設定画面の「音声入力」のページで変えられる(音声入力のプログラムが入っている版だけ。ほかのページの保存では書き換えない) | `false` |
 | `voice.key` | `"ctrl_henkan"`・`"ctrl_muhenkan"`・`"ctrl_space"`(`keys.ctrl_space` より先)・`"none"`。音声入力を呼び出すキー | `"ctrl_henkan"` |

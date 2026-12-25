@@ -1,6 +1,8 @@
 //! 「変換」のページの、zenz の補正の欄(実験的)。オン・オフ、途中の補正、モデルのダウンロードと削除。
 //! 補正の動きは docs/ime.md、ダウンロードの決まりは docs/update.md。
 //!
+//! - 既定はオン。モデルは KinaMoci と一緒に入る。入っていない版では、ここからダウンロードする
+//! - CPU が合わなければ、オフと見せて、押せなくする(設定ファイルは変えない。サーバーも、同じ見分けで動かさない)
 //! - モデルがないままオンにすると、ダウンロードして確かめ、**置き終わってから**、設定をオンにする
 //! - 設定ファイルに書くのは `worker.rs`(`Command::SaveZenz`)
 
@@ -22,6 +24,14 @@ use crate::window::{group, note, row};
 use crate::worker::Command;
 
 const NAME: &str = "zenz の補正";
+const UNSUPPORTED: &str = "この PC の CPU では動かないので、自動でオフにしています(AVX2 などの命令が要ります)。ほかの変換は、いつもどおり使えます";
+const FAILED: &str = "続けて失敗したので、止めています。オフにして、オンにし直すと、また試します";
+
+/// モデルが、KinaMoci と一緒に入っているか(サーバーは、こちらを先に使う)。
+fn bundled() -> bool {
+    let model = settings::installed_data_dir().join(settings::ZENZ_MODEL_FILE);
+    model.is_file() && model.with_extension("gguf.meta.json").is_file()
+}
 
 /// 補正のプログラムが、この版に入っているか(サーバーと同じく、自分の隣を見る)。
 pub fn available() -> bool {
@@ -35,6 +45,9 @@ pub struct ZenzSection {
     enabled: bool,
     /// ライブ変換の途中でも補正するか
     live: bool,
+    /// この CPU で動くか
+    supported: bool,
+    bundled: bool,
     /// サーバーから見た状態(止まっている・古いサーバーなら `None`)
     server: Option<ZenzState>,
     model: Model,
@@ -61,19 +74,21 @@ impl ZenzSection {
             }
         })
         .detach();
-        let model = Model::zenz();
-        let dir = settings::zenz_model_dir();
-        Self {
+        let mut section = Self {
             enabled: conversion.zenz,
             live: conversion.zenz_live,
             server: None,
-            state: State::look(&model, dir.as_deref()),
-            model,
-            dir,
+            supported: settings::zenz_cpu_supported(),
+            bundled: false,
+            state: State::Missing(0),
+            model: Model::zenz(),
+            dir: settings::zenz_model_dir(),
             confirm_remove: false,
             error: None,
             commands,
-        }
+        };
+        section.look_at_model();
+        section
     }
 
     /// ほかのページに移った(ダウンロードは続ける)。
@@ -90,9 +105,15 @@ impl ZenzSection {
     }
 
     fn look_at_model(&mut self) {
-        if !self.state.busy() {
-            self.state = State::look(&self.model, self.dir.as_deref());
+        if self.state.busy() {
+            return;
         }
+        self.bundled = bundled();
+        self.state = if self.bundled {
+            State::Installed
+        } else {
+            State::look(&self.model, self.dir.as_deref())
+        };
     }
 
     fn save(&mut self, cx: &mut Context<Self>) {
@@ -207,6 +228,10 @@ impl ZenzSection {
 
     fn buttons(&self, cx: &mut Context<Self>) -> Div {
         let buttons = h_flex().flex_none().gap(px(8.));
+        // 一緒に入ったモデルは、ここでは消さない
+        if self.bundled {
+            return buttons;
+        }
         if self.confirm_remove {
             return buttons
                 .child(controls::button(
@@ -249,7 +274,7 @@ impl ZenzSection {
                         )
                     }))
                     // 設定はオンなのに、モデルがない(消えた、新しい版になった)とき
-                    .children((missing && self.enabled).then(|| {
+                    .children((missing && self.enabled && self.supported).then(|| {
                         controls::button(
                             "zenz-model-get",
                             "ダウンロード",
@@ -272,10 +297,12 @@ impl Render for ZenzSection {
                 "変換のすぐあとに、小さな言語モデル(zenz)の直しを出す。文字は、この PC の外に出ません",
                 controls::switch(
                     "zenz-enabled",
-                    self.enabled || downloading,
-                    Self::tap(cx, !matches!(self.state, State::Removing), |section, cx| {
-                        section.toggle(cx)
-                    }),
+                    self.supported && (self.enabled || downloading),
+                    Self::tap(
+                        cx,
+                        self.supported && !matches!(self.state, State::Removing),
+                        |section, cx| section.toggle(cx),
+                    ),
                 ),
             ),
             row(
@@ -284,7 +311,7 @@ impl Render for ZenzSection {
                 controls::switch(
                     "zenz-live",
                     self.live,
-                    Self::tap(cx, self.enabled, |section, cx| {
+                    Self::tap(cx, self.supported && self.enabled, |section, cx| {
                         section.live = !section.live;
                         section.save(cx);
                     }),
@@ -292,7 +319,11 @@ impl Render for ZenzSection {
             ),
             row(
                 "補正のモデル",
-                if self.confirm_remove {
+                if self.bundled {
+                    "KinaMoci と一緒に入っています".into()
+                } else if !self.supported && matches!(self.state, State::Missing(0)) {
+                    "この PC では使わないので、入れる必要はありません".into()
+                } else if self.confirm_remove {
                     "補正をオフにして、モデルを消します。使うときは、またダウンロードします".into()
                 } else {
                     download::model_text(NAME, &self.state, self.model.size(), self.enabled)
@@ -309,8 +340,10 @@ impl Render for ZenzSection {
         if let Some(error) = &self.error {
             rows.push(line(error.clone(), theme::bad()));
         }
-        if self.enabled && matches!(self.state, State::Installed) {
-            rows.extend(problem(self.server).map(|text| line(text, theme::caution())));
+        if !self.supported {
+            rows.insert(2, line(UNSUPPORTED, theme::caution()));
+        } else if self.enabled && self.server == Some(ZenzState::Failed) {
+            rows.push(line(FAILED, theme::caution()));
         }
         rows.push(line(
             "モデルは zenz-v3.2-xsmall(Keita Miwa、CC BY-SA 4.0)です。文によっては、かえって間違えることがあります。元の変換は、候補に残ります",
@@ -326,35 +359,4 @@ fn line(text: impl Into<SharedString>, color: Hsla) -> AnyElement {
         .px(px(10.))
         .child(note(text, color))
         .into_any_element()
-}
-
-/// オンにしてモデルもあるのに、サーバーで動いていないわけ。
-fn problem(server: Option<ZenzState>) -> Option<&'static str> {
-    match server? {
-        ZenzState::UnsupportedCpu => {
-            Some("この PC の CPU では動かないので、補正は出ません(AVX2 が要ります)")
-        }
-        ZenzState::Failed => {
-            Some("続けて失敗したので、止めています。オフにして、オンにし直すと、また試します")
-        }
-        // 保存した直後は、読み直す前の状態が、少しの間だけ届く
-        ZenzState::Off
-        | ZenzState::NotInstalled
-        | ZenzState::Starting
-        | ZenzState::Ready
-        | ZenzState::Unknown => None,
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{ZenzState, problem};
-
-    #[test]
-    fn 動かないわけは_直し方が違うものだけ出す() {
-        assert!(problem(Some(ZenzState::UnsupportedCpu)).is_some_and(|t| t.contains("CPU")));
-        assert!(problem(Some(ZenzState::Failed)).is_some_and(|t| t.contains("オンにし直す")));
-        assert_eq!(problem(Some(ZenzState::Ready)), None);
-        assert_eq!(problem(None), None);
-    }
 }

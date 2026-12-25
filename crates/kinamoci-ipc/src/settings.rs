@@ -160,7 +160,7 @@ pub struct Conversion {
     /// 知らせる境目(1 位と、近い候補の点の差がこれより小さい文節に印を付ける)。0〜5000。既定は 800。
     /// 設定画面には出さない(設定ファイルにだけ書ける、裏の値)
     pub review_margin: u16,
-    /// 少し遅れて zenz の補正を出す(実験的。モデルのファイルがあるときだけ動く)。既定はオフ
+    /// 少し遅れて zenz の補正を出す(実験的。モデルのファイルがあり、CPU が合うときだけ動く)。既定はオン
     pub zenz: bool,
     /// ライブ変換の途中で手が止まったときも、zenz の補正を出す(`zenz` がオンのときだけ効く)。既定はオン
     pub zenz_live: bool,
@@ -178,7 +178,7 @@ impl Default for Conversion {
             review_notice: true,
             review_delay_ms: 800,
             review_margin: 800,
-            zenz: false,
+            zenz: true,
             zenz_live: true,
         }
     }
@@ -360,7 +360,59 @@ pub fn state_dir() -> Option<PathBuf> {
     }
 }
 
-/// zenz の補正のモデルの置き場所。設定画面が置き、サーバーが読む。
+/// 辞書などの、インストール先のデータのフォルダ(サーバーと設定画面は、同じフォルダにある)。
+pub fn installed_data_dir() -> PathBuf {
+    let exe_dir = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(Path::to_path_buf))
+        .unwrap_or_default();
+    #[cfg(not(unix))]
+    let candidates = [exe_dir.join("..").join("data"), exe_dir.join("data")];
+    #[cfg(unix)]
+    let candidates = {
+        let mut dirs = vec![
+            exe_dir.join("..").join("data"),
+            exe_dir.join("data"),
+            exe_dir
+                .join("..")
+                .join("share")
+                .join("kinamoci")
+                .join("data"),
+        ];
+        if let Some(user_data) = data_dir() {
+            dirs.push(user_data.join("data"));
+        }
+        dirs.push(PathBuf::from("/usr/local/share/kinamoci/data"));
+        dirs.push(PathBuf::from("/usr/share/kinamoci/data"));
+        dirs
+    };
+    for dir in &candidates {
+        if dir.is_dir() {
+            return dir.clone();
+        }
+    }
+    exe_dir.join("data")
+}
+
+/// zenz の補正のモデルのファイル名。隣に、META(`zenz.gguf.meta.json`)が要る。
+pub const ZENZ_MODEL_FILE: &str = "zenz.gguf";
+
+/// zenz の補正のプログラムが前提にしている命令(AVX2 など)が、この CPU にあるか。ないまま動かすと、落ちる。
+pub fn zenz_cpu_supported() -> bool {
+    #[cfg(target_arch = "x86_64")]
+    {
+        std::arch::is_x86_feature_detected!("avx2")
+            && std::arch::is_x86_feature_detected!("fma")
+            && std::arch::is_x86_feature_detected!("f16c")
+            && std::arch::is_x86_feature_detected!("bmi2")
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    {
+        true
+    }
+}
+
+/// zenz の補正のモデルを、設定画面がダウンロードして置く場所。サーバーは、インストール先([`installed_data_dir`])にないときに読む。
 pub fn zenz_model_dir() -> Option<PathBuf> {
     data_dir().map(|dir| dir.join("zenz-model"))
 }
@@ -1329,17 +1381,17 @@ mod tests {
     }
 
     #[test]
-    fn zenz_is_off_by_default_and_kept_on_save() {
+    fn zenz_is_on_by_default_and_kept_on_save() {
         let default = Settings::default().conversion;
-        assert!(!default.zenz && default.zenz_live);
+        assert!(default.zenz && default.zenz_live);
         let mut raw = json!({
-            "format": FORMAT, "version": 1, "conversion": {"zenz": true, "zenz_live": false}
+            "format": FORMAT, "version": 1, "conversion": {"zenz": false, "zenz_live": false}
         });
         let loaded = Settings::from_value(&raw);
-        assert!(loaded.settings.conversion.zenz && !loaded.settings.conversion.zenz_live);
+        assert!(!loaded.settings.conversion.zenz && !loaded.settings.conversion.zenz_live);
         assert!(loaded.warnings.is_empty());
         Settings::default().apply_to(&mut raw);
-        assert_eq!(raw["conversion"]["zenz"], json!(true));
+        assert_eq!(raw["conversion"]["zenz"], json!(false));
         assert_eq!(raw["conversion"]["zenz_live"], json!(false));
     }
 

@@ -1133,7 +1133,7 @@ mod tests {
         .unwrap();
         let state = ServerState::new("1", Some(path));
         state.set_engine(mini(), Vec::new());
-        state.configure_zenz(crate::zenz::tests::fake("echo"));
+        state.configure_zenz(vec![crate::zenz::tests::fake("echo")]);
         (state, dir)
     }
 

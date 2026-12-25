@@ -97,7 +97,10 @@ fn main() {
     engine::warm_up(&converter);
 
     let zenz = Zenz::default();
-    zenz.configure(Launch::new(PathBuf::from(&args[1]), Path::new(&args[2])));
+    zenz.configure(vec![Launch::new(
+        PathBuf::from(&args[1]),
+        Path::new(&args[2]),
+    )]);
     let started = Instant::now();
     zenz.set_enabled(true);
     while zenz.state() == ZenzState::Starting {

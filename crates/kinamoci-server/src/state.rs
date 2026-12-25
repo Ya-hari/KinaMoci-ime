@@ -145,8 +145,8 @@ impl ServerState {
     }
 
     /// 補正を作るプログラムを決めて、設定がオンなら動かし始める。
-    pub fn configure_zenz(&self, launch: Launch) {
-        self.zenz.configure(launch);
+    pub fn configure_zenz(&self, launches: Vec<Launch>) {
+        self.zenz.configure(launches);
         self.sync_zenz();
     }
 

@@ -65,7 +65,7 @@ kinamoci-dictool licenses build/*.kmdic --notices-dir dist/notices   # 同梱が
 
 ## モデルのパック(`.gguf`)
 
-zenz(かな漢字変換のモデル。CC BY-SA 4.0)を、辞書と同じように、ライセンスの情報つきで扱うためのもの。配布物には入れず、使う人だけがダウンロードする([update.md](update.md) の「モデルのダウンロード」)。
+zenz(かな漢字変換のモデル。CC BY-SA 4.0)を、辞書と同じように、ライセンスの情報つきで扱うためのもの。配布物の `data` に入れる。入っていなければ、設定画面からダウンロードできる([update.md](update.md) の「モデルのダウンロード」)。
 
 ```sh
 scripts/fetch/zenz.sh xsmall      # small も。work/sources/zenz-xsmall/ に取得して、sha256 を確かめる
