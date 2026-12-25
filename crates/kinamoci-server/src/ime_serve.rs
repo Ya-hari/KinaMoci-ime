@@ -29,7 +29,7 @@ use serde_json::json;
 use crate::log;
 use crate::serve::{Outcome, reply, serve_loop};
 use crate::state::ServerState;
-use crate::zenz::{self, Poll, Ticket};
+use crate::zenz::{self, Poll, Ticket, Zenz};
 
 /// ローマ字の表は、どの Session でも同じなので、1 度だけ作る。
 fn romaji_table() -> Arc<RomajiTable> {
@@ -220,7 +220,21 @@ struct ImeConnection {
     /// `Hello` で聞いた、アプリの名前(`exe:code` など)
     app: Option<String>,
     /// 頼んである補正(Session ごとに、最後の 1 つ)
-    corrections: HashMap<u64, Ticket>,
+    corrections: HashMap<u64, Correction>,
+}
+
+/// 少し遅れて出る補正の、進み具合。
+enum Correction {
+    /// ライブ変換の途中: 手が止まって、DLL が聞きに来たら、頼む
+    WhenPaused,
+    Asked(Ticket),
+}
+
+/// 頼んである補正を捨てる(キーが来たときなど)。作っている途中なら、やめさせる。
+fn drop_correction(corrections: &mut HashMap<u64, Correction>, zenz: &Zenz, session: u64) {
+    if let Some(Correction::Asked(ticket)) = corrections.remove(&session) {
+        zenz.cancel(&ticket);
+    }
 }
 
 fn error(id: u64, code: ErrorCode, message: impl Into<String>) -> Outcome {
@@ -310,7 +324,7 @@ impl ImeConnection {
                 ok(id, &CreateSessionResult { session, mode })
             }
             Request::DeleteSession(SessionParams { session }) => {
-                self.corrections.remove(&session);
+                drop_correction(&mut self.corrections, state.zenz(), session);
                 match self.sessions.remove(&session) {
                     Some(_) => reply(ResponseMessage::ok(id, json!({}))),
                     None => unknown_session(id, session),
@@ -374,18 +388,32 @@ impl ImeConnection {
                             ime::PreeditState::Converting => 0,
                         });
                     }
-                    // 補正: Space で変換した直後だけ頼む。前の頼みは、どのキーでも捨てる
-                    self.corrections.remove(&params.session);
+                    // 補正: Space で変換した直後に頼む。前の頼みは、どのキーでも捨てる
+                    drop_correction(&mut self.corrections, state.zenz(), params.session);
                     if conversion.zenz
                         && let Some(ticket) = s
                             .correction_reading()
-                            .and_then(|reading| state.zenz().request(reading))
+                            .and_then(|reading| state.zenz().request(reading, zenz::LIMIT))
                     {
-                        self.corrections.insert(params.session, ticket);
+                        self.corrections
+                            .insert(params.session, Correction::Asked(ticket));
                         wire.correct_after_ms = Some(zenz::POLL_MS);
                         // 補正で文字が変わることがあるので、誤変換の知らせは、そのあとにする
                         if let Some(after) = &mut wire.review_after_ms {
                             *after = zenz::LIMIT.as_millis() as u32;
+                        }
+                    } else if conversion.zenz
+                        && conversion.zenz_live
+                        && state.zenz().state() == zenz::ZenzState::Ready
+                        && s.live_correction_reading().is_some()
+                    {
+                        // ライブ変換の途中は、手が止まってから頼む(打つたびには頼まない)
+                        self.corrections
+                            .insert(params.session, Correction::WhenPaused);
+                        wire.correct_after_ms = Some(zenz::PAUSE_MS);
+                        if let Some(after) = &mut wire.review_after_ms {
+                            let settled = zenz::PAUSE_MS + zenz::LIVE_LIMIT.as_millis() as u32;
+                            *after = settled.max(*after);
                         }
                     }
                     ok(id, &wire)
@@ -394,7 +422,7 @@ impl ImeConnection {
             },
             Request::Reset(SessionParams { session }) => match self.sessions.get_mut(&session) {
                 Some(s) => {
-                    self.corrections.remove(&session);
+                    drop_correction(&mut self.corrections, state.zenz(), session);
                     s.reset();
                     reply(ResponseMessage::ok(id, json!({})))
                 }
@@ -402,6 +430,8 @@ impl ImeConnection {
             },
             Request::Review(SessionParams { session }) => match self.sessions.get(&session) {
                 Some(s) => {
+                    // 知らせを出したあとは、文字を変えない
+                    drop_correction(&mut self.corrections, state.zenz(), session);
                     let conversion = state.conversion_settings();
                     let engine = state.engine();
                     let text = s.preedit().map(|p| p.text).unwrap_or_default();
@@ -461,18 +491,31 @@ impl ImeConnection {
             Request::Correct(SessionParams { session }) => match self.sessions.get_mut(&session) {
                 Some(s) => {
                     let mut result = CorrectResult::default();
-                    match self.corrections.get(&session).map(|t| (t.poll(), t)) {
-                        Some((Poll::Waiting, _)) => result.retry_after_ms = Some(zenz::POLL_MS),
-                        Some((Poll::Done(text), ticket)) => {
-                            result.output = state
-                                .engine()
-                                .and_then(|e| s.apply_correction(&e, &ticket.reading, &text))
-                                .map(|out| reply_of(s, out, &state.window_look()));
+                    match self.corrections.remove(&session) {
+                        Some(Correction::WhenPaused) => {
+                            if let Some(ticket) = s
+                                .live_correction_reading()
+                                .and_then(|r| state.zenz().request(&r, zenz::LIVE_LIMIT))
+                            {
+                                self.corrections.insert(session, Correction::Asked(ticket));
+                                result.retry_after_ms = Some(zenz::POLL_MS);
+                            }
                         }
-                        Some((Poll::Nothing, _)) | None => {}
-                    }
-                    if result.retry_after_ms.is_none() {
-                        self.corrections.remove(&session);
+                        Some(Correction::Asked(ticket)) => match ticket.poll() {
+                            Poll::Waiting => {
+                                self.corrections.insert(session, Correction::Asked(ticket));
+                                result.retry_after_ms = Some(zenz::POLL_MS);
+                            }
+                            Poll::Done(text) => {
+                                result.output = state
+                                    .engine()
+                                    .and_then(|e| s.apply_correction(&e, &ticket.reading, &text))
+                                    .map(|out| reply_of(s, out, &state.window_look()));
+                            }
+                            // 時間切れなら、作っている途中のものをやめさせる
+                            Poll::Nothing => state.zenz().cancel(&ticket),
+                        },
+                        None => {}
                     }
                     ok(id, &result)
                 }
@@ -480,7 +523,7 @@ impl ImeConnection {
             },
             Request::Commit(SessionParams { session }) => match self.sessions.get_mut(&session) {
                 Some(s) => {
-                    self.corrections.remove(&session);
+                    drop_correction(&mut self.corrections, state.zenz(), session);
                     s.set_typo_record(state.typo_record_enabled());
                     let out = s.commit();
                     state.record_typo_events(&s.take_typo_events());
@@ -943,6 +986,88 @@ mod tests {
             Request::Correct(SessionParams { session: 1 }),
         );
         assert_eq!(result_of(&response), &serde_json::json!({}));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// `Correct` を、終わりまで聞く。変わった内容があれば、それ。
+    fn finish_correction(
+        state: &ServerState,
+        connection: &mut ImeConnection,
+    ) -> Option<ime::Output> {
+        loop {
+            let request = Request::Correct(SessionParams { session: 1 });
+            let response = connection.dispatch(state, &request.to_message(1)).response;
+            let result: CorrectResult =
+                serde_json::from_value(result_of(&response).clone()).unwrap();
+            if result.retry_after_ms.is_none() {
+                return result.output;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+
+    #[test]
+    fn a_pause_while_typing_corrects_the_front_and_the_setting_turns_only_that_off() {
+        let (state, dir) = state_with_zenz("zenz-live", true);
+        if state.zenz().state() == zenz::ZenzState::UnsupportedCpu {
+            return;
+        }
+        crate::zenz::tests::wait_for("ready", || state.zenz().state() == zenz::ZenzState::Ready);
+        let start = || {
+            let mut connection = ImeConnection::new();
+            for request in [hello(), Request::CreateSession] {
+                connection.dispatch(&state, &request.to_message(1));
+            }
+            connection
+        };
+        let type_all = |connection: &mut ImeConnection| {
+            let mut last = None;
+            for request in chars(1, "kyouhaiitenkidesune") {
+                last = Some(output(
+                    &connection.dispatch(&state, &request.to_message(1)).response,
+                ));
+            }
+            last.unwrap()
+        };
+        // 混んだ機械では、時間を過ぎて出ないことがある。何度か試す
+        let mut corrected = None;
+        for _ in 0..20 {
+            let mut connection = start();
+            let typed = type_all(&mut connection);
+            assert_eq!(typed.preedit.unwrap().text, "今日はいい天気ですね");
+            assert_eq!(typed.correct_after_ms, Some(zenz::PAUSE_MS));
+            assert_eq!(typed.review_after_ms, Some(800));
+            corrected = finish_correction(&state, &mut connection);
+            if corrected.is_some() {
+                break;
+            }
+        }
+        let preedit = corrected.expect("補正").preedit.unwrap();
+        assert_eq!(preedit.text, "きょうはいい天気ですね");
+        assert_eq!(preedit.state, PreeditState::Input);
+
+        // 知らせを聞いたあとは、もう変えない
+        let mut connection = start();
+        type_all(&mut connection);
+        let review = Request::Review(SessionParams { session: 1 });
+        connection.dispatch(&state, &review.to_message(1));
+        assert!(connection.corrections.is_empty());
+        assert_eq!(finish_correction(&state, &mut connection), None);
+
+        // 途中の補正だけを切る。Space のあとの補正は、そのまま
+        std::fs::write(
+            dir.join("settings.json"),
+            r#"{"format":"kinamoci-settings","version":1,"conversion":{"zenz":true,"zenz_live":false,"review_delay_ms":300}}"#,
+        )
+        .unwrap();
+        state.reload();
+        let mut connection = start();
+        let typed = type_all(&mut connection);
+        assert_eq!(typed.correct_after_ms, None);
+        assert_eq!(typed.review_after_ms, Some(300));
+        let space = send(1, Key::Space).to_message(1);
+        let converted = output(&connection.dispatch(&state, &space).response);
+        assert_eq!(converted.correct_after_ms, Some(zenz::POLL_MS));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

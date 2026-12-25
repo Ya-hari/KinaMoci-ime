@@ -2049,6 +2049,26 @@ fn a_correction_is_polled_until_it_is_ready_and_then_shown() {
 }
 
 #[test]
+fn a_correction_while_typing_keeps_the_typed_keys_for_recovery() {
+    for (state, kept) in [("input", true), ("converting", false)] {
+        let world = new_world();
+        let mut b = backend(&world);
+        let mut out = preedit_out("感想を", "input");
+        out["correct_after_ms"] = json!(250);
+        world.borrow_mut().outputs.push_back(out);
+        b.send_key(&key('u'));
+        assert!(b.typed.is_some());
+        assert_eq!(b.take_correct_delay(), Some(250));
+        world
+            .borrow_mut()
+            .corrections
+            .push_back(json!({"output": preedit_out("乾燥を", state)}));
+        assert!(matches!(b.correct(), Corrected::Shown(_)));
+        assert_eq!(b.typed.is_some(), kept, "{state}");
+    }
+}
+
+#[test]
 fn a_key_stops_asking_for_the_correction() {
     let world = new_world();
     let mut b = converted_with_correction(&world);

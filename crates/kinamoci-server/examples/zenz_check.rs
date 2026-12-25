@@ -2,8 +2,10 @@
 //! (`docs/zenz-correction-plan.md`)。**出すのは数だけ**(テストセットの文字は出さない)。
 //!
 //! ```text
-//! cargo run --release -p kinamoci-server --example zenz_check -- <data のフォルダ> <kinamoci-zenz> <モデル.gguf> <テスト.tsv> [何問おき]
+//! cargo run --release -p kinamoci-server --example zenz_check -- <data のフォルダ> <kinamoci-zenz> <モデル.gguf> <テスト.tsv> [何問おき] [何打鍵ごとに手が止まるか]
 //! ```
+//!
+//! 最後の引数を付けると、ライブ変換の途中の補正も当てはめる(付けなければ、Space のあとだけ)。
 //!
 //! テストセットの 1 列目は読み、2 列目は正解(`|` で区切って、いくつでも)。
 
@@ -15,7 +17,7 @@ use std::time::{Duration, Instant};
 use kinamoci_core::romaji::RomajiTable;
 use kinamoci_core::session::{Key, KeyEvent, LiveOptions, Session};
 use kinamoci_server::engine;
-use kinamoci_server::zenz::{Launch, Poll, Zenz, ZenzState};
+use kinamoci_server::zenz::{LIMIT, LIVE_LIMIT, Launch, Poll, Ticket, Zenz, ZenzState};
 
 /// ひらがなの読みを、ローマ字のキーの並びにする(表の逆引き)。漢字など、打てない文字が混ざっていたら `None`。
 fn romanize(table: &RomajiTable, reading: &str) -> Option<String> {
@@ -58,6 +60,17 @@ fn romanize(table: &RomajiTable, reading: &str) -> Option<String> {
     Some(out)
 }
 
+/// 答えを待つ。時間の限りに間に合わなければ `None`。
+fn wait(ticket: &Ticket) -> Option<String> {
+    loop {
+        match ticket.poll() {
+            Poll::Waiting => std::thread::sleep(Duration::from_millis(1)),
+            Poll::Done(text) => return Some(text),
+            Poll::Nothing => return None,
+        }
+    }
+}
+
 fn percentiles(label: &str, mut v: Vec<f64>) {
     v.sort_by(f64::total_cmp);
     let at = |q: f64| {
@@ -78,6 +91,7 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let dir = PathBuf::from(&args[0]);
     let every: usize = args.get(4).map_or(1, |a| a.parse().expect("何問おき"));
+    let pause: Option<usize> = args.get(5).map(|a| a.parse().expect("何打鍵ごと"));
     let converter = engine::load(&dir).expect("engine").converter;
     engine::load_language_model(&dir, &converter).expect("language model");
     engine::warm_up(&converter);
@@ -111,46 +125,79 @@ fn main() {
     let (mut before, mut after, mut fixed, mut broken) = (0, 0, 0, 0);
     let (mut skipped, mut late, mut changed) = (0, 0, 0);
     let mut untyped = 0;
+    // 途中の補正: 打鍵の時間、頼んだ数、間に合わなかった数、変えた数、Enter で確定したときの正しさ
+    let (mut key_ms, mut live_ms) = (Vec::new(), Vec::new());
+    let (mut asked_live, mut late_live, mut changed_live) = (0, 0, 0);
+    let (mut enter_before, mut enter_after, mut enter_fixed, mut enter_broken) = (0, 0, 0, 0);
     for (reading, expected) in &cases {
         let Some(keys) = romanize(&table, reading) else {
             untyped += 1;
             continue;
         };
         // 設定は、製品の既定に合わせる(予測は、変換に関わらないので使わない)
-        let mut s = Session::new(Arc::clone(&table));
-        s.set_live(LiveOptions {
-            enabled: true,
-            ..LiveOptions::default()
-        });
-        s.set_typo_absorption(true);
-        for c in keys.chars() {
+        let session = || {
+            let mut s = Session::new(Arc::clone(&table));
+            s.set_live(LiveOptions {
+                enabled: true,
+                ..LiveOptions::default()
+            });
+            s.set_typo_absorption(true);
+            s
+        };
+        let shown = |s: &Session| s.preedit().map(|p| p.text).unwrap_or_default();
+        let good = |t: &str| expected.contains(&t);
+        let mut s = session();
+        let last = keys.chars().count();
+        for (i, c) in keys.chars().enumerate() {
+            let start = Instant::now();
             s.send_key(&KeyEvent::new(Key::Char(c)), Some(&converter));
+            let reading = pause.and_then(|_| s.live_correction_reading());
+            key_ms.push(start.elapsed().as_secs_f64() * 1e3);
+            if !pause.is_some_and(|n| (i + 1) % n == 0 || i + 1 == last) {
+                continue;
+            }
+            if let Some(ticket) = reading.and_then(|r| zenz.request(&r, LIVE_LIMIT)) {
+                asked_live += 1;
+                match wait(&ticket) {
+                    Some(text) => {
+                        let start = Instant::now();
+                        let out = s.apply_correction(&converter, &ticket.reading, &text);
+                        live_ms.push(start.elapsed().as_secs_f64() * 1e3);
+                        changed_live += usize::from(out.is_some());
+                    }
+                    None => late_live += 1,
+                }
+            }
+        }
+        if pause.is_some() {
+            let mut plain = session();
+            for c in keys.chars() {
+                plain.send_key(&KeyEvent::new(Key::Char(c)), Some(&converter));
+            }
+            let (b, a) = (good(&shown(&plain)), good(&shown(&s)));
+            enter_before += usize::from(b);
+            enter_after += usize::from(a);
+            enter_fixed += usize::from(!b && a);
+            enter_broken += usize::from(b && !a);
         }
         let start = Instant::now();
         s.send_key(&KeyEvent::new(Key::Space), Some(&converter));
         first_ms.push(start.elapsed().as_secs_f64() * 1e3);
-        let shown = |s: &Session| s.preedit().map(|p| p.text).unwrap_or_default();
-        let good = |t: &str| expected.contains(&t);
         let base = shown(&s);
 
         let asked = s.correction_reading().map(str::to_string);
-        match asked.and_then(|r| zenz.request(&r)) {
+        match asked.and_then(|r| zenz.request(&r, LIMIT)) {
             None => skipped += 1,
             Some(ticket) => {
                 let start = Instant::now();
-                let answer = loop {
-                    match ticket.poll() {
-                        Poll::Waiting => std::thread::sleep(Duration::from_millis(1)),
-                        done => break done,
-                    }
-                };
+                let answer = wait(&ticket);
                 let took = start.elapsed();
-                if took > kinamoci_server::zenz::LIMIT {
+                if took > LIMIT {
                     late += 1;
                 } else {
                     answer_ms.push(took.as_secs_f64() * 1e3);
                 }
-                if let Poll::Done(text) = answer {
+                if let Some(text) = answer {
                     let start = Instant::now();
                     let out = s.apply_correction(&converter, &ticket.reading, &text);
                     apply_ms.push(start.elapsed().as_secs_f64() * 1e3);
@@ -172,6 +219,16 @@ fn main() {
         pct(before),
         pct(after)
     );
+    if let Some(n) = pause {
+        println!(
+            "途中の補正({n} 打鍵ごと)、Enter の 1 位: なし {:.1}% ({enter_before}) あり {:.1}% ({enter_after})。直した {enter_fixed} 壊した {enter_broken}",
+            pct(enter_before),
+            pct(enter_after)
+        );
+        println!("途中: 頼んだ {asked_live} 間に合わなかった {late_live} 変えた {changed_live}");
+        percentiles("途中の補正を当てはめる手間", live_ms);
+    }
+    percentiles("1 打鍵", key_ms);
     println!("頼まなかった {skipped}、300 ms に間に合わなかった {late}");
     percentiles("先に出す変換", first_ms);
     percentiles("間に合った答えまで", answer_ms);

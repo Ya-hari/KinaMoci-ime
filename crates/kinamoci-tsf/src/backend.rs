@@ -620,8 +620,14 @@ impl<C: Connector> Backend<C> {
                 self.timeouts = 0;
                 if let Some(out) = result.output.filter(|o| o.preedit.is_some()) {
                     let out = self.apply_remote(out);
-                    // 変換中(打ち直せる読みの入力ではない)
-                    self.typed = None;
+                    // 変換中なら、打ち直せる読みの入力ではない。ライブ変換の途中なら、打ったキーの控えを残す
+                    if out
+                        .preedit
+                        .as_ref()
+                        .is_some_and(|p| p.state == PreeditState::Converting)
+                    {
+                        self.typed = None;
+                    }
                     return Corrected::Shown(out);
                 }
                 match result.retry_after_ms {

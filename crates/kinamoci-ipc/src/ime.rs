@@ -282,7 +282,8 @@ pub struct Output {
     /// 0 は、すぐ(Space で変換したとき)。付いていなければ(古いサーバー、設定がオフ)、`Review` を送らない
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub review_after_ms: Option<u32>,
-    /// 少し遅れて出る補正(zenz。設定 `conversion.zenz` がオンのときだけ、Space で変換した答えに付く)。
+    /// 少し遅れて出る補正(zenz。設定 `conversion.zenz` がオンのときだけ、Space で変換した答えと、
+    /// ライブ変換の途中の答えに付く)。
     /// DLL は、次のキーが来ないまま、この時間(ミリ秒)がたったら `Correct` を送る。付いていなければ、送らない
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub correct_after_ms: Option<u32>,

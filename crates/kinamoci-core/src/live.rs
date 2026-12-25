@@ -126,6 +126,12 @@ impl LiveConversion {
         &self.fixed
     }
 
+    /// 先頭からの文節を `clauses` に決めて、固定する(少し遅れて届く補正を、続きを打っても保つため)。
+    /// 読みが変わったら、ほかの固定と同じように外れる。
+    pub fn fix(&mut self, clauses: Vec<LiveClause>) {
+        self.fixed = clauses;
+    }
+
     /// 固定をすべて外す。
     pub fn clear(&mut self) {
         self.fixed.clear();
