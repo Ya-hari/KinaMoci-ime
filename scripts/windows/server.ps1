@@ -4,7 +4,7 @@
 # 置き場所(docs\ime.md):
 #   %ProgramFiles%\KinaMoci\<ハッシュ>\kinamoci_tsf.dll・kinamoci-server.exe・kinamoci-ctl.exe   ← 作り直すたびに、別のフォルダ
 #   (同じフォルダに、あれば、設定画面・音声入力(kinamoci-voice.exe・onnxruntime.dll)・zenz の補正(kinamoci-zenz.exe)。サーバーが、自分の隣から使う)
-#   %ProgramFiles%\KinaMoci\data\base-mozc.kmdic・sudachi.kmdic・zipcode.kmdic・english.kmdic・mozc.kmcon・lm.kmlm            ← 辞書と言語モデルは共通(約 260MB)
+#   %ProgramFiles%\KinaMoci\data\base-mozc.kmdic・sudachi.kmdic・zipcode.kmdic・english.kmdic・mozc.kmcon・lm.kmlm・zenz.gguf・zenz.gguf.meta.json            ← 辞書とモデルは共通(約 280MB)
 # サーバーは、自分の隣の ..\data を、辞書の場所として使う。
 #
 # 注意: このファイルは「BOM 付きの UTF-8」で保存すること(install.ps1 の説明を参照)。
@@ -12,7 +12,7 @@
 $RunKeyPath = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
 # 値の中に、`kinamoci-server` が入る(recover.ps1 の段 1 が、この名前で見つけて外す)
 $RunValueName = 'KinaMociServer'
-$DataFileNames = @('base-mozc.kmdic', 'sudachi.kmdic', 'zipcode.kmdic', 'english.kmdic', 'mozc.kmcon', 'lm.kmlm')
+$DataFileNames = @('base-mozc.kmdic', 'sudachi.kmdic', 'zipcode.kmdic', 'english.kmdic', 'mozc.kmcon', 'lm.kmlm', 'zenz.gguf', 'zenz.gguf.meta.json')
 
 # サーバーの隣に置く、なくても動くもの。あるものだけを入れる
 $OptionalProgramNames = @('kinamoci-settings.exe', 'kinamoci-voice.exe', 'onnxruntime.dll', 'kinamoci-zenz.exe')
@@ -31,6 +31,7 @@ function Assert-ServerSources([string]$serverExe, [string]$ctlExe, [string]$data
     foreach ($n in $DataFileNames) {
         if (Test-Path -LiteralPath (Join-Path $dataDir $n)) { continue }
         if ($n -eq 'lm.kmlm') { $missing += "言語モデル: $(Join-Path $dataDir $n)(gh release download lm-v1 --repo Ya-hari/KinaMoci-ime --pattern lm.kmlm --dir build)" }
+        elseif ($n -like 'zenz.*') { $missing += "zenz の補正のモデル: $(Join-Path $dataDir $n)(gh release download zenz-v1 --repo Ya-hari/KinaMoci-ime --pattern $n --dir build)" }
         else { $missing += "辞書: $(Join-Path $dataDir $n)" }
     }
     if ($missing.Count -gt 0) { throw "サーバーに要るファイルが、見つかりません:`n  $($missing -join "`n  ")`n  サーバーを入れずに、DLL だけ登録するときは -NoServer を付けてください。" }

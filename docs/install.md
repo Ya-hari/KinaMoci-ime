@@ -7,7 +7,7 @@
 - x64 の Windows(ARM64 は対象外)
 - 日本語の言語リストに Microsoft IME があること(なければ、何も変更せずに止まります)
 - 管理者の権限(登録のときに、確認が出ます)
-- 空き容量: 入れたあとで約 350 MB(辞書と言語モデルが約 260 MB)。音声入力を使うときは、モデルのダウンロードに、さらに約 690 MB。入れる間は、展開したファイルの分も要ります(ウィザードは、一時フォルダに展開します)
+- 空き容量: 入れたあとで約 370 MB(辞書とモデルが約 280 MB)。音声入力を使うときは、モデルのダウンロードに、さらに約 690 MB。入れる間は、展開したファイルの分も要ります(ウィザードは、一時フォルダに展開します)
 
 ## 1. 取得して、確かめる
 
@@ -74,4 +74,4 @@ gh attestation verify .\KinaMoci-<版>-windows-x64.zip --repo Ya-hari/KinaMoci-i
 
 ## ライセンス
 
-KinaMoci は MIT OR Apache-2.0 です。辞書は元データごとのライセンスです。言語モデル(`data\lm.kmlm`。Wikipedia から作った統計)は CC BY-SA 4.0 です。音声入力で使う ONNX Runtime は MIT で、中の Eigen だけが MPL-2.0 です(ソースは、リリースのページの `eigen-*.tar.gz`)。全文は `%ProgramFiles%\KinaMoci\licenses`(zip では `licenses` フォルダ)、ソースコードの場所は `SOURCE.txt` にあります。
+KinaMoci は MIT OR Apache-2.0 です。辞書は元データごとのライセンスです。言語モデル(`data\lm.kmlm`。Wikipedia から作った統計)と zenz の補正のモデル(`data\zenz.gguf`。作者は Keita Miwa)は CC BY-SA 4.0 です。音声入力で使う ONNX Runtime は MIT で、中の Eigen だけが MPL-2.0 です(ソースは、リリースのページの `eigen-*.tar.gz`)。全文は `%ProgramFiles%\KinaMoci\licenses`(zip では `licenses` フォルダ)、ソースコードの場所は `SOURCE.txt` にあります。

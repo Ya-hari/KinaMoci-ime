@@ -98,7 +98,7 @@ scripts/release/insert-contributors.sh notes.md contributors.md > notes-new.md
 
 音声入力の `onnxruntime.dll` も、ここでは作らない。専用のリリース `onnxruntime-1.32.0` から取得して、SHA-256 を照合する([voice-input.md](voice-input.md) の「ビルドの方法」)。中の Eigen(MPL-2.0)のために、修正を当てたソース(`eigen-*.tar.gz`)を、KinaMoci のリリースにも毎回添付する。
 
-zenz の補正の `kinamoci-zenz.exe` は、workspace の外の crate なので、`crates/kinamoci-zenz` に移って別にビルドする(キャッシュなしで 4〜5 分)。依存のライセンスの一覧も、別のファイル(`THIRD-PARTY-LICENSES-zenz.html`)になる。モデルは、どちらも配布物に入れない(上の「モデルのリリース」)。
+zenz の補正の `kinamoci-zenz.exe` は、workspace の外の crate なので、`crates/kinamoci-zenz` に移って別にビルドする(キャッシュなしで 4〜5 分)。依存のライセンスの一覧も、別のファイル(`THIRD-PARTY-LICENSES-zenz.html`)になる。zenz のモデル(`zenz.gguf` と `zenz.gguf.meta.json`)は、リリース `zenz-v1` から取得して、SHA-256 を照合してから `data\` に入れる。音声入力のモデルは大きいので入れない(上の「モデルのリリース」)。
 
 版は、`Cargo.toml` の `workspace.package.version` と、`crates/kinamoci-zenz/Cargo.toml`、それぞれの `Cargo.lock` の KinaMoci の crate を、release-please が書き換える。
 

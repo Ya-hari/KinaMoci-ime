@@ -284,8 +284,8 @@ impl UninstallView {
                     .text_size(px(12.))
                     .text_color(theme::text_sub())
                     .child(text(
-                        "消すもの: 学習の記録、打ち間違いの記録、ユーザー辞書、ダウンロードしたモデル(音声入力と、変換の補正)。元に戻せません。設定は残ります。",
-                        "This deletes the learning data, typo log, user dictionary and downloaded models (voice input and conversion correction). They cannot be restored. Your settings are kept.",
+                        "消すもの: 学習の記録、打ち間違いの記録、ユーザー辞書、ダウンロードしたモデル。元に戻せません。設定は残ります。",
+                        "This deletes the learning data, typo log, user dictionary and downloaded models. They cannot be restored. Your settings are kept.",
                     )),
             )
             .child(
