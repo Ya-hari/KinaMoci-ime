@@ -24,6 +24,49 @@ KinaMoci のリポジトリと実行ファイルに含まれる、第三者の�
 - 作者: Third Intelligence
 - ライセンス: Apache-2.0([LICENSE-APACHE](LICENSE-APACHE) と同じ文)
 
+## ONNX Runtime(音声入力)
+
+- 対象: 配布するパッケージの `bin\onnxruntime.dll`(リポジトリには入っていません)。ONNX Runtime 1.32.0 を、利用状況の収集を外して、手を加えずにビルドしたものです([作り方](docs/voice-input.md))
+- 入手先: <https://github.com/microsoft/onnxruntime>(fab30a46491a40f5e4c968b80e8a59acbbb91b53)
+- 作者: Microsoft Corporation
+- ライセンス: MIT。全文と、中に含まれるものの表示は、パッケージの `licenses\onnxruntime\` の `LICENSE` と `ThirdPartyNotices.txt`
+
+### Eigen(`onnxruntime.dll` の中)
+
+- ライセンス: **MPL-2.0**(<https://mozilla.org/MPL/2.0/>)。この条件は Eigen のファイルにだけかかり、KinaMoci のコードは MIT OR Apache-2.0 のままです
+- 変更: ONNX Runtime が、ビルドのときに当てる 2 つの修正だけ
+- **ソースコード: 修正を当てた Eigen 5.0.1 のソースを、KinaMoci の[リリース](https://github.com/Ya-hari/KinaMoci-ime/releases)に、`eigen-5.0.1-onnxruntime-1.32.0.tar.gz` として一緒に付けています**
+
+## llama.cpp・ggml(変換の補正 zenz)
+
+- 対象: 配布するパッケージの `bin\kinamoci-zenz.exe` に組み込まれます(リポジトリには入っていません)。crate `llama-cpp-sys-2` 0.1.161 に入っているものです
+- 入手先: <https://github.com/ggml-org/llama.cpp>
+- ライセンス: MIT(下の 3 つの著作権表示に、同じ許諾の文がかかります)
+
+```text
+Copyright (c) 2023-2026 The ggml authors
+Copyright 2024 Mozilla Foundation (ggml/src/ggml-cpu/llamafile/sgemm.cpp)
+Copyright (c) 2023 Jeffrey Quesnelle and Bowen Peng (ggml/src/ggml-cpu/ops.cpp)
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
 ## Mozc のローマ字表と、記号・絵文字・顔文字・単漢字・異体字の表
 
 - 対象: [data/romaji/default.tsv](data/romaji/default.tsv)。Mozc の `src/data/preedit/romanji-hiragana.tsv` をもとに、形式と並びを変え、項目を足し引きしています

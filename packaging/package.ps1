@@ -2,14 +2,21 @@
 # 登録やインストールは、何もしない(ファイルを、-OutDir に作るだけ)。
 #
 # 使い方(リポジトリのルートで):
-#   cargo build --release -p kinamoci-tsf -p kinamoci-server -p kinamoci-settings -p kinamoci-dictool
+#   cargo build --release -p kinamoci-tsf -p kinamoci-server -p kinamoci-settings -p kinamoci-voice -p kinamoci-dictool
+#   (crates\kinamoci-zenz に移って)cargo build --release
+#   gh release download onnxruntime-1.32.0 --dir build\onnxruntime   (音声入力の onnxruntime.dll。docs\voice-input.md)
 #   (build\ に辞書を作る。README の「辞書を作る」)
 #   gh release download lm-v1 --pattern lm.kmlm --dir build   (言語モデル。docs\corpus.md の「配るモデル」)
 #   cargo about generate --workspace --locked -o THIRD-PARTY-LICENSES.html packaging/about.hbs
+#   cargo about generate --manifest-path crates/kinamoci-zenz/Cargo.toml -c about.toml --locked -o THIRD-PARTY-LICENSES-zenz.html packaging/about.hbs
 #   packaging\package.ps1 -Version 0.1.0 -ThirdPartyLicenses THIRD-PARTY-LICENSES.html
 param(
     [Parameter(Mandatory)][string]$Version,
     [Parameter(Mandatory)][string]$ThirdPartyLicenses,
+    [string]$ZenzLicenses = (Join-Path $PSScriptRoot '..\THIRD-PARTY-LICENSES-zenz.html'),
+    [string]$Zenz = (Join-Path $PSScriptRoot '..\crates\kinamoci-zenz\target\release\kinamoci-zenz.exe'),
+    # onnxruntime.dll・LICENSE・ThirdPartyNotices.txt のあるフォルダ
+    [string]$OnnxRuntimeDir = (Join-Path $PSScriptRoot '..\build\onnxruntime'),
     [string]$BinDir = (Join-Path $PSScriptRoot '..\target\release'),
     [string]$DataDir = (Join-Path $PSScriptRoot '..\build'),
     [string]$OutDir = (Join-Path $PSScriptRoot '..\dist'),
@@ -35,16 +42,18 @@ function Add-File([string]$from, [string]$to) {
     Copy-Item -LiteralPath $from -Destination $dest
 }
 
-$binaries = 'kinamoci_tsf.dll', 'kinamoci-server.exe', 'kinamoci-ctl.exe', 'kinamoci-settings.exe'
-foreach ($b in $binaries) {
-    Add-File (Join-Path $BinDir $b) "bin\$b"
+$binaries = @('kinamoci_tsf.dll', 'kinamoci-server.exe', 'kinamoci-ctl.exe', 'kinamoci-settings.exe', 'kinamoci-voice.exe' | ForEach-Object { Join-Path $BinDir $_ })
+$binaries += $Zenz
+foreach ($path in $binaries + (Join-Path $OnnxRuntimeDir 'onnxruntime.dll')) {
+    $b = Split-Path -Leaf $path
+    Add-File $path "bin\$b"
     # C ランタイムは、静的に取り込む(.cargo/config.toml)。RUSTFLAGS を設定してビルドすると、この設定が効かなくなる
-    $text = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes((Join-Path $BinDir $b)))
+    $text = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes((Join-Path $pkg "bin\$b")))
     if ($text -match '(?i)vcruntime140|msvcp140') { throw "$b が Visual C++ のランタイムに依存しています(RUSTFLAGS を設定せずにビルドしてください)" }
 }
 
 # 版の情報(製品名・版・説明・著作権)が入っていること。コード署名の申し込みで要る
-& (Join-Path $PSScriptRoot 'check-version-info.ps1') -Version $Version -Dir $BinDir
+& (Join-Path $PSScriptRoot 'check-version-info.ps1') -Version $Version -Files $binaries
 
 $data = 'base-mozc.kmdic', 'sudachi.kmdic', 'zipcode.kmdic', 'english.kmdic', 'mozc.kmcon', 'lm.kmlm'
 foreach ($d in $data) { Add-File (Join-Path $DataDir $d) "data\$d" }
@@ -70,6 +79,8 @@ Add-File (Join-Path $root 'LICENSE-MIT') 'licenses\LICENSE-MIT'
 Add-File (Join-Path $root 'LICENSE-APACHE') 'licenses\LICENSE-APACHE'
 Add-File (Join-Path $root 'THIRD-PARTY-NOTICES.md') 'licenses\THIRD-PARTY-NOTICES.md'
 Add-File $ThirdPartyLicenses 'licenses\THIRD-PARTY-LICENSES.html'
+Add-File $ZenzLicenses 'licenses\THIRD-PARTY-LICENSES-zenz.html'
+foreach ($f in 'LICENSE', 'ThirdPartyNotices.txt') { Add-File (Join-Path $OnnxRuntimeDir $f) "licenses\onnxruntime\$f" }
 
 # 辞書の表示と、同梱が必要な文書。パスに手元の場所が出ないように、data の中で実行する
 $dictool = Join-Path $BinDir 'kinamoci-dictool.exe'
@@ -93,7 +104,9 @@ $header = @(
 [IO.File]::WriteAllLines((Join-Path $pkg 'licenses\DATA-LICENSES.md'), [string[]]($header + $markdown))
 
 [IO.File]::WriteAllLines((Join-Path $pkg 'SOURCE.txt'), [string[]]@(
-    "KinaMoci $Version のソースコード(依存の版は Cargo.lock):", $SourceUrl
+    "KinaMoci $Version のソースコード(依存の版は Cargo.lock):", $SourceUrl,
+    'onnxruntime.dll に入っている Eigen(MPL-2.0。修正を当てたもの)のソースコード: 同じリリースの eigen-*.tar.gz',
+    'https://github.com/Ya-hari/KinaMoci-ime/releases'
 ))
 
 $zip = Join-Path $OutDir "$name.zip"

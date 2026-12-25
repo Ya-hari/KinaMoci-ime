@@ -1,5 +1,5 @@
 // Windows の実行ファイルと DLL に、版の情報(プロパティの「詳細」に出るもの)を入れる。
-// kinamoci-tsf・kinamoci-server・kinamoci-settings の build.rs が、include! して使う。
+// kinamoci-tsf・kinamoci-server・kinamoci-settings・kinamoci-voice・kinamoci-zenz の build.rs が、include! して使う。
 // 版は、Cargo.toml の版(CARGO_PKG_VERSION)。製品名と著作権は、setup.exe(packaging/kinamoci.iss)と同じにする。
 // そろっているかは、packaging/check-version-info.ps1 が確かめる。
 

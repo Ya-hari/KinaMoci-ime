@@ -1,5 +1,5 @@
 name: 配るものを作る
-description: ビルドして、辞書を作り、zip・setup.exe・SHA256SUMS.txt を dist/ に作る(Windows のランナー用。リリースには何もしない)
+description: ビルドして、辞書を作り、zip・setup.exe・Eigen のソース・SHA256SUMS.txt を dist/ に作る(Windows のランナー用。リリースには何もしない)
 
 # release.yml(正式な版)と prerelease.yml(Alpha・Beta)が使う。同じ手順で作るため、ここにまとめている。
 # 再利用のワークフロー(workflow_call)にはしない。来歴の証明の作り手の名前が、呼んだ側ではなく、そのワークフローになるため
@@ -32,6 +32,12 @@ runs:
     - uses: ./.github/actions/windows-rust-build
       with:
         mode: restore
+    # zenz の補正(既定オフ)。llama.cpp のビルドに要る cmake と libclang は、ランナーに入っている。
+    # .cargo/config.toml を読ませるために、このフォルダでビルドする(crates/kinamoci-zenz/README.md)
+    - name: kinamoci-zenz をビルドする
+      shell: pwsh
+      working-directory: crates/kinamoci-zenz
+      run: cargo build --release --locked
     - name: 辞書の元データを取得する
       shell: bash
       run: |
@@ -72,6 +78,23 @@ runs:
       run: |
         gh release download "$LM_TAG" --repo "$GITHUB_REPOSITORY" --pattern lm.kmlm --dir build
         echo "$LM_SHA256  build/lm.kmlm" | sha256sum --check --strict -
+    # 音声入力(既定オフ)の onnxruntime.dll。onnxruntime.yml で作って、専用のリリースに置いたもの(docs/voice-input.md)。
+    # 中の Eigen は MPL-2.0 なので、修正を当てたソースを、KinaMoci のリリースにも一緒に付ける
+    - name: ONNX Runtime を取得して、照合する
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        # 版を替えるときは、タグ・ハッシュ・THIRD-PARTY-NOTICES.md を一緒に直す
+        ORT_TAG: onnxruntime-1.32.0
+        ORT_SHA256: |
+          0512785567b79e334efeb5b833fb0b498f117ac7adc8450b9af1017c8513781e  onnxruntime.dll
+          c250d6278f0b47a6439fb7592b08b58a55eb9f535aa49a1db63211c3f982b674  LICENSE
+          bf8073fd6a112ac2a656bb60799652127e881689e51d37ad20df446cd5188b2d  ThirdPartyNotices.txt
+          1a9d4acb7aa5326865ee0fdf07b470be829227530bb5099799bd560549d5af3b  eigen-5.0.1-onnxruntime-1.32.0.tar.gz
+      run: |
+        gh release download "$ORT_TAG" --repo "$GITHUB_REPOSITORY" --dir build/onnxruntime
+        cd build/onnxruntime
+        printf '%s' "$ORT_SHA256" | sha256sum --check --strict -
     # licenses の仕事(Linux)は、ここに来るまでに終わっていることが多い。終わっていなければ、10 分まで待つ
     - name: ライセンスの一覧ができるのを待つ
       shell: bash
@@ -120,3 +143,7 @@ runs:
         packaging/check-version-info.ps1 -Version $version -Files $setup.FullName
         $hash = (Get-FileHash $setup.FullName -Algorithm SHA256).Hash.ToLower()
         Add-Content -Path dist/SHA256SUMS.txt -Value "$hash  $($setup.Name)" -Encoding ASCII
+        $eigen = Get-ChildItem build/onnxruntime -Filter eigen-*.tar.gz
+        Copy-Item $eigen.FullName dist
+        $hash = (Get-FileHash $eigen.FullName -Algorithm SHA256).Hash.ToLower()
+        Add-Content -Path dist/SHA256SUMS.txt -Value "$hash  $($eigen.Name)" -Encoding ASCII

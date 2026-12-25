@@ -7,7 +7,7 @@
 - x64 の Windows(ARM64 は対象外)
 - 日本語の言語リストに Microsoft IME があること(なければ、何も変更せずに止まります)
 - 管理者の権限(登録のときに、確認が出ます)
-- 空き容量: 入れたあとで約 300 MB(辞書と言語モデルが約 260 MB)。入れる間は、展開したファイルの分も要ります(ウィザードは、一時フォルダに展開します)
+- 空き容量: 入れたあとで約 350 MB(辞書と言語モデルが約 260 MB)。音声入力を使うときは、モデルのダウンロードに、さらに約 690 MB。入れる間は、展開したファイルの分も要ります(ウィザードは、一時フォルダに展開します)
 
 ## 1. 取得して、確かめる
 
@@ -66,7 +66,7 @@ gh attestation verify .\KinaMoci-<版>-windows-x64.zip --repo Ya-hari/KinaMoci-i
 
 解除すると、登録、サーバーの自動起動、`%ProgramFiles%\KinaMoci` にコピーしたもの、スタートメニューの項目、更新の確かめの登録が消えます。使用中で消せなかったフォルダは、サインアウトか再起動のあとで、手で消せます。
 
-解除しても、`%APPDATA%\KinaMoci`(設定・ユーザー辞書)と `%LOCALAPPDATA%\KinaMoci`(学習・打ち間違いの記録・ログ・ダウンロードした更新)は残ります。不要なら、手で消してください。zip の `uninstall.cmd -RemoveUserData` は、学習の記録・打ち間違いの記録・ユーザー辞書・ダウンロードした更新も消します(解除する本人の分だけ。設定とログは残ります。元に戻せません)。
+解除しても、`%APPDATA%\KinaMoci`(設定・ユーザー辞書)と `%LOCALAPPDATA%\KinaMoci`(学習・打ち間違いの記録・ログ・ダウンロードした更新とモデル)は残ります。解除の画面で「データも消す」を選ぶか、zip の `uninstall.cmd -RemoveUserData` を使うと、学習の記録・打ち間違いの記録・ユーザー辞書・ダウンロードした更新とモデルも消します(解除する本人の分だけ。設定とログは残ります。元に戻せません)。
 
 ## 入力できなくなったら
 
@@ -74,4 +74,4 @@ gh attestation verify .\KinaMoci-<版>-windows-x64.zip --repo Ya-hari/KinaMoci-i
 
 ## ライセンス
 
-KinaMoci は MIT OR Apache-2.0 です。辞書は元データごとのライセンスです。言語モデル(`data\lm.kmlm`。Wikipedia から作った統計)は CC BY-SA 4.0 です。全文は `%ProgramFiles%\KinaMoci\licenses`(zip では `licenses` フォルダ)、ソースコードの場所は `SOURCE.txt` にあります。
+KinaMoci は MIT OR Apache-2.0 です。辞書は元データごとのライセンスです。言語モデル(`data\lm.kmlm`。Wikipedia から作った統計)は CC BY-SA 4.0 です。音声入力で使う ONNX Runtime は MIT で、中の Eigen だけが MPL-2.0 です(ソースは、リリースのページの `eigen-*.tar.gz`)。全文は `%ProgramFiles%\KinaMoci\licenses`(zip では `licenses` フォルダ)、ソースコードの場所は `SOURCE.txt` にあります。
