@@ -79,6 +79,10 @@ pub struct Modifiers {
     /// テンキーの数字・記号
     #[serde(default)]
     pub keypad: bool,
+    /// Ctrl+Shift・Ctrl+Alt と一緒に押した、文字・数字・F1〜F12 のキーの番号(Windows の仮想キー番号)。
+    /// Ctrl を押すと `char` では区別できないので、呼び出すキーを見分けるために送る
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vk: Option<u8>,
 }
 
 /// `Hello` の引数。
@@ -710,6 +714,7 @@ mod tests {
                 alt: false,
                 shift: false,
                 keypad: false,
+                vk: None,
             },
             no_learning: false,
         };

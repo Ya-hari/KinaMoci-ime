@@ -18,7 +18,7 @@
 | | 決めたこと |
 |---|---|
 | 話し方 | キーを 1 回押して開始、もう 1 回で終了 |
-| キー | 既定は Ctrl+変換。設定で変えられる。タスクバーの右クリックからも始められる |
+| キー | 既定は Ctrl+Alt+H。設定画面で、押して決められる(Ctrl+Shift か Ctrl+Alt と、文字・数字・F1〜F12。Ctrl+変換・Ctrl+無変換・Ctrl+Space・なしも選べる)。タスクバーの右クリックからも始められる |
 | マイク | Windows の既定。設定画面で選べて、音量も見える。Windows の設定で止められているときは、どのスイッチをオンにすればよいかまで出す |
 | 画面 | カーソルの位置に、未確定の文字で下書きを出す。Enter で確定、Esc で取り消し。認識した文には読みがないので、変換し直すことはできない |
 | 「えー」や言い直し | Haas の `intended` で省く(既定はオン。設定で切れる) |
@@ -180,7 +180,7 @@ Haas の公式版を、Rust から ONNX Runtime を直接呼んで動かす試�
 - やり取りの形とキーの動きは [ime.md](ime.md) の `Voice`、設定は [settings.md](settings.md) の `voice`
 - モデルは `%LOCALAPPDATA%\KinaMoci\voice-model`(サーバーの `--voice-model` で変えられる)、`kinamoci-voice` と `onnxruntime.dll` はサーバーの隣から読む
 
-まだ確かめていないこと: 実機での動き(アプリごとの表示、メニューからの開始、Ctrl+変換がほかのアプリとぶつからないか)。
+まだ確かめていないこと: 実機での動き(アプリごとの表示、メニューからの開始、Ctrl+Alt+H がほかのアプリとぶつからないか)。
 
 ## 設定画面(`crates/kinamoci-settings` の `voice_page.rs`・`voice.rs`)
 

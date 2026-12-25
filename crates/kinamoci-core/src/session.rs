@@ -79,6 +79,9 @@ pub struct Modifiers {
     pub shift: bool,
     /// テンキーの数字・記号。入力中でなければ、アプリに渡す(入力を始めない)
     pub keypad: bool,
+    /// Ctrl+Shift・Ctrl+Alt と一緒に押した、文字・数字・F1〜F12 のキーの番号。音声入力を呼び出すキーを見分けるためで、
+    /// `Session` は使わない
+    pub vk: Option<u8>,
 }
 
 /// キー 1 回の入力。
