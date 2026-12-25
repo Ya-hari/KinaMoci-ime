@@ -26,11 +26,12 @@
 mod app {
     use std::io::{BufRead, Write};
     use std::path::PathBuf;
+    use std::sync::Arc;
     use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
     use std::time::{Duration, Instant};
 
     use kinamoci_voice::dictation::{Dictation, Job};
-    use kinamoci_voice::haas::Haas;
+    use kinamoci_voice::haas::{Cancel, Haas};
     use kinamoci_voice::mic::{self, MicError, Recording};
     use serde_json::{Value, json};
     use windows::Win32::System::Threading::{
@@ -45,16 +46,37 @@ mod app {
         Ready,
         Failed(String),
         Sound(u64, Result<Vec<f32>, MicError>),
-        Text { id: u64, last: bool, text: String },
+        /// `text` が `None` なら、打ち切った
+        Text {
+            id: u64,
+            last: bool,
+            text: Option<String>,
+        },
+    }
+
+    /// 認識するスレッドへの頼み。
+    struct Order {
+        id: u64,
+        job: Job,
+        cancel: Arc<Cancel>,
     }
 
     struct Run {
         id: u64,
         dictation: Dictation,
+        /// いま頼んでいる認識を、打ち切る合図
+        cancel: Arc<Cancel>,
         mic: Option<Recording>,
         heard: bool,
         reason: &'static str,
         shown: (String, usize),
+    }
+
+    impl Drop for Run {
+        fn drop(&mut self) {
+            // 取り消した・新しく始めた。前の認識を待たせない
+            self.cancel.cancel();
+        }
     }
 
     fn say(value: &Value) -> std::io::Result<()> {
@@ -109,16 +131,16 @@ mod app {
     }
 
     /// 認識するスレッド。最初にモデルを読み込む。
-    fn recognizer(runtime: PathBuf, model: PathBuf, tell: Sender<Message>) -> Sender<(u64, Job)> {
-        let (send, jobs) = channel::<(u64, Job)>();
+    fn recognizer(runtime: PathBuf, model: PathBuf, tell: Sender<Message>) -> Sender<Order> {
+        let (send, orders) = channel::<Order>();
         std::thread::spawn(move || {
             // N100 では 4 がいちばん速かった。それより多い PC では未測定
             let threads = std::thread::available_parallelism().map_or(1, |n| n.get().min(4));
             let work = || -> Result<(), Failure> {
                 let mut haas = Haas::load(&runtime, &model, threads)?;
                 let _ = tell.send(Message::Ready);
-                for (id, job) in jobs {
-                    let text = haas.transcribe(&job.audio, job.style)?;
+                for Order { id, job, cancel } in orders {
+                    let text = haas.transcribe(&job.audio, job.style, &cancel)?;
                     let _ = tell.send(Message::Text {
                         id,
                         last: job.last,
@@ -137,7 +159,7 @@ mod app {
     fn serve(
         messages: &Receiver<Message>,
         tell: &Sender<Message>,
-        jobs: &Sender<(u64, Job)>,
+        jobs: &Sender<Order>,
         idle: Duration,
     ) -> Result<(), Failure> {
         let mut run: Option<Run> = None;
@@ -162,7 +184,7 @@ mod app {
                 }
                 Message::Failed(e) => {
                     say(
-                        &json!({ "event": "error", "id": run.map(|r| r.id), "code": "failed", "message": e, "settings": null }),
+                        &json!({ "event": "error", "id": run.as_ref().map(|r| r.id), "code": "failed", "message": e, "settings": null }),
                     )?;
                     return Err(e.into());
                 }
@@ -177,6 +199,7 @@ mod app {
                             run = Some(Run {
                                 id,
                                 dictation: Dictation::new(v["clean"].as_bool().unwrap_or(true)),
+                                cancel: Arc::default(),
                                 mic: Some(mic::record(mic, move |sound| {
                                     let _ = tell.send(Message::Sound(id, sound));
                                 })),
@@ -221,14 +244,25 @@ mod app {
                 }
                 Message::Text { id, last, text } => {
                     if let Some(run) = run.as_mut().filter(|r| r.id == id) {
-                        run.dictation.finished(last, &text);
+                        match text {
+                            Some(text) => run.dictation.finished(last, &text),
+                            None => run.dictation.cancelled(),
+                        }
                     }
                 }
             }
             if let Some(now) = run.as_mut() {
                 used = used.map(|_| Instant::now());
+                if now.dictation.draft_is_stale() {
+                    now.cancel.cancel();
+                }
                 if let Some(job) = now.dictation.next_job() {
-                    let _ = jobs.send((now.id, job));
+                    now.cancel = Arc::default();
+                    let _ = jobs.send(Order {
+                        id: now.id,
+                        job,
+                        cancel: Arc::clone(&now.cancel),
+                    });
                 }
                 let (text, fixed) = now.dictation.text();
                 if now.dictation.is_done() {

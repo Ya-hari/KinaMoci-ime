@@ -2,7 +2,7 @@
 
 use kinamoci_ipc::ime::{self, Key, KeyParams};
 
-use crate::voice::{POLL_MS, Stage, Ticket};
+use crate::voice::{FIRST_POLL_MS, POLL_MS, Stage, Ticket};
 
 const CONFIRM: &str = "Enter で確定、Esc で取り消し";
 const NOTHING_HEARD: &str = "声が聞こえませんでした";
@@ -15,6 +15,8 @@ pub struct Dictation {
     message: String,
     /// 話している途中に Enter を押した。残りが文になったら、確定する
     commit_when_done: bool,
+    /// 聞いていて、最初の文字を待っている
+    awaiting_text: bool,
 }
 
 /// [`Dictation::press`] の結果。
@@ -37,6 +39,7 @@ impl Dictation {
             text: String::new(),
             message: String::new(),
             commit_when_done: false,
+            awaiting_text: false,
         }
     }
 
@@ -49,7 +52,11 @@ impl Dictation {
         ime::Voice {
             message: self.message.clone(),
             active: true,
-            poll_after_ms: self.ticket.is_some().then_some(POLL_MS),
+            poll_after_ms: self.ticket.is_some().then_some(if self.awaiting_text {
+                FIRST_POLL_MS
+            } else {
+                POLL_MS
+            }),
         }
     }
 
@@ -58,6 +65,8 @@ impl Dictation {
         let Some(ticket) = &self.ticket else { return };
         let view = ticket.view();
         self.text = view.text;
+        // モデルの読み込みが終わるまでは、文字は出ないので、急がない
+        self.awaiting_text = view.stage == Stage::Listening && view.ready && self.text.is_empty();
         self.message = match view.stage {
             Stage::Preparing => "準備中です",
             Stage::Listening if !view.ready => "聞いています(文字が出るまで、少しかかります)",
