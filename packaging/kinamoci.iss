@@ -58,12 +58,12 @@ Name: "japanese"; MessagesFile: "compiler:Languages\Japanese.isl"; LicenseFile: 
 Name: "english"; MessagesFile: "compiler:Default.isl"; LicenseFile: "wizard-license-en.txt"; InfoBeforeFile: "wizard-info-en.txt"
 
 [CustomMessages]
-japanese.TaskLogonStart=ログオン時に KinaMoci のサーバーを起動する(オフでも、入力を始めると起動します。検索窓などでは、それまで変換できないことがあります)
-english.TaskLogonStart=Start the KinaMoci server when I sign in (if off, it starts when you begin typing; until then, conversion may not work in places such as the search box)
-japanese.TaskStartMenu=スタートメニューに「KinaMoci の設定」を登録する(「KinaMoci の復旧」は常に登録します)
+japanese.TaskLogonStart=サインインしたときに、変換のサーバーを起動する(おすすめ。オフにすると、検索窓などで、はじめ変換できないことがあります)
+english.TaskLogonStart=Start the conversion server when I sign in (recommended; if off, conversion may not work at first in places such as the search box)
+japanese.TaskStartMenu=スタートメニューに「KinaMoci の設定」を入れる(「KinaMoci の復旧」は、いつも入ります)
 english.TaskStartMenu=Add "KinaMoci Settings" to the Start menu (the recovery shortcut is always added)
-japanese.TaskUpdateCheck=更新を確かめる(新しい版が出たら知らせます。GitHub のリリース一覧を読むだけで、打った内容などは送りません)
-english.TaskUpdateCheck=Check for updates (tells you when a new version is out; it only reads the release list on GitHub and sends nothing you type)
+japanese.TaskUpdateCheck=新しい版が出たら知らせる(GitHub のリリース一覧を読むだけで、打った内容は送りません)
+english.TaskUpdateCheck=Tell me when a new version is out (only reads the release list on GitHub; nothing you type is sent)
 
 japanese.AdminWarning=管理者として起動されています。ふつうは、ダブルクリックでそのまま起動してください(必要なときに、昇格を求めます)。%n%nこのまま続けますか?
 english.AdminWarning=Setup was started as administrator. Normally, just double-click it; it asks for permission when needed.%n%nContinue anyway?
@@ -84,8 +84,8 @@ japanese.StepAdmin=管理者の確認を待っています…
 english.StepAdmin=Waiting for administrator permission...
 japanese.StepCopy=プログラムをコピーしています…
 english.StepCopy=Copying the program files...
-japanese.StepData=辞書をコピーしています(%1)…
-english.StepData=Copying the dictionaries (%1)...
+japanese.StepData=辞書とモデルをコピーしています(%1)…
+english.StepData=Copying the dictionaries and models (%1)...
 japanese.StepRegister=IME を登録しています…
 english.StepRegister=Registering the input method...
 japanese.StepFinish=仕上げをしています…
@@ -176,8 +176,8 @@ english.WarnUpdate=Checking for updates could not be set up.
 
 japanese.Finished=KinaMoci を登録しました。Win+Space で「日本語 - KinaMoci」を選んで使います。%n%n開いているアプリは、開き直すと新しい版になります。タスクバーや検索などは、次にサインインしたときに新しくなります。%n%n既定の入力方式は、変えていません。解除は「設定 > アプリ > インストールされているアプリ」からできます。
 english.Finished=KinaMoci is registered. Press Win+Space and choose KinaMoci under Japanese.%n%nReopen an app to use this version in it. The taskbar and Search switch the next time you sign in.%n%nYour default input method was not changed. You can remove KinaMoci from Settings > Apps > Installed apps.
-japanese.FinishedNoServer=KinaMoci を登録しましたが、サーバーが動いていません。ひらがなは打てますが、変換できません。%n%nログ: %LOCALAPPDATA%\KinaMoci\log\server.log
-english.FinishedNoServer=KinaMoci is registered, but its server is not running. You can type hiragana, but conversion does not work.%n%nLog: %LOCALAPPDATA%\KinaMoci\log\server.log
+japanese.FinishedNoServer=KinaMoci を登録しましたが、サーバーが動いていません。ひらがなは打てますが、変換できません。%n%nサインインし直しても変換できないときは、次のログを見てください。%n%LOCALAPPDATA%\KinaMoci\log\server.log
+english.FinishedNoServer=KinaMoci is registered, but its server is not running. You can type hiragana, but conversion does not work.%n%nIf conversion still does not work after you sign in again, check this log.%n%LOCALAPPDATA%\KinaMoci\log\server.log
 japanese.OpenUsage=使い方を開く
 english.OpenUsage=Open the usage guide (in Japanese)
 
