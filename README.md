@@ -232,11 +232,14 @@ Free code signing provided by [SignPath.io](https://about.signpath.io), certific
 
 - **署名するもの:** Windows 版のインストーラー(`setup.exe`)と、KinaMoci の実行ファイル・DLL
 - **署名するのは、このリポジトリのソースから、GitHub Actions でビルドしたものだけです。** 手元でビルドしたものや、ほかの人が作ったものには署名しません
+- **ほかのプロジェクトが作ったファイル**(同梱するライブラリの DLL など)には、KinaMoci の署名を付けません
+- **秘密鍵:** 署名に使う証明書は SignPath Foundation のもので、秘密鍵は SignPath が HSM(鍵を外に取り出せないようにする専用の装置)で保管します。KinaMoci のプロジェクトは、秘密鍵を持ちません
 - **署名の前に、毎回、承認する人が確かめます**
 - **役割:**
   - 書く人とレビューする人(Committers and reviewers): [Ya-hari](https://github.com/Ya-hari)
   - 署名を承認する人(Approvers): [Ya-hari](https://github.com/Ya-hari)
   - ほかの人からの変更(Pull Request)は、レビューしてから入れます
+  - メンバーは全員、GitHub と SignPath で二段階認証を使います
 - **プライバシー:** [PRIVACY.md](PRIVACY.md)(プライバシーポリシー)。変換は PC の中だけで動き、入力した内容も利用状況も送りません。0.6.0 からは、新しい版を確かめるために GitHub のリリース一覧を読みます(インストールのときと設定画面で止められます)
 
-In English: we are preparing to apply to SignPath Foundation for free code signing, and **the files are not signed yet**. Once accepted, only installers (`setup.exe`), executables and DLLs built by GitHub Actions from the source in this repository will be signed, and every signing request is approved manually. Committers, reviewers and approvers: [Ya-hari](https://github.com/Ya-hari); pull requests from others are reviewed before merging. Privacy policy: [PRIVACY.md](PRIVACY.md). KinaMoci never sends what you type or how you use it; starting with 0.6.0, the settings app reads the GitHub release list to check for updates, which can be turned off in the installer and in the settings app.
+In English: we are preparing to apply to SignPath Foundation for free code signing, and **the files are not signed yet**. Once accepted, only installers (`setup.exe`), executables and DLLs built by GitHub Actions from the source in this repository will be signed, and every signing request is approved manually. Binaries from other projects are not signed with this certificate. The certificate is issued to SignPath Foundation, and its private key is kept on SignPath's hardware security module (HSM); this project never holds the key. All team members use multi-factor authentication for GitHub and SignPath. Committers, reviewers and approvers: [Ya-hari](https://github.com/Ya-hari); pull requests from others are reviewed before merging. Privacy policy: [PRIVACY.md](PRIVACY.md). KinaMoci never sends what you type or how you use it; starting with 0.6.0, the settings app reads the GitHub release list to check for updates, which can be turned off in the installer and in the settings app.
