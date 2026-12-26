@@ -1,5 +1,5 @@
 name: 配る Rust の実行ファイルをビルドする(Windows)
-description: Rust を用意して、ビルドのキャッシュを読み(または作り)、配る 4 つの crate を release でビルドする
+description: Rust を用意して、ビルドのキャッシュを読み(または作り)、配る crate を release でビルドする
 
 # build-package(正式な版・先行版のビルド)と、build-cache.yml(キャッシュを作る、main の専用の仕事)が使う。
 # キャッシュの線引き(docs/release.md の「ビルドのキャッシュ」):
@@ -63,7 +63,7 @@ runs:
     - name: ビルドする
       if: inputs.mode == 'restore' || steps.lookup.outputs.cache-hit != 'true'
       shell: pwsh
-      run: cargo build --release --locked -p kinamoci-tsf -p kinamoci-server -p kinamoci-settings -p kinamoci-dictool
+      run: cargo build --release --locked -p kinamoci-tsf -p kinamoci-server -p kinamoci-settings -p kinamoci-voice -p kinamoci-dictool
     # できたもののハッシュを、実行の記録に残す(キャッシュのある・なしで、同じものができるかを比べられるように)
     - name: できた exe と DLL のハッシュ
       if: inputs.mode == 'restore' || steps.lookup.outputs.cache-hit != 'true'

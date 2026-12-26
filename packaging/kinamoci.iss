@@ -144,8 +144,8 @@ japanese.ErrorUnknown=インストールできませんでした。
 english.ErrorUnknown=KinaMoci could not be installed.
 japanese.ErrorFiles=インストールに必要なファイルがそろっていません。何も変更していません。もう一度ダウンロードしてください。
 english.ErrorFiles=Some files needed for installation are missing. Nothing was changed. Please download the installer again.
-japanese.ErrorSpace=空き容量が足りません(約 300 MB 要ります)。何も変更していません。
-english.ErrorSpace=There is not enough free disk space (about 300 MB is needed). Nothing was changed.
+japanese.ErrorSpace=空き容量が足りません(約 370 MB 要ります)。何も変更していません。
+english.ErrorSpace=There is not enough free disk space (about 370 MB is needed). Nothing was changed.
 japanese.ErrorNoIme=Microsoft IME が日本語の言語リストにないため、何も変更せずに止めました。%n%n「設定 > 時刻と言語 > 言語と地域 > 日本語 > 言語のオプション > キーボードの追加」で Microsoft IME を足してから、もう一度実行してください。
 english.ErrorNoIme=Microsoft IME is not in the Japanese language list, so Setup stopped without changing anything.%n%nAdd it under Settings > Time & language > Language & region > Japanese > Language options > Add a keyboard, then run Setup again.
 japanese.ErrorServerStop=動いている KinaMoci のサーバーを止められないため、何も変更せずに止めました。タスク マネージャーで kinamoci-server を終了してから、もう一度実行してください。
@@ -197,8 +197,8 @@ Filename: "{code:SettingsExe}"; Parameters: "--page usage"; Description: "{cm:Op
 [Code]
 const
   UninstallKey = 'SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\KinaMoci';
-  { 進み具合のバーの目盛り: 展開・確認・管理者の確認・プログラム・辞書 6 つ・登録・仕上げ・サーバー }
-  StepCount = 14;
+  { 進み具合のバーの目盛り: 展開・確認・管理者の確認・プログラム・辞書とモデル 8 つ・登録・仕上げ・サーバー }
+  StepCount = 16;
 
 var
   InstallCode: Integer;
@@ -264,7 +264,7 @@ begin
   Progress.SetProgress(Position, StepCount);
 end;
 
-{ 辞書は大きいので、何番目かを出す。値は「2/6」の形 }
+{ 辞書は大きいので、何番目かを出す。値は「2/8」の形 }
 procedure DataStep(const Value: String);
 var
   Index: Integer;
@@ -334,9 +334,9 @@ begin
   else if S = '##STEP stopserver' then Step('StepStopServer', 2)
   else if S = '##STEP admin' then Step('StepAdmin', 3)
   else if S = '##STEP copy' then Step('StepCopy', 4)
-  else if S = '##STEP register' then Step('StepRegister', 11)
-  else if S = '##STEP finish' then Step('StepFinish', 12)
-  else if S = '##STEP server' then Step('StepServer', 13)
+  else if S = '##STEP register' then Step('StepRegister', 13)
+  else if S = '##STEP finish' then Step('StepFinish', 14)
+  else if S = '##STEP server' then Step('StepServer', 15)
   else if S = '##WARN logonrun' then Warn('WarnLogonRun')
   else if S = '##WARN logon' then Warn('WarnLogon')
   else if S = '##WARN taskdisabled' then Warn('WarnTaskDisabled')

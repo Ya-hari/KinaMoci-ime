@@ -107,10 +107,14 @@ jobs:
           rustup update stable --no-self-update
           rustup default stable
       - uses: ./.github/actions/third-party-licenses
+        with:
+          zenz-output: THIRD-PARTY-LICENSES-zenz.html
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: third-party-licenses
-          path: THIRD-PARTY-LICENSES.html
+          path: |
+            THIRD-PARTY-LICENSES.html
+            THIRD-PARTY-LICENSES-zenz.html
           if-no-files-found: error
           retention-days: 7
 
@@ -139,6 +143,7 @@ jobs:
           path: |
             dist/*.zip
             dist/*-setup.exe
+            dist/eigen-*.tar.gz
             dist/SHA256SUMS.txt
           if-no-files-found: error
           retention-days: 7
@@ -197,7 +202,7 @@ jobs:
           cd dist
           [ -s "KinaMoci-$VERSION-setup.exe" ] && [ -s "KinaMoci-$VERSION-windows-x64.zip" ]
           [ -s "kinamoci-$VERSION-linux-x86_64.tar.zst" ]
-          tr -d '\r' < SHA256SUMS.txt | sha256sum -c -
+          sha256sum --check --strict SHA256SUMS.txt
           sha256sum -c "kinamoci-$VERSION-linux-x86_64.tar.zst.sha256"
       - name: このリポジトリのワークフローで作られた証明を付ける
         id: attest
@@ -216,7 +221,7 @@ jobs:
           cp "$BUNDLE" "dist/KinaMoci-$VERSION.sigstore.json"
           gh release create "v$VERSION" --target "$GITHUB_SHA" --prerelease --latest=false \
             --title "v$VERSION" --notes-file notes.md \
-            dist/*.zip dist/*-setup.exe dist/SHA256SUMS.txt dist/*.sigstore.json \
+            dist/*.zip dist/*-setup.exe dist/eigen-*.tar.gz dist/SHA256SUMS.txt dist/*.sigstore.json \
             dist/*.tar.zst dist/*.tar.zst.sha256
       # 公開したものを取り直して、確かめる。1 つでも合わなければ、ワークフローが赤になる
       - name: 公開したものを確かめる
@@ -227,7 +232,7 @@ jobs:
           gh release download "$tag" --dir verify
           cd verify
           ls -l
-          tr -d '\r' < SHA256SUMS.txt | sha256sum -c -
+          sha256sum --check --strict SHA256SUMS.txt
           sha256sum -c "kinamoci-$VERSION-linux-x86_64.tar.zst.sha256"
           for f in *.zip *-setup.exe *.tar.zst; do
             gh attestation verify "$f" --repo "$GITHUB_REPOSITORY" --bundle "KinaMoci-$VERSION.sigstore.json" \

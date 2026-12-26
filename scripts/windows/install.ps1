@@ -17,7 +17,7 @@
 # DLL・サーバー(kinamoci-server.exe)・kinamoci-ctl.exe は、中身のハッシュ名のフォルダ(%ProgramFiles%\KinaMoci\<ハッシュ>\)にコピーしてから登録する。
 # 辞書は、共通のフォルダ(%ProgramFiles%\KinaMoci\data\)にコピーする(同じ内容なら、コピーしない。一時の名前に書いてから、付け替える)。
 # 使用中の DLL は上書きできないが、作り直すたびに別のフォルダになるので、アプリを閉じなくても登録し直せる。
-# サーバーの隣に設定画面(kinamoci-settings.exe)があれば、同じフォルダにコピーする。
+# サーバーの隣に、設定画面(kinamoci-settings.exe)・音声入力(kinamoci-voice.exe と onnxruntime.dll)・zenz の補正(kinamoci-zenz.exe)があれば、同じフォルダにコピーする。
 # 登録のあと、解除と復旧のスクリプト・文書・ライセンスをコピーし、「アプリと機能」とスタートメニューに出す(appentry.ps1)。
 # 登録すると、「キーボードの追加」の一覧と Win+Space に、「日本語 - KinaMoci」が出る。既定の入力メソッドは変えない。
 #
@@ -169,8 +169,7 @@ try {
             Assert-ServerSources $Server $Ctl $DataDir
             $need = (Get-Item -LiteralPath $Dll).Length + (Get-Item -LiteralPath $Server).Length + (Get-Item -LiteralPath $Ctl).Length +
                 (Get-ServerDataSize $DataDir (Join-Path $env:ProgramFiles 'KinaMoci\data'))
-            $settingsSource = Join-Path (Split-Path -Parent $Server) 'kinamoci-settings.exe'
-            if (Test-Path -LiteralPath $settingsSource) { $need += (Get-Item -LiteralPath $settingsSource).Length }
+            foreach ($p in (Get-OptionalPrograms $Server)) { $need += (Get-Item -LiteralPath $p).Length }
             $errorCode = 'space'
             Assert-FreeSpace $env:ProgramFiles $need
             Send-Report 'LOG' 'check-space'
@@ -253,17 +252,15 @@ try {
     }
 
     $Dll = (Resolve-Path $Dll).Path
-    $settings = $null
+    $optional = @()
     if ($NoServer) {
         $hash = (Get-FileHash $Dll -Algorithm SHA256).Hash.Substring(0, 12).ToLower()
     } else {
         $Server = (Resolve-Path $Server).Path
         $Ctl = (Resolve-Path $Ctl).Path
         $DataDir = (Resolve-Path $DataDir).Path
-        $parts = @($Dll, $Server, $Ctl)
-        $found = Join-Path (Split-Path -Parent $Server) 'kinamoci-settings.exe'
-        if (Test-Path -LiteralPath $found) { $settings = $found; $parts += $found }
-        $hash = Get-ReleaseHash $parts
+        $optional = @(Get-OptionalPrograms $Server)
+        $hash = Get-ReleaseHash (@($Dll, $Server, $Ctl) + $optional)
     }
     $dataDest = Join-Path $env:ProgramFiles 'KinaMoci\data'
     $createdData = -not $NoServer -and -not (Test-Path $dataDest)
@@ -288,7 +285,7 @@ try {
         if (-not $NoServer) {
             Copy-Program $Server (Join-Path $dest 'kinamoci-server.exe')
             Copy-Program $Ctl (Join-Path $dest 'kinamoci-ctl.exe')
-            if ($settings) { Copy-Program $settings (Join-Path $dest 'kinamoci-settings.exe') }
+            foreach ($p in $optional) { Copy-Program $p (Join-Path $dest (Split-Path -Leaf $p)) }
             $copiedData = Sync-ServerData $DataDir $dataDest
         }
     } catch {
@@ -370,7 +367,7 @@ try {
     }
     # ここから先は、失敗しても、登録はそのまま
     $installRoot = Get-InstallRoot
-    $settingsInstalled = if ($settings) { Join-Path $dest 'kinamoci-settings.exe' } else { '' }
+    $settingsInstalled = if (@($optional | Split-Path -Leaf) -contains 'kinamoci-settings.exe') { Join-Path $dest 'kinamoci-settings.exe' } else { '' }
     try {
         Copy-InstalledFiles $PSScriptRoot $installRoot
         Set-UninstallEntry $installRoot (Get-KinaMociVersion (Join-Path $PSScriptRoot '..\..')) -choices ([pscustomobject]@{ LogonStart = $LogonStart; StartMenu = $StartMenu; Language = $Language }) -settingsExe $settingsInstalled

@@ -9,6 +9,10 @@ inputs:
     description: 書き出す場所
     required: false
     default: THIRD-PARTY-LICENSES.html
+  zenz-output:
+    description: kinamoci-zenz(workspace の外の crate。Windows 版にだけ入る)の一覧を書き出す場所。空なら作らない
+    required: false
+    default: ''
 
 runs:
   using: composite
@@ -31,4 +35,10 @@ runs:
       shell: bash
       env:
         OUTPUT: ${{ inputs.output }}
-      run: cargo about generate --workspace --locked --fail -o "$OUTPUT" packaging/about.hbs
+        ZENZ_OUTPUT: ${{ inputs.zenz-output }}
+      run: |
+        set -euo pipefail
+        cargo about generate --workspace --locked --fail -o "$OUTPUT" packaging/about.hbs
+        if [ -n "$ZENZ_OUTPUT" ]; then
+          cargo about generate --manifest-path crates/kinamoci-zenz/Cargo.toml -c about.toml --locked --fail -o "$ZENZ_OUTPUT" packaging/about.hbs
+        fi

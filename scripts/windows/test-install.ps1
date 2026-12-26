@@ -126,7 +126,8 @@ try {
     # appentry.ps1 は、最後に読み込まれるので、ここに足すと、全部の置き換えが効く
     [IO.File]::AppendAllText((Join-Path $pkg 'scripts\windows\appentry.ps1'), $mocks, (New-Object Text.UTF8Encoding $false))
     foreach ($f in 'bin\kinamoci_tsf.dll', 'bin\kinamoci-server.exe', 'bin\kinamoci-ctl.exe', 'bin\kinamoci-settings.exe',
-        'data\base-mozc.kmdic', 'data\sudachi.kmdic', 'data\zipcode.kmdic', 'data\english.kmdic', 'data\mozc.kmcon', 'data\lm.kmlm', 'docs\recovery.md', 'licenses\data\NOTICE', 'SOURCE.txt', 'kinamoci.ico') {
+        'bin\kinamoci-voice.exe', 'bin\onnxruntime.dll', 'bin\kinamoci-zenz.exe',
+        'data\base-mozc.kmdic', 'data\sudachi.kmdic', 'data\zipcode.kmdic', 'data\english.kmdic', 'data\mozc.kmcon', 'data\lm.kmlm', 'data\zenz.gguf', 'data\zenz.gguf.meta.json', 'docs\recovery.md', 'licenses\data\NOTICE', 'SOURCE.txt', 'kinamoci.ico') {
         Set-Content -LiteralPath (Join-Path $pkg $f) -Value $f -Encoding ASCII
     }
     Set-Content -LiteralPath (Join-Path $pkg 'VERSION') -Value '9.8.7' -Encoding ASCII
@@ -159,13 +160,15 @@ try {
     $code = Install-Package
     Check ($code -eq 0) "終了コード 0($code)"
     if ($code -ne 0) { Write-Host $script:output }
+    $programs = @(Get-ChildItem -LiteralPath $installRoot -Directory | Where-Object { Test-Path -LiteralPath (Join-Path $_.FullName 'kinamoci-server.exe') })
+    Check (($programs.Count -eq 1) -and -not ('kinamoci-settings.exe', 'kinamoci-voice.exe', 'onnxruntime.dll', 'kinamoci-zenz.exe' | Where-Object { -not (Test-Path -LiteralPath (Join-Path $programs[0].FullName $_)) })) 'サーバーの隣に、設定画面・音声入力・zenz'
     $entry = Get-ItemProperty "$testKey\Uninstall" -ErrorAction SilentlyContinue
     Check ($entry.DisplayName -eq 'KinaMoci') '項目の名前'
     Check ($entry.DisplayVersion -eq '9.8.7') '版は、VERSION から'
     Check (($entry.NoModify -eq 1) -and ($entry.NoRepair -eq 1) -and ($entry.EstimatedSize -ge 1)) '変更と修復は出さない。大きさがある'
     Check ($entry.DisplayIcon -eq (Join-Path $installRoot 'kinamoci.ico')) 'アイコン'
     foreach ($f in 'scripts\uninstall.ps1', 'scripts\status.ps1', 'scripts\common.ps1', 'scripts\server.ps1', 'scripts\appentry.ps1',
-        'recovery\recover.cmd', 'recovery\recover.ps1', 'docs\recovery.md', 'licenses\data\NOTICE', 'licenses\SOURCE.txt', 'data\sudachi.kmdic', 'data\zipcode.kmdic', 'data\english.kmdic', 'data\lm.kmlm') {
+        'recovery\recover.cmd', 'recovery\recover.ps1', 'docs\recovery.md', 'licenses\data\NOTICE', 'licenses\SOURCE.txt', 'data\sudachi.kmdic', 'data\zipcode.kmdic', 'data\english.kmdic', 'data\lm.kmlm', 'data\zenz.gguf', 'data\zenz.gguf.meta.json') {
         Check (Test-Path -LiteralPath (Join-Path $installRoot $f)) "コピーした: $f"
     }
     $dll = Get-Content -LiteralPath (Join-Path $tmp 'registered.txt') -TotalCount 1
@@ -261,7 +264,7 @@ try {
     Check (Test-Path -LiteralPath (Join-Path $tmp 'KinaMoci-setup.log')) '記録が残る'
     Check ($script:output -match '\[admin\]') '記録に、昇格した側の分も入る'
     $details = Get-Details
-    foreach ($line in 'LOG check-files', 'LOG check-ime', 'LOG admin-ok', 'LOG same kinamoci_tsf.dll', 'DATA 1/6, LOG same base-mozc.kmdic', 'DATA 6/6, LOG same lm.kmlm',
+    foreach ($line in 'LOG check-files', 'LOG check-ime', 'LOG admin-ok', 'LOG same kinamoci_tsf.dll', 'DATA 1/8, LOG same base-mozc.kmdic', 'DATA 6/8, LOG same lm.kmlm', 'DATA 8/8, LOG same zenz.gguf.meta.json',
         'LOG reg-com, LOG reg-tip, LOG reg-profile, LOG reg-category', 'LOG task-on', 'LOG entry', 'LOG shortcut-recovery, LOG shortcut-settings', 'LOG server-running') {
         Check ($details.Contains($line)) "記録の欄: $line"
     }
@@ -314,8 +317,8 @@ try {
     }
     if ($script:failed) { Write-Host $details }
 
-    Write-Host '== 学習の記録・打ち間違いの記録・ユーザー辞書も消す(-RemoveUserData)'
-    $data = @('Local\KinaMoci\update-state.json', 'Local\KinaMoci\updates\9.9.9\KinaMoci-9.9.9-setup.exe', 'Local\KinaMoci\learning\learning.tsv', 'Local\KinaMoci\learning\learning.tsv.broken', 'Local\KinaMoci\typo-log\typo-log.tsv', 'Local\KinaMoci\typo-log\typo-log.tsv.tmp', 'Local\KinaMoci\typo-log\typo-log.tsv.broken', 'Roaming\KinaMoci\user-dictionary.tsv', 'Roaming\KinaMoci\user-dictionary.tsv.tmp') | ForEach-Object { Join-Path $tmp $_ }
+    Write-Host '== 学習の記録・打ち間違いの記録・ユーザー辞書・モデルも消す(-RemoveUserData)'
+    $data = @('Local\KinaMoci\voice-model\encoder.onnx', 'Local\KinaMoci\voice-model.part\download.lock', 'Local\KinaMoci\zenz-model\zenz.gguf', 'Local\KinaMoci\zenz-model.old\zenz.gguf', 'Local\KinaMoci\update-state.json', 'Local\KinaMoci\updates\9.9.9\KinaMoci-9.9.9-setup.exe', 'Local\KinaMoci\learning\learning.tsv', 'Local\KinaMoci\learning\learning.tsv.broken', 'Local\KinaMoci\typo-log\typo-log.tsv', 'Local\KinaMoci\typo-log\typo-log.tsv.tmp', 'Local\KinaMoci\typo-log\typo-log.tsv.broken', 'Roaming\KinaMoci\user-dictionary.tsv', 'Roaming\KinaMoci\user-dictionary.tsv.tmp') | ForEach-Object { Join-Path $tmp $_ }
     $others = @('Roaming\KinaMoci\settings.json', 'Local\KinaMoci\log\server.log') | ForEach-Object { Join-Path $tmp $_ }
     function New-FakeData { foreach ($f in $data + $others) { New-Item -ItemType Directory -Force (Split-Path -Parent $f) | Out-Null; Set-Content -LiteralPath $f -Value 'x' } }
     function Get-Existing([string[]]$files) { return @($files | Where-Object { Test-Path -LiteralPath $_ }).Count }
@@ -342,7 +345,7 @@ try {
     $env:KINAMOCI_TEST_UNELEVATED = '1'
     $code = Uninstall-FromEntry @('-Report', '-RemoveUserData')
     Check (($code -eq 0) -and ((Get-Outcome) -eq '') -and ((Get-Details) -match 'LOG data-removed')) "消した($code): $(Get-Outcome)"
-    Check ((Get-Existing $data) -eq 0) '学習の記録・打ち間違いの記録・ユーザー辞書が消えた'
+    Check ((Get-Existing $data) -eq 0) '学習の記録・打ち間違いの記録・ユーザー辞書・モデルが消えた'
     Check ((Get-Existing $others) -eq $others.Count) '設定とログは残る'
     New-FakeData
     $env:KINAMOCI_TEST_UNELEVATED = $null

@@ -4,7 +4,7 @@
 
 [package]
 name = "kinamoci-zenz"
-version = "0.6.0"
+version = "0.6.1"
 edition = "2024"
 rust-version = "1.95"
 license = "MIT OR Apache-2.0"
@@ -15,6 +15,10 @@ publish = false
 llama-cpp-2 = { version = "=0.1.161", default-features = false }
 serde_json = "1"
 sha2 = "0.10"
+
+[build-dependencies]
+# 版の情報(プロパティの「詳細」)を埋め込む。Windows 向けのビルドでだけ使う(build.rs)
+embed-resource = "3"
 
 [lints.rust]
 unsafe_op_in_unsafe_fn = "deny"
