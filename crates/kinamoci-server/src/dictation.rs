@@ -1,10 +1,15 @@
 //! 1 つの Session の音声入力: 出している文と、キーを押したときの動き(`docs/voice-input.md`)。
 
+use std::time::{Duration, Instant};
+
 use kinamoci_ipc::ime::{self, Key, KeyParams};
 
 use crate::voice::{FIRST_POLL_MS, POLL_MS, Stage, Ticket};
 
 const CONFIRM: &str = "Enter で確定、Esc で取り消し";
+const NEXT: &str = "文字にしています(終わったら、続けて聞きます)";
+/// これより短い間隔で来た呼び出しは、キーの押しっぱなしとみなす。
+const HELD: Duration = Duration::from_millis(200);
 const NOTHING_HEARD: &str = "声が聞こえませんでした";
 
 /// 音声入力の途中(文が確定していない間も含む)。
@@ -13,6 +18,10 @@ pub struct Dictation {
     ticket: Option<Ticket>,
     text: String,
     message: String,
+    /// 話し終わったあと、もう一度呼び出された。残りが文になったら、確定して、次を聞き始める
+    again: bool,
+    /// 呼び出すキーが、最後に来たとき
+    called: Option<Instant>,
     /// 話している途中に Enter を押した。残りが文になったら、確定する
     commit_when_done: bool,
     /// 聞いていて、最初の文字を待っている
@@ -37,6 +46,8 @@ impl Dictation {
         Dictation {
             ticket: Some(ticket),
             text: String::new(),
+            again: false,
+            called: None,
             message: String::new(),
             commit_when_done: false,
             awaiting_text: false,
@@ -79,17 +90,23 @@ impl Dictation {
             },
         }
         .to_string();
+        if view.stage == Stage::Finishing && self.again {
+            self.message = NEXT.to_string();
+        }
         if view.stage == Stage::Done {
             self.ticket = None;
+            self.again &= view.problem.is_none();
             // うまくいかなかったときは、理由を見てもらってから、使う人が確定する
             self.commit_when_done &= view.problem.is_none();
         }
     }
 
-    /// 終わっているなら、その終わり方。文がなければ `End(None)`、Enter を押してあれば `End(Some(文))`。
+    /// 終わっているなら、その終わり方。もう一度呼び出してあれば `Restart(文)`、文がなければ `End(None)`、Enter を押してあれば `End(Some(文))`。
     pub fn settled(&self) -> Option<Press> {
         if self.ticket.is_some() {
             None
+        } else if self.again {
+            Some(Press::Restart(self.text.clone()))
         } else if self.text.is_empty() {
             Some(Press::End(None))
         } else {
@@ -98,10 +115,23 @@ impl Dictation {
         }
     }
 
-    /// 話し終わりにする。
-    pub fn stop(&self) {
-        if let Some(ticket) = &self.ticket {
-            ticket.stop();
+    /// 音声入力を呼び出すキーやボタン。聞いていれば、話し終わりにする。
+    /// 文字にしている間なら、覚えておいて、終わったら次を始める。
+    pub fn call(&mut self) -> Press {
+        let held = self.called.is_some_and(|t| t.elapsed() < HELD);
+        self.called = Some(Instant::now());
+        match &self.ticket {
+            _ if held => Press::Keep,
+            Some(ticket) if ticket.view().stage == Stage::Finishing => {
+                self.again = true;
+                Press::Keep
+            }
+            Some(ticket) => {
+                ticket.stop();
+                Press::Keep
+            }
+            None if self.text.is_empty() => Press::End(None),
+            None => Press::Restart(self.text.clone()),
         }
     }
 
@@ -125,14 +155,7 @@ impl Dictation {
     pub fn press(&mut self, params: &KeyParams, calls: bool) -> Press {
         let text = || Some(self.text.clone()).filter(|t| !t.is_empty());
         if calls {
-            return match (&self.ticket, text()) {
-                (Some(ticket), _) => {
-                    ticket.stop();
-                    Press::Keep
-                }
-                (None, Some(text)) => Press::Restart(text),
-                (None, None) => Press::End(None),
-            };
+            return self.call();
         }
         let plain = !params.modifiers.ctrl && !params.modifiers.alt;
         match params.key {
@@ -140,6 +163,7 @@ impl Dictation {
                 // 1 回目: 話し終わりにして、最後の言葉まで文にしてから確定する。2 回目: 待たずに確定する
                 Some(ticket) if !self.commit_when_done => {
                     ticket.stop();
+                    self.again = false;
                     self.commit_when_done = true;
                     Press::Keep
                 }
@@ -149,6 +173,7 @@ impl Dictation {
             Key::Backspace => {
                 // 直し始めたので、続きは聞かない
                 self.ticket = None;
+                self.again = false;
                 self.commit_when_done = false;
                 self.message = CONFIRM.to_string();
                 self.text.pop();

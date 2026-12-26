@@ -84,9 +84,10 @@ impl Haas {
         Ok(Self {
             mel: Mel::load(dir)?,
             tokenizer: Tokenizer::load(dir, &config)?,
-            encoder: session(&env, &dir.join("encoder.onnx"), threads)?,
-            step: session(&env, &dir.join("decoder_step.onnx"), 1)?,
-            joint: session(&env, &dir.join("decoder_joint.onnx"), 1)?,
+            // 重みが大きいので、並べ替えない。認識は少し遅くなるが、読み込みが速く、写しの分のメモリが要らない
+            encoder: session(&env, &dir.join("encoder.onnx"), threads, false)?,
+            step: session(&env, &dir.join("decoder_step.onnx"), 1, true)?,
+            joint: session(&env, &dir.join("decoder_joint.onnx"), 1, true)?,
         })
     }
 
@@ -157,7 +158,8 @@ fn check_config(c: &Value) -> Result<()> {
     Ok(())
 }
 
-fn session(env: &Environment, path: &Path, threads: usize) -> Result<Session> {
+/// `prepack` は、読み込むときに、重みを計算しやすい形に並べ替えて、写しを持つか。
+fn session(env: &Environment, path: &Path, threads: usize, prepack: bool) -> Result<Session> {
     let text = |e: ort::Error<_>| e.to_string();
     Ok(Session::builder(env)?
         .with_optimization_level(GraphOptimizationLevel::All)
@@ -165,6 +167,8 @@ fn session(env: &Environment, path: &Path, threads: usize) -> Result<Session> {
         .with_intra_threads(threads)
         .map_err(text)?
         .with_inter_threads(1)
+        .map_err(text)?
+        .with_prepacking(prepack)
         .map_err(text)?
         .commit_from_file(path)?)
 }
