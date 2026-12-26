@@ -135,42 +135,17 @@ fn erfc(x: f32) -> f32 {
     if x >= 0.0 { value } else { 2.0 - value }
 }
 
-/// すりガラス(裏の窓のぼかし)が見える所。背景を、ここだけ透かす。
+/// 背景の透かし方。
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Glass {
-    /// 裏の窓がある所
-    pub area: IRect,
-    /// 裏の窓の角の丸さ
-    pub radius: i32,
     /// 背景の不透明度(0〜1)
     pub opacity: f32,
-    /// 裏の窓の縁から、この幅をかけて、なだらかに透かす(境目の線を見せない)。0 なら、縁からすぐ透かす
-    pub feather: i32,
+    /// 文字のまわりを濃くする幅(px)。後ろの文字と重なっても、読めるようにする
+    pub halo: i32,
 }
 
-impl Glass {
-    /// 画素 `(px, py)` の背景の不透明度。裏の窓がない所は、透かさない。
-    fn opacity_at(&self, px: f32, py: f32) -> f32 {
-        let (hw, hh) = (self.area.w as f32 / 2.0, self.area.h as f32 / 2.0);
-        let d = rounded_box(
-            px,
-            py,
-            self.area.x as f32 + hw,
-            self.area.y as f32 + hh,
-            hw,
-            hh,
-            self.radius as f32,
-        );
-        let inside = coverage(d + 0.5);
-        let soft = if self.feather > 0 {
-            let t = (-d / self.feather as f32).clamp(0.0, 1.0);
-            t * t * (3.0 - 2.0 * t)
-        } else {
-            1.0
-        };
-        1.0 - (1.0 - self.opacity) * inside * soft
-    }
-}
+/// 文字のまわりの、背景の不透明度(0〜255)。
+const HALO_OPACITY: u32 = 242;
 
 /// 背景との色の差が、これ以上の画素は、透かさない(文字・選んでいる行)。その間は、差に合わせて、なだらかに透かす。
 const SOLID_DIFFERENCE: u32 = 48;
@@ -183,8 +158,8 @@ pub struct Frame {
     pixels: Vec<u32>,
     /// 行ごとの、中身の部分(`[始まり, 終わり)`)。なければ、空
     spans: Vec<(usize, usize)>,
-    /// すりガラスのときの、中身の部分の、背景の色と、画素ごとの背景の不透明度(0〜255)。`None` なら、透かさない
-    glass: Option<(u32, Vec<u8>)>,
+    /// 背景の色と、透かし方。`None` なら、透かさない
+    glass: Option<(u32, Glass)>,
 }
 
 /// 縁と影を作る。`background` は、縁の内側の色(縁となじませる)。`glass` があれば、背景を透かす。
@@ -214,7 +189,7 @@ pub fn frame(
     let shadow_color = unpack(pack(shadow.color));
     let mut pixels = vec![0u32; width * height];
     let mut spans = vec![(0usize, 0usize); height];
-    let mut backdrop = glass.map(|_| vec![0xFFu8; width * height]);
+    let see_through = glass.map_or(1.0, |g| g.opacity);
     for y in 0..height {
         let mut span: Option<(usize, usize)> = None;
         for x in 0..width {
@@ -226,9 +201,6 @@ pub fn frame(
                     Some((from, _)) => (from, x + 1),
                     None => (x, x + 1),
                 });
-                if let (Some(glass), Some(backdrop)) = (&glass, &mut backdrop) {
-                    backdrop[y * width + x] = (glass.opacity_at(px, py) * 255.0).round() as u8;
-                }
                 continue;
             }
             let body_coverage = coverage(d);
@@ -239,9 +211,8 @@ pub fn frame(
             } else {
                 shadow.opacity * 0.5 * erfc(ds / (sigma * std::f32::consts::SQRT_2))
             };
-            // 縁の幅だけ内側までは、縁の色。その内側は、下地(すりガラスなら、透かす)
+            // 縁の幅だけ内側までは、縁の色。その内側は、下地(`glass` があれば、透かす)
             let inner = coverage(d + border_width);
-            let see_through = glass.map_or(1.0, |g| g.opacity_at(px, py));
             let alpha = body_coverage * (1.0 - inner * (1.0 - see_through))
                 + shadow_alpha * (1.0 - body_coverage);
             if alpha <= 0.0 {
@@ -267,12 +238,12 @@ pub fn frame(
         width,
         pixels,
         spans,
-        glass: backdrop.map(|b| (pack(background), b)),
+        glass: glass.map(|g| (pack(background), g)),
     }
 }
 
-/// 中身の画素を、透明度を掛けた色にする。背景の色は `backdrop`(0〜255)の濃さ、背景から離れた色ほど濃い。
-fn see_through(pixel: u32, background: u32, backdrop: u8) -> u32 {
+/// 画素が、背景からどれだけ離れているか(0 は背景、255 は文字や選んでいる行)。
+fn solidness(pixel: u32, background: u32) -> u8 {
     let channel = |p: u32, shift: u32| (p >> shift) & 0xFF;
     let difference = [16, 8, 0]
         .iter()
@@ -280,13 +251,54 @@ fn see_through(pixel: u32, background: u32, backdrop: u8) -> u32 {
         .max()
         .unwrap_or(0)
         .min(SOLID_DIFFERENCE);
-    let base = u32::from(backdrop);
-    let a = base + (255 - base) * difference / SOLID_DIFFERENCE;
-    let times = |v: u32| (v * a + 127) / 255;
-    a << 24
-        | times(channel(pixel, 16)) << 16
-        | times(channel(pixel, 8)) << 8
-        | times(channel(pixel, 0))
+    (difference * 255 / SOLID_DIFFERENCE) as u8
+}
+
+/// `values`(`count` 個、`step` おき)を、前後 `reach` 個の平均にする。
+fn smooth_line(
+    values: &mut [u8],
+    line: &mut Vec<u8>,
+    start: usize,
+    step: usize,
+    count: usize,
+    reach: usize,
+) {
+    line.clear();
+    line.extend((0..count).map(|i| values[start + i * step]));
+    let size = (2 * reach + 1) as u32;
+    let mut sum: u32 = line.iter().take(reach).map(|&v| u32::from(v)).sum();
+    for i in 0..count {
+        sum += line.get(i + reach).map_or(0, |&v| u32::from(v));
+        if i > reach {
+            sum -= u32::from(line[i - reach - 1]);
+        }
+        values[start + i * step] = (sum / size) as u8;
+    }
+}
+
+/// 文字のまわりほど大きい値(0〜255)。`solid` をぼかして、広げたもの。
+fn halo(solid: &[u8], width: usize, height: usize, reach: usize) -> Vec<u8> {
+    let mut out = solid.to_vec();
+    let mut line = Vec::with_capacity(width.max(height));
+    for y in 0..height {
+        smooth_line(&mut out, &mut line, y * width, 1, width, reach);
+    }
+    for x in 0..width {
+        smooth_line(&mut out, &mut line, x, width, height, reach);
+    }
+    for value in &mut out {
+        // 細い文字は、ならすと薄くなるので、強める
+        *value = (u32::from(*value) * 5).min(255) as u8;
+    }
+    out
+}
+
+/// 中身の画素を、透明度を掛けた色にする。背景は薄く、文字のまわり(`near`)は濃く、文字そのもの(`solid`)は透かさない。
+fn see_through(pixel: u32, base: u32, solid: u8, near: u8) -> u32 {
+    let toward = |to: u32, by: u8| base + to.saturating_sub(base) * u32::from(by) / 255;
+    let a = toward(255, solid).max(toward(HALO_OPACITY, near));
+    let times = |shift: u32| (((pixel >> shift) & 0xFF) * a + 127) / 255;
+    a << 24 | times(16) << 16 | times(8) << 8 | times(0)
 }
 
 /// 選んでいる行の帯が `band` にあるときの下地。`normal` は帯のない下地、`picked` は全部の行が選ばれている下地
@@ -329,11 +341,25 @@ pub fn with_band(normal: &Surface, picked: &Surface, band: IRect, radius: i32) -
 /// 縁と影(`frame`)に、中身(`surface`)をはめる。結果は、透明度を掛けた `0xAARRGGBB`。
 pub fn compose(frame: &Frame, surface: &Surface) -> Vec<u32> {
     let mut out = frame.pixels.clone();
+    let glass = frame.glass.map(|(background, glass)| {
+        let solid: Vec<u8> = surface
+            .pixels
+            .iter()
+            .map(|&p| solidness(p, background))
+            .collect();
+        let near = halo(
+            &solid,
+            frame.width,
+            frame.spans.len(),
+            glass.halo.max(0) as usize,
+        );
+        ((glass.opacity * 255.0).round() as u32, solid, near)
+    });
     for (y, &(from, to)) in frame.spans.iter().enumerate() {
         let row = y * frame.width;
-        if let Some((background, backdrop)) = &frame.glass {
+        if let Some((base, solid, near)) = &glass {
             for x in row + from..row + to {
-                out[x] = see_through(surface.pixels[x], *background, backdrop[x]);
+                out[x] = see_through(surface.pixels[x], *base, solid[x], near[x]);
             }
             continue;
         }
@@ -544,49 +570,35 @@ mod tests {
     #[test]
     fn glass_lets_only_the_background_through() {
         let glass = Glass {
-            area: IRect {
-                x: 11,
-                y: 11,
-                w: 38,
-                h: 28,
-            },
-            radius: 8,
             opacity: 0.8,
-            feather: 0,
+            halo: 2,
         };
         let (out, w) = glassy(8, Some(glass));
         let at = |x: usize, y: usize| out[y * w + x];
         // 背景は透ける。選んでいる行と、縁は、透けない
-        assert_eq!(alpha(at(30, 32)), 204);
+        assert_eq!(alpha(at(30, 34)), 204);
         assert_eq!(at(30, 22), 0xFF00_0000 | pack(RED));
         assert_eq!(at(30, 10), 0xFF64_6464);
         for pixel in &out {
             let a = pixel >> 24;
             assert!([16, 8, 0].iter().all(|s| (pixel >> s) & 0xFF <= a));
         }
-        // 裏の窓がない所は、透かさない(ぼけずに、後ろがそのまま見えるため)
-        let small = Glass {
-            area: IRect {
-                x: 20,
-                y: 11,
-                w: 20,
-                h: 28,
-            },
-            radius: 0,
-            ..glass
-        };
-        let (out, w) = glassy(8, Some(small));
-        assert_eq!(alpha(out[32 * w + 14]), 255);
-        assert_eq!(alpha(out[32 * w + 30]), 204);
-        // 境目を見せないときは、縁から内側へ、だんだん透ける
-        let soft = Glass {
-            feather: 8,
-            ..glass
-        };
-        let (out, w) = glassy(8, Some(soft));
-        let row: Vec<u32> = (12..30).map(|x| alpha(out[28 * w + x])).collect();
-        assert!(row.windows(2).all(|p| p[0] >= p[1]), "{row:?}");
-        assert!(row[0] > 245 && row[17] == 204, "{row:?}");
+    }
+
+    #[test]
+    fn the_background_is_denser_near_the_text() {
+        let mut solid = vec![0u8; 41 * 41];
+        // 太さ 1px の縦の線
+        for y in 10..30 {
+            solid[y * 41 + 20] = 255;
+        }
+        let near = halo(&solid, 41, 41, 4);
+        let row = &near[20 * 41..21 * 41];
+        assert!(row[18] > 100 && row[22] == row[18], "{row:?}");
+        assert_eq!((row[10], row[30]), (0, 0));
+        let a = |near| see_through(0x00FF_FFFF, 191, 0, near) >> 24;
+        assert_eq!((a(0), a(255)), (191, HALO_OPACITY));
+        assert_eq!(see_through(0, 191, 255, 0), 0xFF00_0000);
     }
 
     #[test]

@@ -9,7 +9,7 @@
 //! - ウィンドウプロシージャの中のパニックは、受け止める(外に出すと、アプリが落ちる)。以後、このプロセスでは窓を出さない
 //! - 呼ぶ側(`text_service.rs`)も、`catch_unwind` で包む
 //!
-//! すりガラスは `candidate_glass.rs`(裏にぼかしの窓を置く)、なめらかな動きの計算は `candidate_motion.rs`。
+//! 背景を透かしてよいかは `candidate_glass.rs`、なめらかな動きの計算は `candidate_motion.rs`。
 //! どちらも、設定・Windows の設定・Windows の版のどれかで使えなければ、使わない(透けない窓を、いちどに出す)。
 //!
 //! 窓は、フォーカスを取らない(`WS_EX_NOACTIVATE`)。アプリの窓を持ち主にして、その手前に出す。
@@ -40,17 +40,17 @@ use windows::Win32::Graphics::Gdi::{
 use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, GWLP_USERDATA, GetQueueStatus,
-    GetWindowLongPtrW, GetWindowRect, HWND_TOPMOST, IsWindow, IsWindowVisible, KillTimer,
-    MA_NOACTIVATE, PostMessageW, QS_KEY, RegisterClassExW, SPI_GETCLIENTAREAANIMATION, SW_HIDE,
-    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
-    SetTimer, SetWindowLongPtrW, SetWindowPos, ShowWindow, SystemParametersInfoW, ULW_ALPHA,
-    UnregisterClassW, UpdateLayeredWindow, WM_APP, WM_ERASEBKGND, WM_MOUSEACTIVATE, WM_TIMER,
-    WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, GetQueueStatus, HWND_TOPMOST, IsWindow,
+    IsWindowVisible, KillTimer, MA_NOACTIVATE, PostMessageW, QS_KEY, RegisterClassExW,
+    SPI_GETCLIENTAREAANIMATION, SW_HIDE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW,
+    SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SetTimer, SetWindowPos, ShowWindow, SystemParametersInfoW,
+    ULW_ALPHA, UnregisterClassW, UpdateLayeredWindow, WM_APP, WM_ERASEBKGND, WM_MOUSEACTIVATE,
+    WM_TIMER, WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    WS_POPUP,
 };
 use windows::core::{BOOL, PCWSTR, w};
 
-use crate::candidate_glass::{self, Glass};
+use crate::candidate_glass;
 use crate::candidate_layout::{self, Lines, Rect, Style};
 use crate::candidate_look::{self, Metrics, Palette, Rgb};
 use crate::candidate_motion;
@@ -65,8 +65,8 @@ const HIDE_TIMER: usize = 1;
 const MODE_POPUP_MILLIS: u32 = 1000;
 /// なめらかな動きの、次の 1 枚を描く合図([`Ticker`] が送る)。
 const MOTION_MESSAGE: u32 = WM_APP + 1;
-/// すりガラスのときの、背景の不透明度。小さいほど透けるが、文字が読みにくくなる。
-const GLASS_OPACITY: f32 = 0.65;
+/// 透かすときの、背景の不透明度。小さいほど透けるが、文字が読みにくくなる。
+const GLASS_OPACITY: f32 = 0.75;
 
 fn glass_opacity() -> f32 {
     // 濃さを見比べる試験のため
@@ -530,8 +530,6 @@ pub struct CandidateWindow {
     fonts: Fonts,
     /// 縁と影。窓の大きさと色が同じなら、使い回す(毎回の計算を避ける)
     frame: Option<(FrameKey, Rc<Frame>)>,
-    /// すりガラスの、裏の窓
-    glass: Glass,
     /// 前に出した中身(選んでいる行だけが変わったときに、帯を滑らせる)
     last: Option<Shown>,
     /// 次に出すときに、窓の下の左に出すもの(「登録しました」やキーの説明)
@@ -554,8 +552,8 @@ struct Content<'a> {
     lines: &'a Lines,
     rows: Vec<RowText>,
     footer: Footer,
-    /// 裏の窓の角(すりガラスを使うとき)
-    glass: Option<candidate_glass::Corner>,
+    /// 背景を透かすか
+    glass: bool,
     /// なめらかに動かすか
     smooth: bool,
 }
@@ -730,9 +728,6 @@ fn draw_motion(hwnd: HWND, kind: &Kind, at: f32) -> Result<(), &'static str> {
         Kind::Fade => {
             let opacity = candidate_motion::opacity(at);
             let blend = blend(opacity);
-            if let Some(glass) = linked_glass(hwnd) {
-                candidate_glass::set_opacity(glass, opacity);
-            }
             // SAFETY: 自分の窓の、全体の不透明度だけを変える(絵と場所は、そのまま)
             unsafe {
                 UpdateLayeredWindow(
@@ -1057,11 +1052,9 @@ impl CandidateWindow {
         // SAFETY: 自分の窓のタイマーを止めるだけ(なければ、何もしない)
         let _ = unsafe { KillTimer(Some(hwnd), HIDE_TIMER) };
         let dark = is_dark(look.theme);
-        // すりガラスは、候補と予測の窓だけ(短い知らせは、すぐ消えるので付けない)
-        let glass = (look.frosted_glass && style != Style::Mode && candidate_glass::available())
-            .then(|| candidate_glass::corner(metrics.radius, metrics.border, dpi))
-            .filter(|corner| self.glass.prepare(owner, dark, *corner));
-        let mut content = Content {
+        // 透かすのは、候補と予測の窓だけ(短い知らせは、すぐ消えるので透かさない)
+        let glass = look.frosted_glass && style != Style::Mode && candidate_glass::available();
+        let content = Content {
             palette: candidate_look::palette(dark, &look.accent),
             rows: row_texts(&lines, reading, look),
             footer: Footer {
@@ -1074,16 +1067,7 @@ impl CandidateWindow {
             smooth: look.smooth_motion && style != Style::Mode && animations_enabled(),
         };
         let midway = stop_motion(hwnd);
-        let mut result = self.paint_and_present(hwnd, &content, anchor, midway);
-        if result == Ok(false) {
-            // 裏の窓を出せなかった。透けない窓で、描き直す
-            content.glass = None;
-            result = self.paint_and_present(hwnd, &content, anchor, None);
-        }
-        let result = result.map(|_| ());
-        if content.glass.is_none() || result.is_err() {
-            self.glass.hide();
-        }
+        let result = self.paint_and_present(hwnd, &content, anchor, midway);
         if style == Style::Mode && result.is_ok() {
             // SAFETY: 自分の窓にタイマーを掛ける。時間が来ると、ウィンドウプロシージャが隠す
             if unsafe { SetTimer(Some(hwnd), HIDE_TIMER, MODE_POPUP_MILLIS, None) } == 0 {
@@ -1140,16 +1124,9 @@ impl CandidateWindow {
                 blur: m.shadow_blur as f32,
                 dy: m.shadow_dy as f32,
             },
-            glass: content.glass.map(|corner| candidate_paint::Glass {
-                area: IRect {
-                    x: body.x + corner.inset,
-                    y: body.y + corner.inset,
-                    w: body.w - 2 * corner.inset,
-                    h: body.h - 2 * corner.inset,
-                },
-                radius: corner.radius,
+            glass: content.glass.then(|| candidate_paint::Glass {
                 opacity: glass_opacity(),
-                feather: if corner.rounder { 2 * m.padding } else { 0 },
+                halo: m.padding,
             }),
         };
         if let Some((_, frame)) = self.frame.as_ref().filter(|(k, _)| *k == key) {
@@ -1170,19 +1147,19 @@ impl CandidateWindow {
         frame
     }
 
-    /// 描いて、窓に渡して、出す。`midway` は、滑っている途中だった帯の場所(そこから続ける)。裏の窓を出せなかったら `Ok(false)`(呼ぶ側が、透けない窓で描き直す)。
+    /// 描いて、窓に渡して、出す。`midway` は、滑っている途中だった帯の場所(そこから続ける)。
     fn paint_and_present(
         &mut self,
         hwnd: HWND,
         content: &Content,
         anchor: Option<Rect>,
         midway: Option<IRect>,
-    ) -> Result<bool, &'static str> {
+    ) -> Result<(), &'static str> {
         let m = &content.metrics;
         // SAFETY: 自分の窓の、表示の状態を聞くだけ
         let was_visible = unsafe { IsWindowVisible(hwnd) }.as_bool();
         let last = self.last.take().filter(|_| was_visible);
-        let (motion, opacity) = with_memory_dc(|screen, memory| {
+        let motion = with_memory_dc(|screen, memory| {
             self.fonts.ensure(memory, m);
             let body_width = measure(memory, &self.fonts, m, &content.rows, &content.footer);
             let geometry = Geometry::new(m, content.rows.len(), &content.footer, body_width);
@@ -1235,7 +1212,7 @@ impl CandidateWindow {
                 geometry,
                 selected,
             });
-            Ok((motion, opacity))
+            Ok(motion)
         })?;
         // SAFETY: 自分の窓を、フォーカスを取らずに出す(位置と大きさは、そのまま)
         unsafe {
@@ -1250,26 +1227,10 @@ impl CandidateWindow {
             )
         }
         .map_err(|_| "could not show the window")?;
-        if let Some(corner) = content.glass {
-            let mut rect = RECT::default();
-            // SAFETY: 自分の窓の場所を聞くだけ
-            let read = unsafe { GetWindowRect(hwnd, &mut rect) }.is_ok();
-            let inset = m.margin + corner.inset;
-            let area = RECT {
-                left: rect.left + inset,
-                top: rect.top + inset,
-                right: rect.right - inset,
-                bottom: rect.bottom - inset,
-            };
-            if !read || !self.glass.place(hwnd, area, opacity) {
-                return Ok(false);
-            }
-        }
-        link_glass(hwnd, self.glass.window());
         if let Some(kind) = motion {
             start_motion(hwnd, kind);
         }
-        Ok(true)
+        Ok(())
     }
 
     pub fn hide(&mut self) {
@@ -1278,13 +1239,11 @@ impl CandidateWindow {
             // SAFETY: 自分の窓を隠すだけ
             let _ = unsafe { ShowWindow(hwnd, SW_HIDE) };
         }
-        self.glass.hide();
         self.last = None;
     }
 
     /// 窓を壊す(`Deactivate`)。
     pub fn destroy(&mut self) {
-        self.glass.destroy();
         self.last = None;
         if let Some(hwnd) = self.hwnd {
             // 窓が先に消えていても(持ち主の窓が閉じた)、動きの途中の絵は捨てる
@@ -1310,28 +1269,10 @@ impl Drop for CandidateWindow {
     }
 }
 
-/// 裏の窓を、候補の窓に覚えさせる(ウィンドウプロシージャだけで、両方を隠せるように)。
-fn link_glass(hwnd: HWND, glass: Option<HWND>) {
-    // SAFETY: 自分の窓の、自由に使ってよい欄に、数を書くだけ
-    unsafe { SetWindowLongPtrW(hwnd, GWLP_USERDATA, glass.map_or(0, |g| g.0 as isize)) };
-}
-
-/// 覚えさせた裏の窓。
-fn linked_glass(hwnd: HWND) -> Option<HWND> {
-    // SAFETY: 自分の窓の欄を読むだけ
-    let glass = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) };
-    (glass != 0).then_some(HWND(glass as *mut c_void))
-}
-
-/// 候補の窓と、覚えさせた裏の窓を隠す。
-fn hide_both(hwnd: HWND) {
-    // SAFETY: 自分の窓の欄を読んで、隠すだけ。裏の窓が、もうなければ、何も起きない
-    unsafe {
-        if let Some(glass) = linked_glass(hwnd) {
-            let _ = ShowWindow(glass, SW_HIDE);
-        }
-        let _ = ShowWindow(hwnd, SW_HIDE);
-    }
+/// 候補の窓を隠す(ウィンドウプロシージャから)。
+fn hide_window(hwnd: HWND) {
+    // SAFETY: 自分の窓を隠すだけ
+    let _ = unsafe { ShowWindow(hwnd, SW_HIDE) };
 }
 
 fn handle(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
@@ -1342,7 +1283,7 @@ fn handle(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
         WM_TIMER if wparam.0 == HIDE_TIMER => {
             // SAFETY: 自分の窓のタイマーを止める
             let _ = unsafe { KillTimer(Some(hwnd), HIDE_TIMER) };
-            hide_both(hwnd);
+            hide_window(hwnd);
             LRESULT(0)
         }
         MOTION_MESSAGE => {
@@ -1366,7 +1307,7 @@ unsafe extern "system" fn window_proc(
     result.unwrap_or_else(|_| {
         BROKEN.store(true, Ordering::Relaxed);
         crate::log::write("panic in the candidate window; it will not be shown again");
-        hide_both(hwnd);
+        hide_window(hwnd);
         LRESULT(0)
     })
 }
@@ -1559,16 +1500,13 @@ mod tests {
         assert!(moving(hwnd));
         window.hide();
         assert!(!moving(hwnd) && !window.is_visible());
-        let glass = window.glass.window();
-        // SAFETY: 窓の、表示の状態を聞くだけ
-        assert!(glass.is_none_or(|g| !unsafe { IsWindowVisible(g) }.as_bool()));
         show(&mut window, 0).unwrap();
         window.destroy();
-        assert!(!moving(hwnd) && window.glass.window().is_none());
+        assert!(!moving(hwnd));
     }
 
     #[test]
-    fn nothing_moves_and_nothing_is_behind_when_both_are_off() {
+    fn nothing_moves_when_the_motion_is_off() {
         let mut window = CandidateWindow::default();
         let look = WindowLook::default();
         assert!(!look.frosted_glass && !look.smooth_motion);
@@ -1593,7 +1531,6 @@ mod tests {
                 return;
             }
             assert!(!moving(window.live().unwrap()));
-            assert!(window.glass.window().is_none());
         }
     }
 
