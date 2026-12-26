@@ -66,7 +66,7 @@ const MODE_POPUP_MILLIS: u32 = 1000;
 /// なめらかな動きの、次の 1 枚を描く合図([`Ticker`] が送る)。
 const MOTION_MESSAGE: u32 = WM_APP + 1;
 /// すりガラスのときの、背景の不透明度。小さいほど透けるが、文字が読みにくくなる。
-const GLASS_OPACITY: f32 = 0.8;
+const GLASS_OPACITY: f32 = 0.65;
 
 fn glass_opacity() -> f32 {
     // 濃さを見比べる試験のため
