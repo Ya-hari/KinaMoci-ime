@@ -54,7 +54,7 @@ pub struct CandidateWindow {
     pub font_size: u8,
     /// 一度に出す候補の数。5 か 9
     pub page_size: u8,
-    /// すりガラス(窓の後ろをぼかす)。Windows 11 22H2 から。使えない所では、透けない窓になる
+    /// すりガラス(候補の窓の背景を透かす。ぼかしは付けない)。Windows の「透明効果」がオフなら、透けない窓になる
     pub frosted_glass: bool,
     /// 候補の横に読みを出す
     pub show_reading: bool,
