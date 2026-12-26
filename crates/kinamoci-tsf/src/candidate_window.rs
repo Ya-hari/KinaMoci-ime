@@ -18,8 +18,9 @@
 use std::cell::RefCell;
 use std::ffi::c_void;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use kinamoci_ipc::ime::WindowLook;
 use kinamoci_ipc::settings::Theme;
@@ -27,6 +28,7 @@ use windows::Win32::Foundation::{
     COLORREF, ERROR_CLASS_ALREADY_EXISTS, GetLastError, HINSTANCE, HWND, LPARAM, LRESULT, POINT,
     RECT, SIZE, WPARAM,
 };
+use windows::Win32::Graphics::Dwm::DwmFlush;
 use windows::Win32::Graphics::Gdi::{
     AC_SRC_ALPHA, AC_SRC_OVER, ANTIALIASED_QUALITY, BI_RGB, BITMAPINFO, BITMAPINFOHEADER,
     BLENDFUNCTION, CreateCompatibleDC, CreateDIBSection, CreateFontIndirectW, DEFAULT_CHARSET,
@@ -38,13 +40,13 @@ use windows::Win32::Graphics::Gdi::{
 use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, GWLP_USERDATA, GetWindowLongPtrW,
-    GetWindowRect, HWND_TOPMOST, IsWindow, IsWindowVisible, KillTimer, MA_NOACTIVATE,
-    RegisterClassExW, SPI_GETCLIENTAREAANIMATION, SW_HIDE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
-    SWP_SHOWWINDOW, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SetTimer, SetWindowLongPtrW, SetWindowPos,
-    ShowWindow, SystemParametersInfoW, ULW_ALPHA, UnregisterClassW, UpdateLayeredWindow,
-    WM_ERASEBKGND, WM_MOUSEACTIVATE, WM_TIMER, WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
-    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, GWLP_USERDATA, GetQueueStatus,
+    GetWindowLongPtrW, GetWindowRect, HWND_TOPMOST, IsWindow, IsWindowVisible, KillTimer,
+    MA_NOACTIVATE, PostMessageW, QS_KEY, RegisterClassExW, SPI_GETCLIENTAREAANIMATION, SW_HIDE,
+    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
+    SetTimer, SetWindowLongPtrW, SetWindowPos, ShowWindow, SystemParametersInfoW, ULW_ALPHA,
+    UnregisterClassW, UpdateLayeredWindow, WM_APP, WM_ERASEBKGND, WM_MOUSEACTIVATE, WM_TIMER,
+    WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 use windows::core::{BOOL, PCWSTR, w};
 
@@ -61,10 +63,22 @@ static BROKEN: AtomicBool = AtomicBool::new(false);
 /// モードの知らせ(`Style::Mode`)を消すタイマーの番号と、出しておく時間(ミリ秒)。
 const HIDE_TIMER: usize = 1;
 const MODE_POPUP_MILLIS: u32 = 1000;
-/// なめらかな動きの、次の 1 枚を描くタイマーの番号。
-const MOTION_TIMER: usize = 2;
+/// なめらかな動きの、次の 1 枚を描く合図([`Ticker`] が送る)。
+const MOTION_MESSAGE: u32 = WM_APP + 1;
 /// すりガラスのときの、背景の不透明度。小さいほど透けるが、文字が読みにくくなる。
 const GLASS_OPACITY: f32 = 0.8;
+
+fn glass_opacity() -> f32 {
+    // 濃さを見比べる試験のため
+    #[cfg(test)]
+    if let Some(value) = std::env::var("KINAMOCI_GLASS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+    {
+        return value;
+    }
+    GLASS_OPACITY
+}
 
 /// UTF-16 の文字列(末尾の 0 なし)。
 fn wide(text: &str) -> Vec<u16> {
@@ -571,16 +585,98 @@ enum Kind {
     Slide(Slide),
 }
 
-/// 動いている途中の窓。続きは、`MOTION_TIMER` のたびに描く([`step_motion`])。
+/// 画面の書き換えのたびに、窓へ `MOTION_MESSAGE` を送る、別のスレッド。手放すと、止まる。
+///
+/// `SetTimer` は約 16 ミリ秒ごとにしか動かず、画面の書き換えとも揃わないので、カクカクして見える。
+/// 書き換えを待つ `DwmFlush` は、待つ間スレッドを止めるので、アプリのスレッドでは呼ばない。
+struct Ticker {
+    running: Arc<AtomicBool>,
+    /// 送った合図を、窓がまだ受け取っていない(溜めない)
+    waiting: Arc<AtomicBool>,
+}
+
+impl Ticker {
+    /// 長くても `limit` で、自分で終わる。始められなければ `None`。
+    fn start(hwnd: HWND, limit: Duration) -> Option<Ticker> {
+        // スレッドの動いている間に DLL が外されると、アプリが落ちる
+        if !crate::mode_query::pin_module() {
+            return None;
+        }
+        let ticker = Ticker {
+            running: Arc::new(AtomicBool::new(true)),
+            waiting: Arc::new(AtomicBool::new(false)),
+        };
+        let (running, waiting) = (Arc::clone(&ticker.running), Arc::clone(&ticker.waiting));
+        let window = hwnd.0 as isize;
+        let end = Instant::now() + limit;
+        std::thread::Builder::new()
+            .name("kinamoci-motion".to_string())
+            .spawn(move || {
+                while running.load(Ordering::Relaxed) && Instant::now() < end {
+                    // SAFETY: 次の書き換えまで、このスレッドが待つだけ
+                    if unsafe { DwmFlush() }.is_err() {
+                        std::thread::sleep(Duration::from_millis(10));
+                    }
+                    if waiting.swap(true, Ordering::Relaxed) {
+                        continue;
+                    }
+                    // SAFETY: 合図を送るだけ。窓がもうなければ、失敗して終わる
+                    let sent = unsafe {
+                        PostMessageW(
+                            Some(HWND(window as *mut c_void)),
+                            MOTION_MESSAGE,
+                            WPARAM(0),
+                            LPARAM(0),
+                        )
+                    };
+                    if sent.is_err() {
+                        break;
+                    }
+                }
+            })
+            .ok()?;
+        Some(ticker)
+    }
+}
+
+impl Drop for Ticker {
+    fn drop(&mut self) {
+        self.running.store(false, Ordering::Relaxed);
+    }
+}
+
+/// 動いている途中の窓。続きは、`MOTION_MESSAGE` のたびに描く([`step_motion`])。
 struct Motion {
     hwnd: HWND,
     started: Instant,
     kind: Kind,
+    ticker: Ticker,
+}
+
+impl Motion {
+    fn total(&self) -> Duration {
+        self.kind.total()
+    }
+}
+
+impl Kind {
+    fn total(&self) -> Duration {
+        match self {
+            Kind::Fade => candidate_motion::FADE,
+            Kind::Slide(_) => candidate_motion::SLIDE,
+        }
+    }
 }
 
 thread_local! {
     /// このスレッドの、動いている途中の窓
     static MOTIONS: RefCell<Vec<Motion>> = const { RefCell::new(Vec::new()) };
+}
+
+#[cfg(test)]
+thread_local! {
+    /// 動きの 1 枚を描いた時刻(滑らかさを測る試験のため)
+    static FRAMES: RefCell<Vec<Instant>> = const { RefCell::new(Vec::new()) };
 }
 
 fn take_motion(hwnd: HWND) -> Option<Motion> {
@@ -600,45 +696,47 @@ fn keep_motion(motion: Motion) -> bool {
         .unwrap_or(false)
 }
 
-/// 動きを途中でやめる(次の絵を出すとき、隠すとき、壊すとき)。
-fn stop_motion(hwnd: HWND) {
-    if take_motion(hwnd).is_some() {
-        // SAFETY: 自分の窓のタイマーを止めるだけ(なければ、何もしない)
-        let _ = unsafe { KillTimer(Some(hwnd), MOTION_TIMER) };
+/// 動きを途中でやめる(次の絵を出すとき、隠すとき、壊すとき)。帯が滑っていたら、いま見えている場所を返す。
+fn stop_motion(hwnd: HWND) -> Option<IRect> {
+    let motion = take_motion(hwnd)?;
+    let at = candidate_motion::progress(motion.started.elapsed(), motion.total());
+    match motion.kind {
+        Kind::Slide(slide) => Some(candidate_motion::band(slide.from, slide.to, at)),
+        Kind::Fade => None,
     }
 }
 
-/// 続きを、タイマーで描き始める。タイマーを掛けられなければ、すぐに終わりの形にする。
+/// 続きを、画面の書き換えに合わせて描き始める。始められなければ、すぐに終わりの形にする。
 fn start_motion(hwnd: HWND, kind: Kind) {
-    let motion = Motion {
-        hwnd,
-        started: Instant::now(),
-        kind,
-    };
-    // SAFETY: 自分の窓にタイマーを掛ける。止めるのは、`step_motion` か `stop_motion`
-    let timer = unsafe {
-        SetTimer(
-            Some(hwnd),
-            MOTION_TIMER,
-            candidate_motion::STEP_MILLIS,
-            None,
-        )
-    };
-    if timer == 0 {
-        let _ = draw_motion(&motion, 1.0);
-    } else {
-        keep_motion(motion);
+    // 描く側が遅れても、終わりの 1 枚までは、合図を送る
+    let started = Ticker::start(hwnd, kind.total() + Duration::from_millis(500));
+    match started {
+        Some(ticker) => {
+            keep_motion(Motion {
+                hwnd,
+                started: Instant::now(),
+                kind,
+                ticker,
+            });
+        }
+        None => {
+            let _ = draw_motion(hwnd, &kind, 1.0);
+        }
     }
 }
 
-fn draw_motion(motion: &Motion, at: f32) -> Result<(), &'static str> {
-    match &motion.kind {
+fn draw_motion(hwnd: HWND, kind: &Kind, at: f32) -> Result<(), &'static str> {
+    match kind {
         Kind::Fade => {
-            let blend = blend(candidate_motion::opacity(at));
+            let opacity = candidate_motion::opacity(at);
+            let blend = blend(opacity);
+            if let Some(glass) = linked_glass(hwnd) {
+                candidate_glass::set_opacity(glass, opacity);
+            }
             // SAFETY: 自分の窓の、全体の不透明度だけを変える(絵と場所は、そのまま)
             unsafe {
                 UpdateLayeredWindow(
-                    motion.hwnd,
+                    hwnd,
                     None,
                     None,
                     None,
@@ -657,27 +755,29 @@ fn draw_motion(motion: &Motion, at: f32) -> Result<(), &'static str> {
             with_memory_dc(|screen, memory| {
                 let mut canvas = Canvas::new(memory, width, height)?;
                 canvas.write(&pixels);
-                present(motion.hwnd, screen, &canvas, (width, height), None, 255)
+                present(hwnd, screen, &canvas, (width, height), None, 255)
             })
         }
     }
 }
 
-/// 動きの、次の 1 枚を描く。終わったら、タイマーを止める。
+/// 動きの、次の 1 枚を描く。終わったら、合図を止める。
 fn step_motion(hwnd: HWND) {
     let Some(motion) = take_motion(hwnd) else {
-        // SAFETY: 自分の窓のタイマーを止めるだけ
-        let _ = unsafe { KillTimer(Some(hwnd), MOTION_TIMER) };
         return;
     };
-    let total = match motion.kind {
-        Kind::Fade => candidate_motion::FADE,
-        Kind::Slide(_) => candidate_motion::SLIDE,
-    };
-    let at = candidate_motion::progress(motion.started.elapsed(), total);
-    if draw_motion(&motion, at).is_err() || at >= 1.0 || !keep_motion(motion) {
-        // SAFETY: 自分の窓のタイマーを止めるだけ
-        let _ = unsafe { KillTimer(Some(hwnd), MOTION_TIMER) };
+    motion.ticker.waiting.store(false, Ordering::Relaxed);
+    // 打ったキーが待っていれば、そちらが先(この 1 枚は飛ばす)。上の 16 ビットが、いま待っているもの
+    // SAFETY: このスレッドの、待っている入力の種類を聞くだけ
+    if unsafe { GetQueueStatus(QS_KEY) } >> 16 != 0 && motion.started.elapsed() < motion.total() {
+        keep_motion(motion);
+        return;
+    }
+    #[cfg(test)]
+    FRAMES.with(|f| f.borrow_mut().push(Instant::now()));
+    let at = candidate_motion::progress(motion.started.elapsed(), motion.total());
+    if draw_motion(hwnd, &motion.kind, at).is_ok() && at < 1.0 {
+        keep_motion(motion);
     }
 }
 
@@ -973,12 +1073,12 @@ impl CandidateWindow {
             glass,
             smooth: look.smooth_motion && style != Style::Mode && animations_enabled(),
         };
-        stop_motion(hwnd);
-        let mut result = self.paint_and_present(hwnd, &content, anchor);
+        let midway = stop_motion(hwnd);
+        let mut result = self.paint_and_present(hwnd, &content, anchor, midway);
         if result == Ok(false) {
             // 裏の窓を出せなかった。透けない窓で、描き直す
             content.glass = None;
-            result = self.paint_and_present(hwnd, &content, anchor);
+            result = self.paint_and_present(hwnd, &content, anchor, None);
         }
         let result = result.map(|_| ());
         if content.glass.is_none() || result.is_err() {
@@ -1048,7 +1148,8 @@ impl CandidateWindow {
                     h: body.h - 2 * corner.inset,
                 },
                 radius: corner.radius,
-                opacity: GLASS_OPACITY,
+                opacity: glass_opacity(),
+                feather: if corner.rounder { 2 * m.padding } else { 0 },
             }),
         };
         if let Some((_, frame)) = self.frame.as_ref().filter(|(k, _)| *k == key) {
@@ -1069,18 +1170,19 @@ impl CandidateWindow {
         frame
     }
 
-    /// 描いて、窓に渡して、出す。裏の窓を出せなかったら `Ok(false)`(呼ぶ側が、透けない窓で描き直す)。
+    /// 描いて、窓に渡して、出す。`midway` は、滑っている途中だった帯の場所(そこから続ける)。裏の窓を出せなかったら `Ok(false)`(呼ぶ側が、透けない窓で描き直す)。
     fn paint_and_present(
         &mut self,
         hwnd: HWND,
         content: &Content,
         anchor: Option<Rect>,
+        midway: Option<IRect>,
     ) -> Result<bool, &'static str> {
         let m = &content.metrics;
         // SAFETY: 自分の窓の、表示の状態を聞くだけ
         let was_visible = unsafe { IsWindowVisible(hwnd) }.as_bool();
         let last = self.last.take().filter(|_| was_visible);
-        let motion = with_memory_dc(|screen, memory| {
+        let (motion, opacity) = with_memory_dc(|screen, memory| {
             self.fonts.ensure(memory, m);
             let body_width = measure(memory, &self.fonts, m, &content.rows, &content.footer);
             let geometry = Geometry::new(m, content.rows.len(), &content.footer, body_width);
@@ -1090,15 +1192,18 @@ impl CandidateWindow {
             // 同じ並びのまま、選んでいる行だけが変わったら、帯を滑らせる
             let slide = last
                 .filter(|l| content.smooth && l.geometry == geometry && l.rows == content.rows)
-                .and_then(|l| Some((l.selected?, selected?)))
+                .and_then(|l| {
+                    let to = geometry.row(m, selected?);
+                    Some((midway.unwrap_or(geometry.row(m, l.selected?)), to))
+                })
                 .filter(|(from, to)| from != to);
             let (pixels, opacity, motion) = if let Some((from, to)) = slide {
                 let slide = Slide {
                     frame,
                     normal: self.draw(&mut canvas, content, &geometry, Picked::Row(None)),
                     picked: self.draw(&mut canvas, content, &geometry, Picked::All),
-                    from: geometry.row(m, from),
-                    to: geometry.row(m, to),
+                    from,
+                    to,
                     row_radius: m.row_radius,
                 };
                 let at = candidate_motion::progress(Default::default(), candidate_motion::SLIDE);
@@ -1130,7 +1235,7 @@ impl CandidateWindow {
                 geometry,
                 selected,
             });
-            Ok(motion)
+            Ok((motion, opacity))
         })?;
         // SAFETY: 自分の窓を、フォーカスを取らずに出す(位置と大きさは、そのまま)
         unsafe {
@@ -1156,7 +1261,7 @@ impl CandidateWindow {
                 right: rect.right - inset,
                 bottom: rect.bottom - inset,
             };
-            if !read || !self.glass.place(hwnd, area) {
+            if !read || !self.glass.place(hwnd, area, opacity) {
                 return Ok(false);
             }
         }
@@ -1211,13 +1316,19 @@ fn link_glass(hwnd: HWND, glass: Option<HWND>) {
     unsafe { SetWindowLongPtrW(hwnd, GWLP_USERDATA, glass.map_or(0, |g| g.0 as isize)) };
 }
 
+/// 覚えさせた裏の窓。
+fn linked_glass(hwnd: HWND) -> Option<HWND> {
+    // SAFETY: 自分の窓の欄を読むだけ
+    let glass = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) };
+    (glass != 0).then_some(HWND(glass as *mut c_void))
+}
+
 /// 候補の窓と、覚えさせた裏の窓を隠す。
 fn hide_both(hwnd: HWND) {
     // SAFETY: 自分の窓の欄を読んで、隠すだけ。裏の窓が、もうなければ、何も起きない
     unsafe {
-        let glass = GetWindowLongPtrW(hwnd, GWLP_USERDATA);
-        if glass != 0 {
-            let _ = ShowWindow(HWND(glass as *mut c_void), SW_HIDE);
+        if let Some(glass) = linked_glass(hwnd) {
+            let _ = ShowWindow(glass, SW_HIDE);
         }
         let _ = ShowWindow(hwnd, SW_HIDE);
     }
@@ -1234,7 +1345,7 @@ fn handle(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
             hide_both(hwnd);
             LRESULT(0)
         }
-        WM_TIMER if wparam.0 == MOTION_TIMER => {
+        MOTION_MESSAGE => {
             step_motion(hwnd);
             LRESULT(0)
         }
@@ -1262,8 +1373,6 @@ unsafe extern "system" fn window_proc(
 
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
-
     use windows::Win32::UI::WindowsAndMessaging::{DispatchMessageW, MSG, PM_REMOVE, PeekMessageW};
 
     use super::*;
@@ -1421,6 +1530,26 @@ mod tests {
         // 動きの途中でも、次のキーで、選択はすぐ移る。やがて、自分で終わる
         show(&mut window, 1).unwrap();
         assert!(moving(hwnd));
+        // 途中で、次の行が選ばれたら、帯は、いま見えている所から続ける
+        pump(Duration::from_millis(30));
+        let midway = stop_motion(hwnd).unwrap();
+        let motion_from = |hwnd| {
+            MOTIONS.with(|slot| {
+                let slot = slot.borrow();
+                match &slot.iter().find(|m| m.hwnd == hwnd).unwrap().kind {
+                    Kind::Slide(slide) => slide.from,
+                    Kind::Fade => panic!("滑る動きのはず"),
+                }
+            })
+        };
+        show(&mut window, 0).unwrap();
+        pump(Duration::from_millis(400));
+        show(&mut window, 2).unwrap();
+        let start = motion_from(hwnd);
+        assert!(midway.y > start.y);
+        pump(Duration::from_millis(40));
+        show(&mut window, 1).unwrap();
+        assert!(motion_from(hwnd).y > start.y);
         pump(Duration::from_millis(400));
         assert!(!moving(hwnd), "動きは、終わったら止まる");
         // 同じ中身を出し直しただけでは、動かない
@@ -1515,10 +1644,11 @@ mod tests {
                 right: at + 4,
                 bottom: 124,
             };
-            for selected in [0, 1] {
+            // 途中で大きさが変わっても、ぼかしが残ることも見る
+            for (rows, selected) in [(3, 0), (items.len(), 0), (items.len(), 1)] {
                 window
                     .show(
-                        &items,
+                        &items[..rows],
                         Some(selected),
                         Style::Conversion,
                         "にほんご",
@@ -1590,6 +1720,56 @@ mod tests {
                 times[n - 1],
                 first[first.len() / 2],
                 first[first.len() - 1],
+            );
+        }
+    }
+
+    /// 動きの、1 枚ごとの間隔を測る(`--ignored --nocapture`。`--release` で測る)。
+    #[test]
+    #[ignore = "時間を測る用"]
+    fn time_between_frames() {
+        let items: Vec<String> = (1..=9).map(|i| format!("変換候補の例{i}")).collect();
+        let anchor = Rect {
+            left: 300,
+            top: 300,
+            right: 304,
+            bottom: 324,
+        };
+        let mut window = CandidateWindow::default();
+        for (name, open) in [("open", true), ("move", false)] {
+            let (mut gaps, mut counts) = (Vec::new(), Vec::new());
+            for i in 0..20 {
+                if open {
+                    window.hide();
+                }
+                FRAMES.with(|f| f.borrow_mut().clear());
+                let look = look_with(true, true);
+                let (style, reading) = (Style::Conversion, "よみ");
+                window
+                    .show(
+                        &items,
+                        Some(i % 9),
+                        style,
+                        reading,
+                        &look,
+                        Some(anchor),
+                        None,
+                    )
+                    .unwrap();
+                pump(Duration::from_millis(250));
+                let frames = FRAMES.with(|f| f.borrow().clone());
+                counts.push(frames.len());
+                gaps.extend(frames.windows(2).map(|w| w[1] - w[0]));
+            }
+            gaps.sort();
+            counts.sort();
+            let n = gaps.len();
+            println!(
+                "{name}: frames median {}, gap median {:?}, p90 {:?}, max {:?}",
+                counts[10],
+                gaps[n / 2],
+                gaps[n * 9 / 10],
+                gaps[n - 1]
             );
         }
     }

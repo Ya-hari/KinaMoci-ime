@@ -144,6 +144,8 @@ pub struct Glass {
     pub radius: i32,
     /// 背景の不透明度(0〜1)
     pub opacity: f32,
+    /// 裏の窓の縁から、この幅をかけて、なだらかに透かす(境目の線を見せない)。0 なら、縁からすぐ透かす
+    pub feather: i32,
 }
 
 impl Glass {
@@ -159,7 +161,14 @@ impl Glass {
             hh,
             self.radius as f32,
         );
-        1.0 - (1.0 - self.opacity) * coverage(d + 0.5)
+        let inside = coverage(d + 0.5);
+        let soft = if self.feather > 0 {
+            let t = (-d / self.feather as f32).clamp(0.0, 1.0);
+            t * t * (3.0 - 2.0 * t)
+        } else {
+            1.0
+        };
+        1.0 - (1.0 - self.opacity) * inside * soft
     }
 }
 
@@ -543,6 +552,7 @@ mod tests {
             },
             radius: 8,
             opacity: 0.8,
+            feather: 0,
         };
         let (out, w) = glassy(8, Some(glass));
         let at = |x: usize, y: usize| out[y * w + x];
@@ -568,6 +578,15 @@ mod tests {
         let (out, w) = glassy(8, Some(small));
         assert_eq!(alpha(out[32 * w + 14]), 255);
         assert_eq!(alpha(out[32 * w + 30]), 204);
+        // 境目を見せないときは、縁から内側へ、だんだん透ける
+        let soft = Glass {
+            feather: 8,
+            ..glass
+        };
+        let (out, w) = glassy(8, Some(soft));
+        let row: Vec<u32> = (12..30).map(|x| alpha(out[28 * w + x])).collect();
+        assert!(row.windows(2).all(|p| p[0] >= p[1]), "{row:?}");
+        assert!(row[0] > 245 && row[17] == 204, "{row:?}");
     }
 
     #[test]

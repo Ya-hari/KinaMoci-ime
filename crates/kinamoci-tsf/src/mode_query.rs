@@ -66,7 +66,7 @@ fn take(timer: usize) -> Option<Pending> {
 }
 
 /// DLL を、プロセスが終わるまで外されないようにする。
-fn pin_module() -> bool {
+pub fn pin_module() -> bool {
     let mut module = HMODULE::default();
     let inside: fn() -> bool = pin_module;
     // SAFETY: `FROM_ADDRESS` では、名前の代わりに、モジュールの中のアドレスを渡す。`module` は有効な書き込み先

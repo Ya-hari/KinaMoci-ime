@@ -4,6 +4,10 @@
 //! そこで、候補の窓のすぐ後ろに、ぼかしだけの窓(裏の窓)を 1 枚置き、候補の窓の背景を、少し透かす。
 //! ぼかしは、公開されている API(`DwmSetWindowAttribute` の `DWMWA_SYSTEMBACKDROP_TYPE`)で付ける。
 //!
+//! 裏の窓は、題の棒を持つ形(`WS_CAPTION`)で作り、棒の場所を 0 にして見せない。**棒のない形(`WS_POPUP` だけ)では、
+//! API は成功を返すのに、ぼかしの代わりに、ただの灰色が塗られる**(ビルド 26300 で確かめた)。
+//! 角を丸く切り抜く(`SetWindowRgn`)のも、同じく灰色になるので、使わない。
+//!
 //! **使えないときは、今までどおりの、透けない窓にする**([`available`] が `false`、または [`Glass::prepare`] が `false`)。
 //! 裏の窓だけの失敗で、候補の窓を出せなくすることはない。
 
@@ -12,13 +16,14 @@ use std::sync::OnceLock;
 
 use windows::Wdk::System::SystemServices::RtlGetVersion;
 use windows::Win32::Foundation::{
-    ERROR_CLASS_ALREADY_EXISTS, GetLastError, HWND, LPARAM, LRESULT, RECT, WPARAM,
+    COLORREF, ERROR_CLASS_ALREADY_EXISTS, GetLastError, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM,
 };
 use windows::Win32::Graphics::Dwm::{
     DWM_SYSTEMBACKDROP_TYPE, DWM_WINDOW_CORNER_PREFERENCE, DWMSBT_TRANSIENTWINDOW,
-    DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE, DWMWA_SYSTEMBACKDROP_TYPE, DWMWA_USE_IMMERSIVE_DARK_MODE,
-    DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND, DWMWCP_ROUND, DWMWCP_ROUNDSMALL,
-    DWMWINDOWATTRIBUTE, DwmExtendFrameIntoClientArea, DwmSetWindowAttribute,
+    DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE, DWMWA_SYSTEMBACKDROP_TYPE,
+    DWMWA_TRANSITIONS_FORCEDISABLED, DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE,
+    DWMWCP_DONOTROUND, DWMWCP_ROUND, DWMWCP_ROUNDSMALL, DWMWINDOWATTRIBUTE,
+    DwmExtendFrameIntoClientArea, DwmSetWindowAttribute,
 };
 use windows::Win32::Graphics::Gdi::{BLACK_BRUSH, GetStockObject, HBRUSH};
 use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
@@ -26,11 +31,13 @@ use windows::Win32::System::SystemInformation::OSVERSIONINFOW;
 use windows::Win32::UI::Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW};
 use windows::Win32::UI::Controls::MARGINS;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, GetSystemMetrics, IsWindow, MA_NOACTIVATE,
-    RegisterClassExW, SM_REMOTESESSION, SPI_GETHIGHCONTRAST, SW_HIDE, SWP_NOACTIVATE,
-    SWP_SHOWWINDOW, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SendMessageW, SetWindowPos, ShowWindow,
-    SystemParametersInfoW, UnregisterClassW, WM_MOUSEACTIVATE, WM_NCACTIVATE, WNDCLASSEXW,
-    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, GetSystemMetrics, IsWindow, LWA_ALPHA,
+    MA_NOACTIVATE, MINMAXINFO, RegisterClassExW, SM_REMOTESESSION, SPI_GETHIGHCONTRAST, SW_HIDE,
+    SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_SHOWWINDOW, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
+    SendMessageW, SetLayeredWindowAttributes, SetWindowPos, ShowWindow, SystemParametersInfoW,
+    UnregisterClassW, WM_GETMINMAXINFO, WM_MOUSEACTIVATE, WM_NCACTIVATE, WM_NCCALCSIZE,
+    WNDCLASSEXW, WS_CAPTION, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    WS_POPUP,
 };
 use windows::core::{PCWSTR, w};
 
@@ -110,6 +117,8 @@ pub struct Corner {
     pub radius: i32,
     /// 候補の窓の縁から、内側へ寄せる幅(画面の px)。裏の窓の角が、候補の窓の丸い角から、はみ出さないようにする
     pub inset: i32,
+    /// 候補の窓の角が、裏の窓より丸い(裏の窓を寄せた分の、ぼけない縁ができる)
+    pub rounder: bool,
     preference: DWM_WINDOW_CORNER_PREFERENCE,
 }
 
@@ -128,6 +137,7 @@ pub fn corner(radius: i32, border: i32, dpi: u32) -> Corner {
     Corner {
         radius: own,
         inset: border + extra,
+        rounder: extra > 0,
         preference,
     }
 }
@@ -147,6 +157,11 @@ pub struct Glass {
     hwnd: Option<HWND>,
     /// いま付けてある、配色(暗いか)と角
     attributes: Option<(bool, DWM_WINDOW_CORNER_PREFERENCE)>,
+    /// いま出している場所(濃さは 255)。同じ場所に出し直すときは、何もしない(打つたびの時間を増やさない)
+    shown: Option<RECT>,
+    /// 枠の計算をやり直した(題の棒の場所が 0 になっている)。出すたびに、初めの 1 回だけ要る。
+    /// 大きさのない、出していない窓でやり直しても、効かない(ぼかしが灰色になる)
+    framed: bool,
     /// 一度でも失敗した。以後、この窓では使わない
     failed: bool,
 }
@@ -194,6 +209,8 @@ impl Glass {
             ) && set_attribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, corner.preference)
         });
         if ready {
+            self.framed = false;
+            self.shown = None;
             self.attributes = Some(wanted);
         } else {
             self.give_up();
@@ -201,9 +218,19 @@ impl Glass {
         ready
     }
 
-    /// 裏の窓を、候補の窓 `front` のすぐ後ろの、`rect`(画面の座標)に出す。
-    pub fn place(&mut self, front: HWND, rect: RECT) -> bool {
+    /// 裏の窓を、候補の窓 `front` のすぐ後ろの、`rect`(画面の座標)に、不透明度 `opacity` で出す。
+    pub fn place(&mut self, front: HWND, rect: RECT, opacity: u8) -> bool {
+        if opacity == 255 && self.shown == Some(rect) && self.live().is_some() {
+            return true;
+        }
         let placed = self.live().is_some_and(|hwnd| {
+            if !set_opacity(hwnd, opacity) {
+                return false;
+            }
+            let mut flags = SWP_NOACTIVATE | SWP_SHOWWINDOW;
+            if !self.framed {
+                flags |= SWP_FRAMECHANGED;
+            }
             // SAFETY: どちらも自分の窓。フォーカスは取らない
             let moved = unsafe {
                 SetWindowPos(
@@ -213,7 +240,7 @@ impl Glass {
                     rect.top,
                     rect.right - rect.left,
                     rect.bottom - rect.top,
-                    SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                    flags,
                 )
             }
             .is_ok();
@@ -223,6 +250,9 @@ impl Glass {
             unsafe { SendMessageW(hwnd, WM_NCACTIVATE, Some(WPARAM(1)), Some(LPARAM(0))) };
             moved
         });
+        // 現れる途中の濃さで出したときは、次に出し直す
+        self.framed = placed;
+        self.shown = (placed && opacity == 255).then_some(rect);
         if !placed {
             self.give_up();
         }
@@ -235,7 +265,9 @@ impl Glass {
         self.failed = true;
     }
 
-    pub fn hide(&self) {
+    pub fn hide(&mut self) {
+        self.shown = None;
+        self.framed = false;
         if let Some(hwnd) = self.live() {
             // SAFETY: 自分の窓を隠すだけ
             let _ = unsafe { ShowWindow(hwnd, SW_HIDE) };
@@ -248,6 +280,8 @@ impl Glass {
             let _ = unsafe { DestroyWindow(hwnd) };
         }
         self.attributes = None;
+        self.framed = false;
+        self.shown = None;
         if self.hwnd.take().is_some() {
             let name = class_name();
             // ほかのスレッドの窓が残っていれば、失敗する(そのスレッドが壊すときに、消える)
@@ -285,10 +319,10 @@ fn create(owner: Option<HWND>) -> Option<HWND> {
         // SAFETY: クラスは登録済み。名前は 0 で終わる。持ち主は、`None` か、いまある窓
         unsafe {
             CreateWindowExW(
-                WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST,
+                WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST | WS_EX_LAYERED,
                 PCWSTR(name.as_ptr()),
                 PCWSTR::null(),
-                WS_POPUP,
+                WS_POPUP | WS_CAPTION,
                 0,
                 0,
                 0,
@@ -311,6 +345,8 @@ fn create(owner: Option<HWND>) -> Option<HWND> {
     let extended = unsafe { DwmExtendFrameIntoClientArea(hwnd, &margins) }.is_ok();
     let backdrop: DWM_SYSTEMBACKDROP_TYPE = DWMSBT_TRANSIENTWINDOW;
     let ready = extended
+        // 出すとき・消すときの、Windows の動きは付けない(候補の窓とずれる)
+        && set_attribute(hwnd, DWMWA_TRANSITIONS_FORCEDISABLED, windows::core::BOOL(1))
         && set_attribute(hwnd, DWMWA_SYSTEMBACKDROP_TYPE, backdrop)
         // 縁は、候補の窓が描く
         && set_attribute(hwnd, DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE);
@@ -323,6 +359,12 @@ fn create(owner: Option<HWND>) -> Option<HWND> {
     }
 }
 
+/// 裏の窓の、全体の不透明度。候補の窓が現れるときに、同じ濃さにそろえる(裏の窓だけが、先に見えないように)。
+pub fn set_opacity(hwnd: HWND, opacity: u8) -> bool {
+    // SAFETY: 自分の窓の、見た目を変えるだけ
+    unsafe { SetLayeredWindowAttributes(hwnd, COLORREF(0), opacity, LWA_ALPHA) }.is_ok()
+}
+
 unsafe extern "system" fn window_proc(
     hwnd: HWND,
     message: u32,
@@ -332,6 +374,14 @@ unsafe extern "system" fn window_proc(
     match message {
         // クリックしても、アプリからフォーカスを奪わない
         WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
+        // 題の棒と縁の場所を 0 にする(窓の全部を、中身にする)
+        WM_NCCALCSIZE if wparam.0 != 0 => LRESULT(0),
+        // 題の棒を持つ窓の、大きさの下限を外す
+        WM_GETMINMAXINFO if lparam.0 != 0 => {
+            // SAFETY: このメッセージの `lparam` は、書き換えてよい `MINMAXINFO` を指す
+            unsafe { (*(lparam.0 as *mut MINMAXINFO)).ptMinTrackSize = POINT { x: 1, y: 1 } };
+            LRESULT(0)
+        }
         // 見た目は、いつも「選ばれている窓」(`place` を参照)
         // SAFETY: 既定の処理に渡す
         WM_NCACTIVATE => unsafe { DefWindowProcW(hwnd, message, WPARAM(1), lparam) },
