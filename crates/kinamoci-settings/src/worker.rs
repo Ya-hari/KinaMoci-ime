@@ -1,6 +1,6 @@
 //! 管理用パイプを話す専用のスレッド。**パイプの呼び出しは、画面のスレッドでは、しない**(`docs/ipc.md`)。
 //!
-//! - 画面からは、`Command` を送る(`Save`: 設定を書く、`SaveLearning`: 学習のオン・オフも書く、`SaveChannel`: 知らせる更新の版を書く、`SaveVoice`: 音声入力の設定を書く、`SaveZenz`: zenz の補正の設定を書く、`ClearLearning`: 学習を全部消す、`ClearTypoLog`: 打ち間違いの記録を全部消す、`Restart`: エンジンの再起動、`Quit`: 終わる)
+//! - 画面からは、`Command` を送る(`Save`: 設定を書く、`SaveLearning`: 学習のオン・オフも書く、`SaveChannel`: 知らせる更新の版を書く、`SaveVoice`: 音声入力の設定を書く、`SaveZenz`: zenz の補正の設定を書く、`SaveValue`: `Save` が書かない値を 1 つ書く、`ClearLearning`: 学習を全部消す、`ClearTypoLog`: 打ち間違いの記録を全部消す、`Restart`: エンジンの再起動、`Quit`: 終わる)
 //! - 画面へは、`Event` を、`emit` で返す(画面のスレッドに渡すのは、呼ぶ側)
 //! - `Save` は、200 ミリ秒まとめる(続けて来たら、最後の 1 つだけ書く)。書いたあと、必ず `ReloadSettings` を送る(`docs/settings.md`)
 //! - `GetStatus` は、2 秒ごと。つながっていなければ、そのたびにつなぎ直す。サーバーが止まっていても、設定ファイルは書く
@@ -33,6 +33,12 @@ pub enum Command {
     SaveVoice(Voice),
     /// zenz の補正の設定(`conversion.zenz`・`conversion.zenz_live`)を書く(すぐ書く。待っている保存があれば、一緒に書く)
     SaveZenz { enabled: bool, live: bool },
+    /// `Save` が書かない値を 1 つ書く(すぐ書く。待っている保存があれば、一緒に書く)。`section` が空なら、いちばん上のキー
+    SaveValue {
+        section: &'static str,
+        key: &'static str,
+        value: Value,
+    },
     /// 学習(覚えた語とつながり)を、サーバーに全部忘れさせる
     ClearLearning,
     /// 打ち間違いの記録を、サーバーに全部消させる
@@ -399,6 +405,16 @@ impl<T: Read + Write> Worker<T> {
                     emit(Event::Saved(outcome));
                     next_poll = Instant::now();
                 }
+                Ok(Command::SaveValue {
+                    section,
+                    key,
+                    value,
+                }) => {
+                    let settings = self.waiting_or_saved(pending.take());
+                    let outcome = self.save(&settings, Some((section, &[(key, value)])));
+                    emit(Event::Saved(outcome));
+                    next_poll = Instant::now();
+                }
                 Ok(Command::ClearLearning) => {
                     let outcome = self.clear_learning();
                     emit(Event::Saved(outcome));
@@ -427,19 +443,26 @@ impl<T: Read + Write> Worker<T> {
     }
 }
 
-/// `section` の、`values` のキーだけを書き換える。`kinamoci-ipc` の `apply_to` が書かないもの(`learning`・`update`・`voice` と、`conversion` の `zenz`・`zenz_live`)に使う。
+/// `section` の、`values` のキーだけを書き換える。`kinamoci-ipc` の `apply_to` が書かないもの(`learning`・`update`・`voice` と、`conversion` の `zenz`・`zenz_live`・`space_width` など)に使う。
+/// `section` が空なら、いちばん上のキー。
 /// 先に `settings::save` を通した(JSON のオブジェクトで、版も新しすぎない)ファイルに使う。
 fn write_values(path: &Path, section: &str, values: &[(&str, Value)]) -> std::io::Result<()> {
     let mut raw: Value = serde_json::from_str(&std::fs::read_to_string(path)?)?;
     let Some(root) = raw.as_object_mut() else {
         return Err(std::io::ErrorKind::InvalidData.into());
     };
-    let section = root.entry(section).or_insert_with(|| serde_json::json!({}));
-    if !section.is_object() {
-        *section = serde_json::json!({});
-    }
-    for (key, value) in values {
-        section[*key] = value.clone();
+    if section.is_empty() {
+        for (key, value) in values {
+            root.insert((*key).to_string(), value.clone());
+        }
+    } else {
+        let section = root.entry(section).or_insert_with(|| serde_json::json!({}));
+        if !section.is_object() {
+            *section = serde_json::json!({});
+        }
+        for (key, value) in values {
+            section[*key] = value.clone();
+        }
     }
     let mut tmp = path.as_os_str().to_owned();
     tmp.push(".tmp");
@@ -624,6 +647,48 @@ mod tests {
         let conversion = settings::load(&path).settings.conversion;
         assert!(conversion.zenz && !conversion.zenz_live && !conversion.prediction);
         assert_eq!(conversion.review_margin, 900);
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn 入力のページの値を書いて_ほかの保存でも消えない() {
+        use kinamoci_ipc::settings::{InitialMode, SpaceWidth};
+        let path = temp_path("input");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        // 画面にない項目(前に仮の表示だったもの)の値も、そのまま残す
+        std::fs::write(
+            &path,
+            r#"{"format":"kinamoci-settings","version":1,"input":{"method":"kana"},"dictionaries":["x"],
+                "app_modes":[{"match":["exe:code"],"initial":"hiragana"}],"conversion":{"enter_convert":true}}"#,
+        )
+        .unwrap();
+        let mut settings = settings::load(&path).settings;
+        settings.conversion.prediction = false;
+        let value = |section, key, value: &str| Command::SaveValue {
+            section,
+            key,
+            value: value.into(),
+        };
+        let (tx, rx) = mpsc::channel();
+        tx.send(Command::Save(settings.clone())).unwrap();
+        tx.send(value("", "default_initial_mode", "direct"))
+            .unwrap();
+        tx.send(value("conversion", "space_width", "half")).unwrap();
+        tx.send(Command::Save(settings)).unwrap();
+        tx.send(Command::Quit).unwrap();
+        stopped_worker(path.clone()).run(rx, |_| {});
+
+        let loaded = settings::load(&path);
+        assert!(loaded.warnings.is_empty());
+        let settings = loaded.settings;
+        assert_eq!(settings.default_initial_mode, InitialMode::Direct);
+        assert_eq!(settings.conversion.space_width, SpaceWidth::Half);
+        assert!(!settings.conversion.prediction);
+        assert_eq!(settings.app_modes.len(), 1);
+        let raw: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(raw["input"]["method"], "kana");
+        assert_eq!(raw["dictionaries"][0], "x");
+        assert_eq!(raw["conversion"]["enter_convert"], true);
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 
