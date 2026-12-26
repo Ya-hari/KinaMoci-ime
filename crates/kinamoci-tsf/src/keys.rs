@@ -151,8 +151,12 @@ fn types_text_in(vk: u8, layout: HKL) -> bool {
     let scancode = unsafe { MapVirtualKeyExW(vk, MAPVK_VK_TO_VSC, Some(layout)) };
     // SAFETY: `state` と `buffer` は有効な領域。フラグの 0x4 は、キーボードの状態を変えない指定
     let n = unsafe { ToUnicodeEx(vk, scancode, &state, &mut buffer, 0x4, Some(layout)) };
-    // 負の数は、アクセント記号
-    n < 0 || (n > 0 && buffer[0] >= 0x20)
+    is_text(n, buffer[0])
+}
+
+/// `ToUnicodeEx` の答え(個数と、最初の文字)が、文字か。負の数は、次の文字と合わさるアクセント記号。
+fn is_text(count: i32, first: u16) -> bool {
+    count < 0 || (count > 0 && first >= 0x20)
 }
 
 /// Alt・Ctrl+Shift つきの変換・無変換には、まだ動きがないので、IME は何もしない(アプリに渡す)。
@@ -165,11 +169,6 @@ fn with_modifiers(key: Key, modifiers: Modifiers) -> Option<KeyEvent> {
 
 #[cfg(test)]
 mod tests {
-    use windows::Win32::UI::Input::KeyboardAndMouse::{
-        GetKeyboardLayoutList, KLF_NOTELLSHELL, LoadKeyboardLayoutW, UnloadKeyboardLayout,
-    };
-    use windows::core::PCWSTR;
-
     use super::*;
 
     #[test]
@@ -297,38 +296,14 @@ mod tests {
         );
     }
 
-    /// この PC の配列の一覧に、ドイツ語を一時的に足すので、手で動かす
     #[test]
-    #[ignore = "キーボードの配列を一時的に読み込む"]
-    fn keys_that_type_text_with_altgr_are_found_by_layout() {
-        // 読み込んだ配列は、終わったら外す。もとからある配列は外さない
-        let load = |name: &str| {
-            let wide: Vec<u16> = name.encode_utf16().chain([0]).collect();
-            // SAFETY: `wide` は 0 で終わる文字列
-            unsafe { LoadKeyboardLayoutW(PCWSTR(wide.as_ptr()), KLF_NOTELLSHELL) }.ok()
-        };
-        let mut before = [HKL::default(); 32];
-        // SAFETY: `before` は有効な書き込み先
-        let count = unsafe { GetKeyboardLayoutList(Some(&mut before)) } as usize;
-        let check = |name: &str, vk: u8, expected: bool| {
-            let Some(layout) = load(name) else {
-                eprintln!("配列 {name} がないので、確かめない");
-                return;
-            };
-            assert_eq!(types_text_in(vk, layout), expected, "{name} {vk:#x}");
-            if !before[..count].contains(&layout) {
-                // SAFETY: 上で読み込んだ配列
-                let _ = unsafe { UnloadKeyboardLayout(layout) };
-            }
-        };
-        // 日本語・英語(米国)では、文字にならない
-        for name in ["00000411", "00000409"] {
-            check(name, b'H', false);
-            check(name, b'Q', false);
-        }
-        // ドイツ語の AltGr+Q は @
-        check("00000407", b'Q', true);
-        check("00000407", b'H', false);
+    fn characters_and_accents_are_text_but_control_codes_are_not() {
+        // AltGr+Q の `@`(ドイツ語など)、アクセント記号
+        assert!(is_text(1, u16::from(b'@')));
+        assert!(is_text(-1, 0xB4));
+        // 何も出ない(日本語など)、制御文字
+        assert!(!is_text(0, 0));
+        assert!(!is_text(1, 0x08));
     }
 
     #[test]
