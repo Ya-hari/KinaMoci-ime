@@ -56,3 +56,10 @@
     flex-basis: 100%;
   }
 }
+
+/* スマホの幅では、項目の間を詰めて、ナビを 2 段に収める */
+@media (max-width: 480px) {
+  .nav {
+    column-gap: 16px;
+  }
+}

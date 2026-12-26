@@ -11,30 +11,19 @@ interface Item {
   section?: Section
 }
 
-const GITHUB: Item = { label: 'GitHub', href: REPOSITORY_URL }
-const PRIVACY: Item = { label: 'プライバシー', href: '/privacy', section: 'privacy' }
-
-const TOP_ITEMS: Item[] = [
-  { label: 'できること', href: '#features' },
-  { label: '安心して使う', href: '#privacy' },
-  { label: '入れ方', href: '#install' },
-  { label: '更新情報', href: '#news' },
-  { label: 'よくある質問', href: '#faq' },
-  PRIVACY,
-  GITHUB,
-]
-
-const PAGE_ITEMS: Item[] = [
+// どのページでも同じ項目。トップの見出しへは「/#…」で飛ぶ(トップの中では、そのページの中で動くだけ)
+const ITEMS: Item[] = [
   { label: 'できること', href: '/#features' },
+  { label: 'ダウンロード', href: '/#install' },
   { label: '使い方', href: '/guide', section: 'guide' },
   { label: 'タイピング', href: '/typing', section: 'typing' },
-  { label: 'ダウンロード', href: '/#install' },
-  PRIVACY,
-  GITHUB,
+  { label: 'よくある質問', href: '/#faq' },
+  { label: 'プライバシー', href: '/privacy', section: 'privacy' },
+  { label: 'GitHub', href: REPOSITORY_URL },
 ]
 
 interface HeaderProps {
-  /** トップのページ。省くと、ほかのページ用のナビになる */
+  /** トップのページ。ロゴを押すと、ページの先頭に戻る */
   top?: boolean
   current?: Section
 }
@@ -48,7 +37,7 @@ export function Header({ top = false, current }: HeaderProps) {
           <span className={styles.name}>KinaMoci</span>
         </a>
         <nav aria-label="メイン" className={styles.nav}>
-          {(top ? TOP_ITEMS : PAGE_ITEMS).map(({ label, href, section }) => (
+          {ITEMS.map(({ label, href, section }) => (
             <a key={label} href={href} aria-current={section && section === current ? 'page' : undefined}>
               {label}
             </a>

@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import { ActionButton } from '../components/Button'
+import { Footer } from '../components/Footer'
 import { Header } from '../components/Header'
 import { sentIds, withdraw } from '../typing/send'
 import styles from './Withdraw.module.css'
@@ -37,6 +38,7 @@ export function Withdraw() {
         )}
         <a href="/typing">急ぎ打ちへ</a>
       </main>
+      <Footer />
     </>
   )
 }

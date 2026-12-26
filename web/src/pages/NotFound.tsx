@@ -1,4 +1,5 @@
 import { LinkButton } from '../components/Button'
+import { Footer } from '../components/Footer'
 import { Header } from '../components/Header'
 import styles from './NotFound.module.css'
 
@@ -12,6 +13,7 @@ export function NotFound() {
           トップへ
         </LinkButton>
       </main>
+      <Footer />
     </>
   )
 }

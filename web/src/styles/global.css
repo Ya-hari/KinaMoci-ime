@@ -81,6 +81,18 @@ body {
   text-size-adjust: 100%;
 }
 
+/* 中身の短いページでも、フッターを画面の下に置く */
+#root {
+  min-height: 100vh;
+  display: flex;
+  flex-direction: column;
+}
+
+#root > main {
+  flex: 1 0 auto;
+  width: 100%;
+}
+
 h1, h2, h3, h4, h5, h6, p, ul, ol {
   margin: 0;
 }
