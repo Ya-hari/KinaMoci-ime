@@ -30,7 +30,7 @@ scripts\windows\uninstall.ps1                    # 登録を消す(-Clean で、
 scripts\windows\recover.cmd                      # 入力できなくなったとき(docs\recovery.md)
 ```
 
-- `install.ps1` は、DLL・サーバー・`kinamoci-ctl` を `%ProgramFiles%\KinaMoci\<ハッシュ>\` に、辞書を `%ProgramFiles%\KinaMoci\data\` にコピーして、`regsvr32` で登録し、サーバーを起動する。作り直すたびに別のフォルダになるので、使用中のアプリを閉じなくても登録し直せる(古いフォルダは、`uninstall.ps1 -Clean` で消す)
+- `install.ps1` は、DLL・サーバー・`kinamoci-ctl` を `%ProgramFiles%\KinaMoci\<ハッシュ>\` に、辞書を `%ProgramFiles%\KinaMoci\data\` にコピーして、`regsvr32` で登録し、サーバーを起動する。作り直すたびに別のフォルダになるので、使用中のアプリを閉じなくても登録し直せる。登録がそろったら、古い版のフォルダを消す。1 つ前の版、使用中の版、ほかのユーザーの自動起動が指す版は残し、次の更新でまた試す(`appentry.ps1` の `Remove-OldVersions`)
 - **入力できなくならないための決まり**(背景は [windows-safety.md](windows-safety.md)):
   - `install.ps1` は、始める前に、Microsoft IME が日本語の言語リストにあるかを確かめ、なければ何も変更せずに止まる(`-AllowNoMicrosoftIme` で進める)。更新のとき、古い登録を先に消さない。登録に失敗したら、更新なら古い DLL を登録し直し、初めてなら途中までの登録とコピーしたフォルダを消す。成功の判定は、COM のクラス・DLL のパス・TSF の入力メソッド・プロファイル・カテゴリが全部そろっていること
   - `uninstall.ps1` は、始める前に、KinaMoci 以外に使える日本語の入力メソッドがあるかを確かめ、なければ何も変更せずに止まる(`-Force` で進める)。`regsvr32 /u` の終了コードを見て、消えなかったキーは直接消す。それでも残れば失敗(終了コード 1)。終わったあと、選択中の入力メソッドの記録に注意があれば、終了コード 2 と復旧の案内を出す
