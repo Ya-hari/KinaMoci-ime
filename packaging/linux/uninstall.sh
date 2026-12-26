@@ -89,6 +89,10 @@ rm -f "${PREFIX}/bin/kinamoci-server" "${PREFIX}/bin/kinamoci-ctl"
 rm -f "${PREFIX}/lib/fcitx5/kinamoci.so"
 rm -f "${PREFIX}/share/fcitx5/addon/kinamoci.conf"
 rm -f "${PREFIX}/share/fcitx5/inputmethod/kinamoci.conf"
+for theme in kinamoci kinamoci-dark; do
+    rm -f "${PREFIX}/share/fcitx5/themes/${theme}/theme.conf"
+    rmdir "${PREFIX}/share/fcitx5/themes/${theme}" 2>/dev/null || true
+done
 rm -rf "${PREFIX}/share/kinamoci/data"
 rm -f "${PREFIX}/share/kinamoci/uninstall.sh"
 rmdir "${PREFIX}/share/kinamoci" 2>/dev/null || true

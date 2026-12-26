@@ -20,6 +20,8 @@ pub struct Surface {
     pub width: usize,
     pub height: usize,
     pub pixels: Vec<u32>,
+    /// 選んでいる行の帯と、その角の丸さ。背景を透かすときも、ここは透かさない
+    pub band: Option<(IRect, i32)>,
 }
 
 fn pack(color: Rgb) -> u32 {
@@ -58,11 +60,18 @@ impl Surface {
             width,
             height,
             pixels: vec![pack(color); width * height],
+            band: None,
         }
     }
 
+    /// 選んでいる行の帯を塗る。
+    pub fn fill_band(&mut self, rect: IRect, radius: i32, color: Rgb) {
+        self.fill_rounded(rect, radius, color);
+        self.band = Some((rect, radius));
+    }
+
     /// 角丸の四角を、`color` で塗る(境目は、背景となじませる)。`radius` が 0 なら、ふつうの四角。
-    pub fn fill_rounded(&mut self, rect: IRect, radius: i32, color: Rgb) {
+    fn fill_rounded(&mut self, rect: IRect, radius: i32, color: Rgb) {
         let (cx, cy) = (
             rect.x as f32 + rect.w as f32 / 2.0,
             rect.y as f32 + rect.h as f32 / 2.0,
@@ -135,6 +144,23 @@ fn erfc(x: f32) -> f32 {
     if x >= 0.0 { value } else { 2.0 - value }
 }
 
+/// 背景の透かし方。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Glass {
+    /// 背景の不透明度(0〜1)
+    pub opacity: f32,
+    /// 背景との色の差([`difference`])が、これ以上の画素は、透かさない(文字)。その間は、文字の輪郭とみなす
+    pub solid: u32,
+}
+
+/// 2 つの色の差(赤・緑・青のうち、いちばん大きいもの)。
+pub fn difference(a: Rgb, b: Rgb) -> u32 {
+    (0..3)
+        .map(|i| u32::from(a[i].abs_diff(b[i])))
+        .max()
+        .unwrap_or(0)
+}
+
 /// 窓の縁と影。窓の大きさと色が同じなら、中身(文字)が変わっても同じなので、作ったものを使い回せる。
 /// 中身の部分(縁より内側)は、空けてある。
 pub struct Frame {
@@ -143,9 +169,11 @@ pub struct Frame {
     pixels: Vec<u32>,
     /// 行ごとの、中身の部分(`[始まり, 終わり)`)。なければ、空
     spans: Vec<(usize, usize)>,
+    /// 背景の色と、透かし方。`None` なら、透かさない
+    glass: Option<(u32, Glass)>,
 }
 
-/// 縁と影を作る。`background` は、縁の内側の色(縁となじませる)。
+/// 縁と影を作る。`background` は、縁の内側の色(縁となじませる)。`glass` があれば、背景を透かす。
 #[allow(clippy::too_many_arguments)]
 pub fn frame(
     width: usize,
@@ -156,6 +184,7 @@ pub fn frame(
     border_width: i32,
     background: Rgb,
     shadow: Shadow,
+    glass: Option<Glass>,
 ) -> Frame {
     let (cx, cy) = (
         body.x as f32 + body.w as f32 / 2.0,
@@ -171,6 +200,7 @@ pub fn frame(
     let shadow_color = unpack(pack(shadow.color));
     let mut pixels = vec![0u32; width * height];
     let mut spans = vec![(0usize, 0usize); height];
+    let see_through = glass.map_or(1.0, |g| g.opacity);
     for y in 0..height {
         let mut span: Option<(usize, usize)> = None;
         for x in 0..width {
@@ -192,15 +222,16 @@ pub fn frame(
             } else {
                 shadow.opacity * 0.5 * erfc(ds / (sigma * std::f32::consts::SQRT_2))
             };
-            let alpha = body_coverage + shadow_alpha * (1.0 - body_coverage);
+            // 縁の幅だけ内側までは、縁の色。その内側は、下地(`glass` があれば、透かす)
+            let inner = coverage(d + border_width);
+            let alpha = body_coverage * (1.0 - inner * (1.0 - see_through))
+                + shadow_alpha * (1.0 - body_coverage);
             if alpha <= 0.0 {
                 continue;
             }
-            // 縁の幅だけ内側までは、縁の色。その内側は、下地
-            let inner = coverage(d + border_width);
             let mut rgb = [0.0f32; 3];
             for i in 0..3 {
-                let body_rgb = border_color[i] * (1.0 - inner) + content[i] * inner;
+                let body_rgb = border_color[i] * (1.0 - inner) + content[i] * inner * see_through;
                 rgb[i] = body_rgb * body_coverage
                     + shadow_color[i] * shadow_alpha * (1.0 - body_coverage);
             }
@@ -218,7 +249,82 @@ pub fn frame(
         width,
         pixels,
         spans,
+        glass: glass.map(|g| (pack(background), g)),
     }
+}
+
+/// 中身の画素から、背景の分だけを薄くする。`solid`(0〜1)は、その画素のうち、文字や帯が占める割合。
+/// 残りの背景の分だけを引くので、文字の輪郭に、背景の色のにじみが残らない。
+fn see_through(pixel: u32, background: u32, opacity: f32, solid: f32) -> u32 {
+    let gone = (1.0 - opacity) * (1.0 - solid);
+    let (pixel, background) = (unpack(pixel), unpack(background));
+    let a = ((1.0 - gone) * 255.0).round() as u32;
+    let channel = |i: usize| {
+        let value = (pixel[i] - background[i] * gone).round().max(0.0) as u32;
+        value.min(a)
+    };
+    a << 24 | channel(0) << 16 | channel(1) << 8 | channel(2)
+}
+
+/// 中身の画素 `(x, y)` のうち、文字や帯が占める割合(0〜1)。
+fn solid_part(surface: &Surface, background: u32, solid: u32, x: usize, y: usize) -> f32 {
+    let (a, b) = (
+        unpack(surface.pixels[y * surface.width + x]),
+        unpack(background),
+    );
+    let away = (0..3).map(|i| (a[i] - b[i]).abs()).fold(0.0, f32::max);
+    let text = (away / solid.max(1) as f32).min(1.0);
+    let band = surface.band.map_or(0.0, |(rect, radius)| {
+        let (hw, hh) = (rect.w as f32 / 2.0, rect.h as f32 / 2.0);
+        coverage(rounded_box(
+            x as f32 + 0.5,
+            y as f32 + 0.5,
+            rect.x as f32 + hw,
+            rect.y as f32 + hh,
+            hw,
+            hh,
+            radius as f32,
+        ))
+    });
+    text.max(band)
+}
+
+/// 選んでいる行の帯が `band` にあるときの下地。`normal` は帯のない下地、`picked` は全部の行が選ばれている下地
+/// (どちらも、文字を描いたもの)。帯が動いている間、文字の色も、帯の通った所だけ変わる。
+pub fn with_band(normal: &Surface, picked: &Surface, band: IRect, radius: i32) -> Surface {
+    let mut out = Surface {
+        width: normal.width,
+        height: normal.height,
+        pixels: normal.pixels.clone(),
+        band: Some((band, radius)),
+    };
+    let (hw, hh) = (band.w as f32 / 2.0, band.h as f32 / 2.0);
+    let (cx, cy) = (band.x as f32 + hw, band.y as f32 + hh);
+    let clip = |v: i32, max: usize| (v.max(0) as usize).min(max);
+    let (left, right) = (clip(band.x, out.width), clip(band.x + band.w, out.width));
+    for y in clip(band.y, out.height)..clip(band.y + band.h, out.height) {
+        for x in left..right {
+            let d = rounded_box(
+                x as f32 + 0.5,
+                y as f32 + 0.5,
+                cx,
+                cy,
+                hw,
+                hh,
+                radius as f32,
+            );
+            let c = coverage(d);
+            let at = y * out.width + x;
+            if c >= 1.0 {
+                out.pixels[at] = picked.pixels[at];
+            } else if c > 0.0 {
+                let (old, new) = (unpack(normal.pixels[at]), unpack(picked.pixels[at]));
+                let mix = |i: usize| (old[i] * (1.0 - c) + new[i] * c).round() as u32;
+                out.pixels[at] = mix(0) << 16 | mix(1) << 8 | mix(2);
+            }
+        }
+    }
+    out
 }
 
 /// 縁と影(`frame`)に、中身(`surface`)をはめる。結果は、透明度を掛けた `0xAARRGGBB`。
@@ -226,6 +332,25 @@ pub fn compose(frame: &Frame, surface: &Surface) -> Vec<u32> {
     let mut out = frame.pixels.clone();
     for (y, &(from, to)) in frame.spans.iter().enumerate() {
         let row = y * frame.width;
+        if let Some((background, glass)) = &frame.glass {
+            // ほとんどの画素は、文字も帯もない背景。同じ計算を、くり返さない
+            let plain = see_through(*background, *background, glass.opacity, 0.0);
+            let band = surface.band.map_or(0..0, |(rect, _)| {
+                let inside = (rect.y..rect.y + rect.h).contains(&(y as i32));
+                let (left, right) = (rect.x.max(0) as usize, (rect.x + rect.w).max(0) as usize);
+                if inside { left..right } else { 0..0 }
+            });
+            for x in from..to {
+                if surface.pixels[row + x] == *background && !band.contains(&x) {
+                    out[row + x] = plain;
+                    continue;
+                }
+                let solid = solid_part(surface, *background, glass.solid, x, y);
+                out[row + x] =
+                    see_through(surface.pixels[row + x], *background, glass.opacity, solid);
+            }
+            continue;
+        }
         for (to_pixel, from_pixel) in out[row + from..row + to]
             .iter_mut()
             .zip(&surface.pixels[row + from..row + to])
@@ -260,6 +385,7 @@ pub fn finish(
         border_width,
         background,
         shadow,
+        None,
     );
     compose(&frame, surface)
 }
@@ -390,6 +516,102 @@ mod tests {
         // 本体の左上の頂点の画素
         assert!(alpha(round[10 * w + 10]) < alpha(sharp[10 * w + 10]));
         assert_eq!(alpha(sharp[10 * w + 10]), 255);
+    }
+
+    fn glassy(radius: i32, glass: Option<Glass>) -> (Vec<u32>, usize) {
+        let (w, h) = (60usize, 50usize);
+        let mut surface = Surface::new(w, h, WHITE);
+        // 選んでいる行と、薄い文字
+        surface.fill_rect(
+            IRect {
+                x: 15,
+                y: 20,
+                w: 30,
+                h: 5,
+            },
+            RED,
+        );
+        let frame = frame(
+            w,
+            h,
+            IRect {
+                x: 10,
+                y: 10,
+                w: 40,
+                h: 30,
+            },
+            radius,
+            [100, 100, 100],
+            1,
+            WHITE,
+            Shadow {
+                color: [0, 0, 0],
+                opacity: 0.5,
+                blur: 8.0,
+                dy: 3.0,
+            },
+            glass,
+        );
+        (compose(&frame, &surface), w)
+    }
+
+    #[test]
+    fn glass_lets_only_the_background_through() {
+        let glass = Glass {
+            opacity: 0.8,
+            solid: 150,
+        };
+        let (out, w) = glassy(8, Some(glass));
+        let at = |x: usize, y: usize| out[y * w + x];
+        // 背景は透ける。選んでいる行と、縁は、透けない
+        assert_eq!(alpha(at(30, 34)), 204);
+        assert_eq!(at(30, 22), 0xFF00_0000 | pack(RED));
+        assert_eq!(at(30, 10), 0xFF64_6464);
+        for pixel in &out {
+            let a = pixel >> 24;
+            assert!([16, 8, 0].iter().all(|s| (pixel >> s) & 0xFF <= a));
+        }
+    }
+
+    #[test]
+    fn the_selected_row_is_solid_even_where_its_text_looks_like_the_background() {
+        let row = IRect {
+            x: 5,
+            y: 10,
+            w: 30,
+            h: 12,
+        };
+        let mut surface = Surface::new(40, 40, WHITE);
+        surface.fill_band(row, 4, RED);
+        // 帯の上の、背景と同じ色の文字
+        surface.pixels[16 * 40 + 20] = pack(WHITE);
+        let background = pack(WHITE);
+        assert_eq!(solid_part(&surface, background, 150, 20, 16), 1.0);
+        assert_eq!(solid_part(&surface, background, 150, 20, 30), 0.0);
+    }
+
+    #[test]
+    fn the_edge_of_the_text_keeps_no_background_color() {
+        // 白い背景に、黒い文字が半分かかった画素。残るのは、背景の薄くなった分と、黒だけ
+        let out = see_through(0x0080_8080, 0x00FF_FFFF, 0.8, 0.5);
+        assert_eq!(out >> 24, 230);
+        assert_eq!(out & 0xFF, 128 - 25);
+        assert_eq!(see_through(0, 0x00FF_FFFF, 0.8, 1.0), 0xFF00_0000);
+    }
+
+    #[test]
+    fn the_band_at_rest_looks_the_same_as_a_selected_row() {
+        let row = IRect {
+            x: 5,
+            y: 10,
+            w: 30,
+            h: 12,
+        };
+        let normal = Surface::new(40, 40, WHITE);
+        let picked = Surface::new(40, 40, RED);
+        let mut still = Surface::new(40, 40, WHITE);
+        still.fill_band(row, 4, RED);
+        assert_eq!(with_band(&normal, &picked, row, 4).pixels, still.pixels);
     }
 
     #[test]

@@ -12,9 +12,13 @@ pub mod candidate_layout;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod candidate_look;
 #[cfg_attr(not(windows), allow(dead_code))]
+mod candidate_motion;
+#[cfg_attr(not(windows), allow(dead_code))]
 mod candidate_paint;
 pub mod stop;
 
+#[cfg(windows)]
+mod candidate_glass;
 #[cfg(windows)]
 mod candidate_window;
 #[cfg(windows)]

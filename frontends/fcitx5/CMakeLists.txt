@@ -71,6 +71,10 @@ install(FILES "${CMAKE_CURRENT_BINARY_DIR}/kinamoci-im.conf"
     DESTINATION "${FCITX5_IM_CONF_DIR}"
     RENAME "kinamoci.conf"
 )
+# 候補の窓のテーマ(使う人が、fcitx5 の設定で選ぶ)
+install(DIRECTORY data/themes/kinamoci data/themes/kinamoci-dark
+    DESTINATION "${CMAKE_INSTALL_DATADIR}/fcitx5/themes"
+)
 
 if(KINAMOCI_BUILD_TESTS)
     enable_testing()

@@ -13,7 +13,7 @@ use gpui_kit::component::input::{Textarea, TextareaState};
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use kinamoci_ipc::settings::{self, InitialMode, Settings, SpaceWidth, Theme};
+use kinamoci_ipc::settings::{self, InitialMode, Punctuation, Settings, SpaceWidth, Theme};
 use serde_json::json;
 
 use crate::controls::{self, Click};
@@ -483,8 +483,8 @@ impl SettingsView {
                 ),
             ),
             row(
-                "すりガラス",
-                "候補ウィンドウの後ろをぼかす(効くのは、あとの版から)",
+                "半透明",
+                "候補ウィンドウの後ろが透けて見える。Windows の「透明効果」がオフなら、透けない",
                 controls::switch(
                     "glass",
                     v.glass,
@@ -505,7 +505,7 @@ impl SettingsView {
             group("動き"),
             row(
                 "なめらかな動き",
-                "開くときと、選択を移すときのアニメーション",
+                "開くときと、選択を移すとき。Windows の「アニメーション効果」がオフなら、動かさない",
                 controls::switch(
                     "smooth",
                     v.smooth,
@@ -552,6 +552,15 @@ impl SettingsView {
                 }),
             )
         };
+        let marks = |cx: &mut Context<Self>, label, punctuation: Punctuation| {
+            (
+                label,
+                Self::tap(cx, move |view, cx| {
+                    view.settings.conversion.punctuation = punctuation;
+                    view.save_value("conversion", "punctuation", json!(punctuation), cx);
+                }),
+            )
+        };
         vec![
             group("入力モード"),
             row(
@@ -567,6 +576,25 @@ impl SettingsView {
                 ),
             ),
             group("文字の扱い"),
+            row(
+                "句読点",
+                "「、」と「。」を打ったときに入る文字。変換の結果は変わらない",
+                controls::segmented(
+                    "punctuation",
+                    vec![
+                        marks(cx, "、。", Punctuation::TenMaru),
+                        marks(cx, "，．", Punctuation::CommaPeriod),
+                        marks(cx, "、．", Punctuation::TenPeriod),
+                        marks(cx, "，。", Punctuation::CommaMaru),
+                    ],
+                    match self.settings.conversion.punctuation {
+                        Punctuation::TenMaru => 0,
+                        Punctuation::CommaPeriod => 1,
+                        Punctuation::TenPeriod => 2,
+                        Punctuation::CommaMaru => 3,
+                    },
+                ),
+            ),
             row(
                 "スペース",
                 "入力モードに合わせると、ひらがなでは全角、英数では半角。Shift を押すと逆になる",
@@ -1373,7 +1401,7 @@ pub(crate) fn row(
     row_h(None, label, sub, control)
 }
 
-/// 高さを決めた行(決めないと、説明がなければ 42px、あれば 52px)。
+/// 高さを決めた行(決めないと、説明がなければ 42px、あれば 52px)。説明が長いときは、折り返して、行を高くする。
 fn row_h(
     height: Option<f32>,
     label: impl Into<SharedString>,
@@ -1382,22 +1410,28 @@ fn row_h(
 ) -> AnyElement {
     let sub: SharedString = sub.into();
     h_flex()
-        .h(px(height.unwrap_or(if sub.is_empty() { 42. } else { 52. })))
+        .flex_none()
+        .min_h(px(height.unwrap_or(if sub.is_empty() { 42. } else { 52. })))
+        .py(px(4.))
         .px(px(10.))
         .gap(px(10.))
         .rounded(px(6.))
         .hover(|s| s.bg(theme::hover()))
-        .child(v_flex().flex_1().justify_center().child(label.into()).when(
-            !sub.is_empty(),
-            |texts| {
-                texts.child(
-                    div()
-                        .text_size(px(12.))
-                        .text_color(theme::text_sub())
-                        .child(sub),
-                )
-            },
-        ))
+        .child(
+            v_flex()
+                .flex_1()
+                .min_w_0()
+                .justify_center()
+                .child(label.into())
+                .when(!sub.is_empty(), |texts| {
+                    texts.child(
+                        div()
+                            .text_size(px(12.))
+                            .text_color(theme::text_sub())
+                            .child(sub),
+                    )
+                }),
+        )
         .child(control)
         .into_any_element()
 }

@@ -440,13 +440,46 @@ try {
     Check ((Install-Version 'v7') -eq $v7) '同じ版を入れ直す'
     Check ((Get-Versions) -eq (Join-Versions $v6, $v7)) '入れ直しでも、1 つ前の版は残す'
 
+    # 残した版の設定画面は、新しい版のものになる
+    $settings = Join-Path $pkg 'bin\kinamoci-settings.exe'
+    $settingsBefore = [IO.File]::ReadAllBytes($settings)
+    function Get-Text([string]$path) { return "$(Get-Content -LiteralPath $path -Raw)".Trim() }
+    Set-Content -LiteralPath $settings -Value 'settings new' -Encoding ASCII
+    $kept = New-OldVersion 'eeeeeeeeeeee' 6
+    $keptSettings = Join-Path $kept 'kinamoci-settings.exe'
+    Copy-Item -LiteralPath (Join-Path $env:SystemRoot 'System32\PING.EXE') -Destination $keptSettings
+    $without = New-OldVersion 'ffffffffffff' 5
+    $process = Start-Process $keptSettings -ArgumentList '-n', '60', '127.0.0.1' -WindowStyle Hidden -PassThru
+    $stream = [IO.File]::Open((Join-Path $without 'kinamoci_tsf.dll'), 'Open', 'Read', 'Read')
+    try {
+        $v8 = Install-Version 'v8' @('-Report')
+        Check ((Get-Text $keptSettings) -eq 'settings new') '開いたままの設定画面も、置き換える'
+        Check (-not $process.HasExited) '開いたままの設定画面は、止めない'
+        Check ((Get-Text (Join-Path $kept 'kinamoci_tsf.dll')) -eq 'eeeeeeeeeeee kinamoci_tsf.dll') 'DLL は、そのまま'
+        Check (-not (Test-Path -LiteralPath (Join-Path $without 'kinamoci-settings.exe'))) '設定画面のない版には、足さない'
+        Check ((Get-Text (Join-Path $v7 'kinamoci-settings.exe')) -eq 'settings new') '1 つ前の版の設定画面も、置き換える'
+        Check ((Get-Details).Contains('LOG old-settings 2')) "置き換えた数を知らせる: $(Get-Details)"
+        [void](Install-Version 'v8' @('-Report'))
+        Check (-not (Get-Details).Contains('old-settings')) '同じ内容なら、置き換えない'
+        # 名前も変えられないとき(共有なしで開かれている)
+        Set-Content -LiteralPath $settings -Value 'settings newer' -Encoding ASCII
+        $lock = [IO.File]::Open((Join-Path $v7 'kinamoci-settings.exe'), 'Open', 'Read', 'Read')
+        try { [void](Install-Version 'v8' @('-Report')) } finally { $lock.Dispose() }
+        Check ((Get-Details).Contains('old-settings-failed 1')) "置き換えられなくても、登録は成功のまま知らせる: $(Get-Details)"
+        Check ((Get-Text (Join-Path $v7 'kinamoci-settings.exe')) -eq 'settings new') '置き換えられなければ、元のまま残す'
+        Check (@(Get-ChildItem -LiteralPath $installRoot -Recurse -Filter '*.tmp').Count -eq 0) '途中のファイルを残さない'
+    } finally { $stream.Dispose(); if (-not $process.HasExited) { $process.Kill(); $process.WaitForExit() } }
+    [IO.File]::WriteAllBytes($settings, $settingsBefore)
+    Check ((Install-Version 'v7') -eq $v7) '前の版に入れ直す'
+    Check ([Convert]::ToBase64String([IO.File]::ReadAllBytes((Join-Path $v7 'kinamoci-settings.exe'))) -eq [Convert]::ToBase64String($settingsBefore)) '入れ直した版の設定画面は、その版のものに戻る'
+
     # 更新に失敗したとき
     $old = New-OldVersion 'dddddddddddd' 6
     Set-Content -LiteralPath $server -Value 'server v8' -Encoding ASCII
     $env:KINAMOCI_TEST_REGSVR_FAILS = '1'
     Check ((Install-Package) -eq 1) '登録に失敗'
     Remove-Item Env:KINAMOCI_TEST_REGSVR_FAILS
-    Check (@($old, $v6, $v7 | Where-Object { -not (Test-Path -LiteralPath $_) }).Count -eq 0) '失敗したら、何も消さない'
+    Check (@($old, $v7 | Where-Object { -not (Test-Path -LiteralPath $_) }).Count -eq 0) '失敗したら、何も消さない'
     Check ((Uninstall-FromEntry) -eq 0) '解除'
     Check (-not (Test-Path -LiteralPath $installRoot)) '残した版も、解除で消える'
 

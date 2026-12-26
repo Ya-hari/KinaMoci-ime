@@ -7,6 +7,7 @@
 //! 変換は、文節ごとに行う。文全体の 1 位の並び方を、文節(自立語 + 付属語。[`crate::bunsetsu`])に分け、
 //! 文節ごとに候補を出す。←→・Home・End で文節を移り、Shift+←→ で、いまの文節の長さを変える。
 
+use std::borrow::Cow;
 use std::collections::HashSet;
 use std::sync::Arc;
 
@@ -26,6 +27,9 @@ use crate::typo_event::{self, TypoEvent, TypoEventKind};
 use crate::{Conversion, Converter};
 
 mod correction;
+mod punctuation;
+
+pub use punctuation::Punctuation;
 
 /// 変換の候補として、変換器に求める件数(N-best)。
 pub const NBEST: usize = 10;
@@ -1430,6 +1434,7 @@ pub struct Session {
     live: Live,
     suggest: Suggest,
     space_width: SpaceWidth,
+    punctuation: Punctuation,
     keys: KeyBindings,
     /// 候補を一度に出す数(1〜`PAGE_SIZE`)
     page_size: usize,
@@ -1479,6 +1484,7 @@ impl Session {
             live: Live::default(),
             suggest: Suggest::default(),
             space_width: SpaceWidth::default(),
+            punctuation: Punctuation::default(),
             keys: KeyBindings::default(),
             page_size: PAGE_SIZE,
             learning: None,
@@ -1620,6 +1626,11 @@ impl Session {
         let prediction_start = self.suggest.conversions.len();
         let mut items = self.suggest.conversions.clone();
         items.extend(self.suggest.predictions.iter().map(|p| p.word.clone()));
+        for item in &mut items {
+            if let Cow::Owned(shown) = self.show_suggestion(item) {
+                *item = shown;
+            }
+        }
         let length = self.preedit()?.text.chars().count();
         let start = match self.suggest.selected {
             Some(i) => self.suggest.predictions[i].head,
@@ -1661,11 +1672,12 @@ impl Session {
     }
 
     /// 変換中の、候補の一覧と、選んでいる番号(候補ウィンドウ用)。変換中でなければ `None`。
-    pub fn candidates(&self) -> Option<(&[String], usize)> {
+    pub fn candidates(&self) -> Option<(Cow<'_, [String]>, usize)> {
         match &self.state {
             State::Converting { clauses, focus } => {
                 let clause = &clauses[*focus];
-                Some((&clause.candidates, clause.selected))
+                let shown = self.show_candidates(&clause.reading, &clause.candidates);
+                Some((shown, clause.selected))
             }
             _ => None,
         }
@@ -1673,6 +1685,13 @@ impl Session {
 
     /// いま画面に出す、入力中の文字列。
     pub fn preedit(&self) -> Option<Preedit> {
+        let mut preedit = self.plain_preedit()?;
+        preedit.text = self.show_text(preedit.text);
+        Some(preedit)
+    }
+
+    /// 句読点の形を変える前の、入力中の文字列。
+    fn plain_preedit(&self) -> Option<Preedit> {
         match &self.state {
             State::Direct => None,
             State::Input(buffer) => {
@@ -1717,9 +1736,11 @@ impl Session {
     }
 
     /// 変換中の、選んでいる文節の読み(候補ウィンドウの、候補の横に出す)。変換中でなければ `None`。
-    pub fn clause_reading(&self) -> Option<&str> {
+    pub fn clause_reading(&self) -> Option<Cow<'_, str>> {
         match &self.state {
-            State::Converting { clauses, focus } => Some(&clauses[*focus].reading),
+            State::Converting { clauses, focus } => {
+                Some(self.show_reading(&clauses[*focus].reading))
+            }
             _ => None,
         }
     }
@@ -1869,7 +1890,7 @@ impl Session {
     /// 見せている文字列を見直した結果(読みと、文節ごとの迷い)。見せている文字列が、読み全体の 1 位の変換と
     /// 違えば `None`。補正で変えた文節は、元の変換に戻して比べる(補正した文節には、迷いを付けない)。
     fn reviewed(&self, converter: &Converter) -> Option<(String, Vec<review::ReviewClause>)> {
-        let preedit = self.preedit()?;
+        let preedit = self.plain_preedit()?;
         let reading: String = match &self.state {
             State::Input(_) if !self.live.shown.is_empty() => {
                 self.live.shown.iter().map(|c| c.reading.as_str()).collect()
@@ -2341,7 +2362,7 @@ impl Session {
                 self.state = State::Direct;
                 Output {
                     consumed: true,
-                    committed: Some(typed.unwrap_or(reading)),
+                    committed: Some(self.show_reading(&typed.unwrap_or(reading)).into_owned()),
                     preedit: None,
                     notice: Some(Notice::EngineNotReady),
                     mode: None,
@@ -2536,6 +2557,8 @@ impl Session {
                 }
             }
         }
+        // 学習と記録には「、」「。」のまま渡して、アプリに渡すものだけ、句読点の形を変える
+        let committed = committed.map(|text| self.show_text(text));
         self.state = State::Direct;
         self.corrected = false;
         self.typed_reading = None;
@@ -3703,6 +3726,56 @@ mod tests {
             key(&mut s, Key::Enter, Some(&engine)).committed,
             Some(picked)
         );
+    }
+
+    #[test]
+    fn the_shape_of_the_marks_changes_only_what_is_shown_and_committed() {
+        let engine = mini();
+        let run = |punctuation: Punctuation, live: bool| {
+            let shared = shared_learning();
+            let mut s = learning_session(&shared);
+            s.set_live(LiveOptions {
+                enabled: live,
+                ..LiveOptions::default()
+            });
+            s.set_punctuation(punctuation);
+            let typed = preedit_text(&type_str(&mut s, "kyouha,kyouha.", Some(&engine)));
+            let converted = preedit_text(&key(&mut s, Key::Space, Some(&engine)));
+            let lengths = s.clauses().unwrap().0;
+            assert_eq!(lengths.iter().sum::<usize>(), converted.chars().count());
+            let (candidates, _) = s.candidates().unwrap();
+            let unique: HashSet<&String> = candidates.iter().collect();
+            assert_eq!(unique.len(), candidates.len());
+            let committed = key(&mut s, Key::Enter, Some(&engine)).committed.unwrap();
+            assert_eq!(converted, committed);
+            // 変換していない読みも、同じ形で確定する
+            type_str(&mut s, "a,", None);
+            let kana = s.commit().committed.unwrap();
+            (typed, committed, kana)
+        };
+        for live in [false, true] {
+            let plain = run(Punctuation::default(), live);
+            assert!(plain.0.contains('、') && plain.0.contains('。'));
+            assert_eq!(plain.2, "あ、");
+            for (comma, period) in [(true, true), (true, false), (false, true)] {
+                let shown = run(Punctuation { comma, period }, live);
+                let expected = |text: &str| {
+                    let text = if comma {
+                        text.replace('、', "，")
+                    } else {
+                        text.to_string()
+                    };
+                    if period {
+                        text.replace('。', "．")
+                    } else {
+                        text
+                    }
+                };
+                assert_eq!(shown.0, expected(&plain.0));
+                assert_eq!(shown.1, expected(&plain.1));
+                assert_eq!(shown.2, expected(&plain.2));
+            }
+        }
     }
 
     #[test]

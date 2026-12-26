@@ -54,7 +54,7 @@ pub struct CandidateWindow {
     pub font_size: u8,
     /// 一度に出す候補の数。5 か 9
     pub page_size: u8,
-    /// すりガラス(ぼかしの PR まで、効かない)
+    /// 半透明(候補の窓の背景を透かす。ぼかしは付けない)。Windows の「透明効果」がオフなら、透けない窓になる
     pub frosted_glass: bool,
     /// 候補の横に読みを出す
     pub show_reading: bool,
@@ -63,7 +63,7 @@ pub struct CandidateWindow {
 impl Default for CandidateWindow {
     fn default() -> CandidateWindow {
         CandidateWindow {
-            corner_radius: 8,
+            corner_radius: 16,
             font_size: 17,
             page_size: 9,
             frosted_glass: true,
@@ -78,7 +78,7 @@ pub struct Appearance {
     pub theme: Theme,
     /// アクセントの色。`#RRGGBB`(大文字にそろえる)
     pub accent: String,
-    /// なめらかな動き
+    /// なめらかな動き(候補の窓を出すときと、選択を移すとき)
     pub smooth_motion: bool,
     /// 入力モードを切り替えたとき、カーソルのそばに「あ」「A」を少しの間だけ出す。既定はオン
     pub mode_popup: bool,
@@ -139,6 +139,20 @@ pub enum SpaceWidth {
     Half,
 }
 
+/// 句読点の形。設定ファイルには、句読点そのものを書く。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Punctuation {
+    #[default]
+    #[serde(rename = "、。")]
+    TenMaru,
+    #[serde(rename = "，．")]
+    CommaPeriod,
+    #[serde(rename = "、．")]
+    TenPeriod,
+    #[serde(rename = "，。")]
+    CommaMaru,
+}
+
 /// 変換。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Conversion {
@@ -147,6 +161,8 @@ pub struct Conversion {
     pub live_space: SpaceClause,
     /// 入力していないときの Space の幅
     pub space_width: SpaceWidth,
+    /// 句読点の形
+    pub punctuation: Punctuation,
     /// 予測変換(入力中に、変換候補と、読みの続きの予測を出す)。既定はオン
     pub prediction: bool,
     /// 打ち間違いを直して変換する(隣のキー・抜け・余計な 1 文字・入れ替えを直した読みも試す)。既定はオン
@@ -172,6 +188,7 @@ impl Default for Conversion {
             live: true,
             live_space: SpaceClause::default(),
             space_width: SpaceWidth::default(),
+            punctuation: Punctuation::default(),
             prediction: true,
             typo_absorption: true,
             english_detect: true,
@@ -798,6 +815,15 @@ impl Settings {
                 )),
             }
         }
+        if let Some(value) = lookup(root, &["conversion", "punctuation"]) {
+            match Punctuation::deserialize(value) {
+                Ok(punctuation) => settings.conversion.punctuation = punctuation,
+                Err(_) => warnings.push(Warning::new(
+                    "conversion.punctuation",
+                    "「、。」「，．」「、．」「，。」のどれでもありません。既定値(「、。」)にしました",
+                )),
+            }
+        }
         flag(
             "typo_record.enabled",
             &["typo_record", "enabled"],
@@ -1125,7 +1151,7 @@ mod tests {
         assert_eq!(d.accent, "#8A3B3B");
         assert!(d.smooth_motion);
         let c = d.candidate_window;
-        assert_eq!((c.corner_radius, c.font_size, c.page_size), (8, 17, 9));
+        assert_eq!((c.corner_radius, c.font_size, c.page_size), (16, 17, 9));
         assert!(c.frosted_glass && !c.show_reading);
     }
 
@@ -1169,7 +1195,7 @@ mod tests {
         assert_eq!(a.theme, Theme::Light);
         assert_eq!(a.accent, DEFAULT_ACCENT);
         assert!(a.smooth_motion);
-        assert_eq!(a.candidate_window.corner_radius, 8);
+        assert_eq!(a.candidate_window.corner_radius, 16);
         assert_eq!(a.candidate_window.font_size, 17);
         assert_eq!(a.candidate_window.page_size, 9);
         let keys: Vec<&str> = loaded.warnings.iter().map(|w| w.key.as_str()).collect();
@@ -1356,6 +1382,22 @@ mod tests {
         );
         assert_eq!(bad.settings.conversion.space_width, SpaceWidth::Follow);
         assert_eq!(bad.warnings[0].key, "conversion.space_width");
+        assert_eq!(
+            Settings::default().conversion.punctuation,
+            Punctuation::TenMaru
+        );
+        let western = load_json(
+            r#"{"format":"kinamoci-settings","version":1,"conversion":{"punctuation":"，．"}}"#,
+        );
+        assert_eq!(
+            western.settings.conversion.punctuation,
+            Punctuation::CommaPeriod
+        );
+        let bad = load_json(
+            r#"{"format":"kinamoci-settings","version":1,"conversion":{"punctuation":",."}}"#,
+        );
+        assert_eq!(bad.settings.conversion.punctuation, Punctuation::TenMaru);
+        assert_eq!(bad.warnings[0].key, "conversion.punctuation");
         assert!(Settings::default().conversion.prediction);
         let off = load_json(
             r#"{"format":"kinamoci-settings","version":1,"conversion":{"prediction":false}}"#,

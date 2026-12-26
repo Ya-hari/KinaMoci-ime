@@ -38,7 +38,7 @@ pub fn parse_accent(text: &str) -> Rgb {
 }
 
 /// `base` の上に、`top` を、不透明度 `alpha`(0〜1)で重ねた色。
-fn over(base: Rgb, top: Rgb, alpha: f32) -> Rgb {
+pub fn over(base: Rgb, top: Rgb, alpha: f32) -> Rgb {
     let mix = |b: u8, t: u8| (f32::from(b) * (1.0 - alpha) + f32::from(t) * alpha).round() as u8;
     [
         mix(base[0], top[0]),

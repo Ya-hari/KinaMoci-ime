@@ -64,6 +64,11 @@ scripts/linux/install.sh --prefix /usr/local --skip-systemd
 1. `fcitx5 -r` で fcitx5 を再起動します
 2. `fcitx5-configtool` を開き、入力メソッド一覧から **KinaMoci** を追加します
 
+### 5. 候補の窓の見た目と、句読点(好みで)
+
+fcitx5 用のテーマを 2 つ(`kinamoci`・`kinamoci-dark`)入れます。選び方と、句読点の変え方は、[配布物の説明](../packaging/linux/README.md)と同じです。
+設定の「半透明」と「なめらかな動き」は Windows 版の候補ウィンドウの設定で、Linux では使いません(窓は fcitx5 が描くため。透けとぼかしは、テーマで決まります)。
+
 ## サーバーの管理
 
 インストールすると、systemd ユーザーサービス(`~/.config/systemd/user/kinamoci-server.service`)が登録されます。
