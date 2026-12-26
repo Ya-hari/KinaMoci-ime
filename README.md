@@ -19,7 +19,7 @@ KinaMoci (KinaMoci-IME) is a free, open-source Japanese input method (IME) for W
 - **Requirements:**
   - Windows: 64-bit (x64) Windows 10 or 11, with Microsoft IME in the Japanese language list
   - Linux: an x86_64 PC with fcitx5. The prebuilt add-on needs glibc 2.38 or later (for example Debian 13, Ubuntu 24.04 or later, Fedora 45, Arch Linux, openSUSE Tumbleweed)
-- **Status:** in development (0.x). The files are not code-signed yet; see the [code signing policy](#コード署名の方針-code-signing-policy) below
+- **Status:** stable (1.x) on Windows. Linux support and voice input are experimental. The files are not code-signed yet; see the [code signing policy](#コード署名の方針-code-signing-policy) below
 - **Privacy:** [PRIVACY.md](PRIVACY.md) (in Japanese)
 
 ## ダウンロードと入れ方
@@ -52,12 +52,14 @@ zip 版、ハッシュの確かめ方、更新と解除の詳しいことは [do
 
 ## できること
 
-最新の正式な版(0.6.1)でできることです。ライブ変換、予測変換、打ち間違いの吸収、日本語と英語の見分け、学習は、設定画面でオフにできます。
+1.0.0 でできることです。ライブ変換、予測変換、打ち間違いの吸収、日本語と英語の見分け、zenz の補正、学習は、設定画面でオフにできます。
 
 - **変換:** ローマ字で打って、Space で文節ごとに変換します。← → で文節を移り、Shift+← → で文節の長さを変えます。候補は数字キー(1〜9)でも選べます
 - **ライブ変換と予測変換:** 打った端から変換して見せます。入力中に予測の候補を出し、Tab で選びます
 - **打ち間違いの吸収:** 隣のキー・抜け・余計な 1 文字・入れ替えを、前後の言葉から直して変換します。Esc で、打ったとおりに戻せます
 - **送る前の誤変換の知らせ:** 手が止まったとき、間違って変換されていそうな文節の下に波線を出し、「もしかして」の候補から選んで直せます
+- **zenz の補正:** 変換のあと、PC の中で動く小さな言語モデル(zenz)が、直しの候補を出します
+- **音声入力(実験的):** 話した言葉を、PC の中で文字にします。はじめはオフで、使うにはモデルのダウンロードが要ります
 - **日本語と英語の見分け:** ローマ字のまま打った英単語は、英字のまま残します。切り替えのキーを押さずに、混ぜて打てます
 - **学習とユーザー辞書:** 選んだ候補を覚えて、次から上に出します。Ctrl+F7 で、語を登録できます。パスワードの欄などでは、学習しません
 - **候補:** Space で変換したときの候補に、同じ読みの言葉、半角カタカナ、記号・絵文字・顔文字、難しい漢字や旧字体、打ったローマ字の英数字も出します
@@ -67,9 +69,7 @@ zip 版、ハッシュの確かめ方、更新と解除の詳しいことは [do
 - **更新の知らせ:** 新しい版が出たら知らせます。設定画面の「更新」のページで、説明を読んでそのまま入れられます(入れるのは、ボタンを押したときだけ)
 - **Linux(fcitx5):** 実験的に使えます(上の「ダウンロードと入れ方」)
 
-次の版(0.7.0)では、zenz の補正(変換のあと、小さな言語モデルの zenz で直しの候補を出す)と、音声入力(実験的な機能)を入れる予定です。zenz の補正は既定でオン、音声入力は既定でオフです(ROADMAP の 0.7.0)。
-
-まだないもの: コード署名、設定画面の一部の項目(「入力」のページなど)。今後の予定は [ROADMAP.md](ROADMAP.md) にあります。
+まだないもの: コード署名、ユーザー辞書の検索と書き出し。今後の予定は [ROADMAP.md](ROADMAP.md) にあります。
 
 ## プライバシー
 
@@ -81,7 +81,7 @@ zip 版、ハッシュの確かめ方、更新と解除の詳しいことは [do
 
 ## いまの段階
 
-開発中です(0.x)。対象は、Windows の 64 ビットのアプリと、Linux の fcitx5 です。Linux は 0.6.0 からの「実験的」な対応で、1.0.0 の条件には入れません。動かないことや、途中で変わることがあります(ROADMAP の「Linux(実験的)」)。
+正式版(1.0.0)です。1.x の間に守る約束は、[ROADMAP.md](ROADMAP.md) の「1.0.0 で守る約束」にあります。対象は、Windows の 64 ビットのアプリです。Linux(fcitx5)と音声入力は「実験的」な機能で、動かないことや、途中で変わることがあります。
 
 ## 名前
 
@@ -171,7 +171,7 @@ cargo run --release -p kinamoci-cli -- convert --dict build/mini.kmdic --connect
 
 配布版(zip)の入れ方は [docs/install.md](docs/install.md)、リリースの作り方は [docs/release.md](docs/release.md) です。以下は、ソースから作って使う手順です。
 
-**開発中のものです。** 登録や解除の失敗で、日本語が入力できなくなるおそれがあります。先に [docs/recovery.md](docs/recovery.md)(戻し方)を読んでください。Microsoft IME が日本語の言語リストにないと、登録は止まります。
+登録や解除の失敗で、日本語が入力できなくなるおそれがあります。先に [docs/recovery.md](docs/recovery.md)(戻し方)を読んでください。Microsoft IME が日本語の言語リストにないと、登録は止まります。
 
 上の「辞書を作る」で `build/` に辞書を作ってから、PowerShell で実行します。
 
