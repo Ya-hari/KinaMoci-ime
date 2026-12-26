@@ -1,5 +1,27 @@
 # Changelog
 
+## [1.0.0](https://github.com/Ya-hari/KinaMoci-ime/compare/v0.7.0...v1.0.0) (2026-12-26)
+
+
+### 追加
+
+* 候補の窓の半透明となめらかな動き、句読点の形の設定を付ける ([#331](https://github.com/Ya-hari/KinaMoci-ime/issues/331)) ([856ffa9](https://github.com/Ya-hari/KinaMoci-ime/commit/856ffa9a8d1a5f44ceb09ec33cbf861de6baea63))
+
+
+### 修正
+
+* インストーラーの説明を 1.0.0 に合わせ、プライバシーポリシーのリンクを足す ([#334](https://github.com/Ya-hari/KinaMoci-ime/issues/334)) ([4bd4d7c](https://github.com/Ya-hari/KinaMoci-ime/commit/4bd4d7c1a625ad8d863366942fe568d1f6b82880))
+* 文と関係のない予測を出さない ([#340](https://github.com/Ya-hari/KinaMoci-ime/issues/340)) ([c870cc8](https://github.com/Ya-hari/KinaMoci-ime/commit/c870cc8ed5beebe27df89ac96c9812f18e715298))
+* 更新したとき、使っていない前の版のフォルダを消す ([#335](https://github.com/Ya-hari/KinaMoci-ime/issues/335)) ([d5432f6](https://github.com/Ya-hari/KinaMoci-ime/commit/d5432f60c41d50cfb450e4b135d2c544c7e3a2a1))
+* 更新のあと、開いたままのアプリのメニューからも、今の版の設定画面を開く ([#339](https://github.com/Ya-hari/KinaMoci-ime/issues/339)) ([61ca307](https://github.com/Ya-hari/KinaMoci-ime/commit/61ca30729ec8e5120bc154214a9d4726ce9e9da8))
+* 設定画面から、効かない項目を消し、起動時の入力モードとスペースを選べるようにする ([#330](https://github.com/Ya-hari/KinaMoci-ime/issues/330)) ([484b3bc](https://github.com/Ya-hari/KinaMoci-ime/commit/484b3bca42c53239b39eff3aaa3f4b31ad439381))
+* 音声入力の読み込みを軽くし、文字にしている間に押したら続けて聞く ([#333](https://github.com/Ya-hari/KinaMoci-ime/issues/333)) ([3d2cdb6](https://github.com/Ya-hari/KinaMoci-ime/commit/3d2cdb667afcbf9666cd424c484522320cda2157))
+
+
+### 文書
+
+* 1.0.0 に合わせて、README・ROADMAP・注意書きを直す ([#341](https://github.com/Ya-hari/KinaMoci-ime/issues/341)) ([a4a05e0](https://github.com/Ya-hari/KinaMoci-ime/commit/a4a05e088bada90b7e25d95fdd17a1d4effb0884))
+
 ## [0.7.0](https://github.com/Ya-hari/KinaMoci-ime/compare/v0.6.1...v0.7.0) (2026-12-26)
 
 
