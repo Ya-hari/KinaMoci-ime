@@ -216,6 +216,44 @@ function Remove-OldVersions([string]$installRoot, [string]$current, [string]$pre
     return $result
 }
 
+# 残した古い版のフォルダの設定画面を、新しい版($current)のものに置き換える。
+# 開いたままのアプリのメニューは、読み込んだままの古い DLL の隣の設定画面を開く。新しい設定画面は、登録されている版でなければ、
+# 登録されている版の設定画面を開く(crates/kinamoci-settings/src/installed.rs)。
+# 使用中のプログラムは、上書きできないが、名前は変えられる。名前を変えたものは、フォルダごと、次からの更新で消える。
+# 戻り値: Updated(置き換えた数)・Failed(できなかった数。元のまま残す)
+function Update-OldSettings([string]$installRoot, [string]$current) {
+    $result = [pscustomobject]@{ Updated = 0; Failed = 0 }
+    $name = 'kinamoci-settings.exe'
+    $new = Join-Path $current $name
+    if (-not (Test-Path -LiteralPath $new)) { return $result }
+    foreach ($d in @(Get-ChildItem -LiteralPath $installRoot -Directory -Force)) {
+        if ($d.Name -cnotmatch '^[0-9a-f]{12}$' -or $d.FullName -eq $current -or ($d.Attributes -band [IO.FileAttributes]::ReparsePoint)) { continue }
+        $exe = Join-Path $d.FullName $name
+        if (-not (Test-Path -LiteralPath $exe)) { continue }
+        # 前の置き換えの分が、まだ開いたままのこともあるので、毎回、別の名前にする
+        $aside = "$exe.$([guid]::NewGuid().ToString('N').Substring(0, 8)).old"
+        $moved = $false
+        try {
+            if ((Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash -eq (Get-FileHash -LiteralPath $new -Algorithm SHA256).Hash) { continue }
+            # 先に写しを作る(途中で失敗しても、設定画面がなくならないように)
+            Copy-Item -LiteralPath $new -Destination "$exe.tmp" -Force -ErrorAction Stop
+            Move-Item -LiteralPath $exe -Destination $aside -ErrorAction Stop
+            $moved = $true
+            Move-Item -LiteralPath "$exe.tmp" -Destination $exe -ErrorAction Stop
+            $result.Updated++
+            Write-Host "古い版の設定画面を、新しいものに置き換えました: $exe"
+            # 開いたままなら消せない。そのまま残す
+            Remove-Item -LiteralPath $aside -Force -ErrorAction SilentlyContinue
+        } catch {
+            $result.Failed++
+            Write-Host "古い版の設定画面を、置き換えられませんでした: $exe $_" -ForegroundColor Yellow
+            if ($moved -and -not (Test-Path -LiteralPath $exe)) { Move-Item -LiteralPath $aside -Destination $exe -ErrorAction SilentlyContinue }
+            Remove-Item -LiteralPath "$exe.tmp" -Force -ErrorAction SilentlyContinue
+        }
+    }
+    return $result
+}
+
 # インストール先のフォルダを消す(管理者で呼ぶ)。使用中で消せなかったフォルダの一覧を返す。
 # 全員用の緊急停止のファイル(disable)などが直下に残っていれば、インストール先そのものは残す。
 function Remove-InstallFiles([string]$installRoot = (Get-InstallRoot)) {
