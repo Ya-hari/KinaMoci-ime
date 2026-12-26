@@ -1,5 +1,6 @@
 import { useEffect, useReducer } from 'react'
 import { ActionButton } from '../components/Button'
+import { Footer } from '../components/Footer'
 import { Header } from '../components/Header'
 import type { Step } from '../typing/align'
 import { saveResult } from '../typing/result'
@@ -136,6 +137,7 @@ export function Typing() {
           <span className={styles.promise}>打った記録は、送ると決めるまでこのブラウザの外に出ません。</span>
         </div>
       </main>
+      <Footer />
     </>
   )
 }

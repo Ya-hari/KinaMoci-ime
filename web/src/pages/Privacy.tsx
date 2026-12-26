@@ -1,4 +1,5 @@
 import policy from 'virtual:privacy'
+import { Footer } from '../components/Footer'
 import { Header } from '../components/Header'
 import prose from '../components/Prose.module.css'
 import { Reveal } from '../components/Reveal'
@@ -22,6 +23,7 @@ export function Privacy() {
           </Reveal>
         ))}
       </main>
+      <Footer />
     </>
   )
 }

@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import { ActionButton, LinkButton } from '../components/Button'
+import { Footer } from '../components/Footer'
 import { Header } from '../components/Header'
 import { Consent } from '../components/Consent'
 import { Reveal } from '../components/Reveal'
@@ -74,6 +75,7 @@ export function TypingResult() {
           送った記録の取り消しは、<a href="/typing/withdraw">こちら</a>から。
         </p>
       </main>
+      <Footer />
     </>
   )
 }
