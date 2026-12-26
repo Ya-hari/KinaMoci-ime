@@ -45,7 +45,7 @@ use windows::core::{
 use kinamoci_core::app_modes;
 use kinamoci_ipc::ime::{Candidates, CandidatesKind, ReviewSuggestion, WindowLook};
 
-use crate::backend::{self, Backend, Corrected};
+use crate::backend::{self, Asked, Backend, Corrected};
 use crate::candidate_layout::{self, Rect, Style};
 use crate::candidate_window::CandidateWindow;
 use crate::com::{KeepLoaded, call, guarded};
@@ -53,6 +53,7 @@ use crate::context_state::keyboard_disabled;
 use crate::display_attribute;
 use crate::guids::{
     GUID_DISPLAY_ATTRIBUTE_CONVERTED, GUID_DISPLAY_ATTRIBUTE_INPUT, GUID_DISPLAY_ATTRIBUTE_TARGET,
+    GUID_KEY_VOICE,
 };
 use crate::input_mode;
 use crate::input_scope;
@@ -735,6 +736,10 @@ pub struct TextService {
     published_mode: Cell<Option<Mode>>,
     /// サーバーに最初のモードを聞いている途中(捨てると、答えを受け取らない)
     mode_query: RefCell<Option<ModeQuery>>,
+    /// 音声入力を始めるキーとして、予約してある Ctrl+Alt つきのキーの番号
+    voice_reserved: Cell<Option<u8>>,
+    /// 最後に予約を決めたときの、サーバーの答え(まだ決めていなければ `None`)。打つたびに決め直さないため
+    voice_decided: Cell<Option<Option<u8>>>,
     /// 入力中の間の、学習しない場所か(入力を始めるときに調べ、入力中は使い回す)
     learning_off: Cell<Option<bool>>,
     /// 入力欄の性質を読めなかったことを、ログに書いたか(打つたびに書かない)
@@ -793,6 +798,8 @@ impl TextService {
             indicator: RefCell::new(None),
             published_mode: Cell::new(None),
             mode_query: RefCell::new(None),
+            voice_reserved: Cell::new(None),
+            voice_decided: Cell::new(None),
             learning_off: Cell::new(None),
             scope_error_logged: Cell::new(false),
             relocate: RefCell::new(None),
@@ -1025,6 +1032,10 @@ impl ITfTextInputProcessor_Impl for TextService_Impl {
                 && let Ok(keystroke) = thread_mgr.cast::<ITfKeystrokeMgr>()
             {
                 preserved_keys::unpreserve(&keystroke);
+                self.voice_decided.set(None);
+                if let Some(vk) = self.voice_reserved.take() {
+                    preserved_keys::unpreserve_voice(&keystroke, vk);
+                }
                 let _ = call!(keystroke.UnadviseKeyEventSink(client_id));
             }
             if let Ok(mut composition) = self.composition.try_borrow_mut() {
@@ -1102,6 +1113,10 @@ impl ITfKeyEventSink_Impl for TextService_Impl {
             if !fforeground.as_bool() && composing {
                 self.reset();
             }
+            // 設定画面で始めるキーを変えて、戻ってきたことがある
+            if fforeground.as_bool() && self.is_active() {
+                self.ask_mode();
+            }
             Ok(())
         })
     }
@@ -1178,6 +1193,9 @@ impl ITfKeyEventSink_Impl for TextService_Impl {
         guarded("OnPreservedKey", || {
             // SAFETY: TSF が渡す GUID のポインタ。null なら `None`
             let guid = unsafe { rguid.as_ref() };
+            if guid == Some(&GUID_KEY_VOICE) {
+                return self.voice_key(pic);
+            }
             let Some(action) = guid.and_then(preserved_keys::action) else {
                 return Ok(BOOL::from(false));
             };
@@ -1196,6 +1214,26 @@ impl ITfKeyEventSink_Impl for TextService_Impl {
 }
 
 impl TextService_Impl {
+    /// 予約した、音声入力を始めるキー。ふつうのキーと同じ道(`OnTestKeyDown`・`OnKeyDown`)で処理する。
+    fn voice_key(&self, pic: Ref<ITfContext>) -> Result<BOOL> {
+        let Some(vk) = self.voice_reserved.get().filter(|_| self.is_active()) else {
+            return Ok(BOOL::from(false));
+        };
+        // 文字を打つ所がなければ、始めない
+        if pic.as_ref().is_none_or(keyboard_disabled) {
+            return Ok(BOOL::from(false));
+        }
+        self.stop_review();
+        let event = keys::ctrl_alt_event(vk);
+        let eaten = self
+            .with_state(|s| s.backend.test_key(&event))
+            .unwrap_or(false);
+        if !eaten {
+            return Ok(BOOL::from(false));
+        }
+        self.handle_key(pic, &event)
+    }
+
     /// キーを処理して、画面に反映する。受け取ったら `true`。
     fn handle_key(&self, pic: Ref<ITfContext>, event: &KeyEvent) -> Result<BOOL> {
         self.handle_with(pic, event, |b| Some(b.send_key(event)))
@@ -1721,7 +1759,7 @@ impl TextService_Impl {
         let app = app_modes::exe_app_id(&exe_name());
         let query = mode_query::start(
             move || backend::ask_initial_mode(PipeConnector, table, Some(app)),
-            move |mode| service.adopt_mode(mode),
+            move |asked| service.adopt(asked),
         );
         self.set_mode_query(query);
     }
@@ -1736,11 +1774,50 @@ impl TextService_Impl {
         drop(old);
     }
 
-    fn adopt_mode(&self, mode: Mode) {
+    fn adopt(&self, asked: Asked) {
         if self.is_active() {
-            self.with_state(|s| s.backend.adopt_initial_mode(mode));
+            self.with_state(|s| {
+                s.backend.adopt_initial_mode(asked.mode);
+                s.backend.set_voice_vk(asked.voice_vk);
+            });
+            // 同じキーでも、キーボードの配列が変わっていることがある
+            self.voice_decided.set(None);
             self.show_mode();
         }
+    }
+
+    /// 音声入力を始める Ctrl+Alt つきのキーを、サーバーから聞いたとおりに予約し直す。変わらなければ、何もしない。
+    /// Ctrl+Alt で文字を打つ配列(AltGr)では、文字を打つほうを先にして、予約しない。
+    fn reserve_voice_key(&self) {
+        let Some((thread_mgr, client_id, vk)) = self
+            .with_state(|s| {
+                let vk = s.backend.voice_vk();
+                s.thread_mgr.clone().map(|t| (t, s.client_id, vk))
+            })
+            .flatten()
+        else {
+            return;
+        };
+        if self.voice_decided.replace(Some(vk)) == Some(vk) {
+            return;
+        }
+        // 設定画面では、始めるキーを押して決めるので、押されたキーを取らない
+        let wanted = vk.filter(|vk| {
+            !exe_name().eq_ignore_ascii_case("kinamoci-settings.exe")
+                && !keys::ctrl_alt_types_text(*vk)
+        });
+        let reserved = self.voice_reserved.get();
+        if wanted == reserved {
+            return;
+        }
+        let Ok(keystroke) = thread_mgr.cast::<ITfKeystrokeMgr>() else {
+            return;
+        };
+        if let Some(old) = reserved {
+            preserved_keys::unpreserve_voice(&keystroke, old);
+        }
+        let new = wanted.filter(|vk| preserved_keys::preserve_voice(&keystroke, client_id, *vk));
+        self.voice_reserved.set(new);
     }
 
     fn add_indicator(&self, thread_mgr: &ITfThreadMgr) {
@@ -1776,6 +1853,7 @@ impl TextService_Impl {
 
     /// いまの入力モードを、タスクバーの表示と、Windows に反映する。
     fn show_mode(&self) {
+        self.reserve_voice_key();
         let mode = self.mode();
         self.publish_mode(mode);
         let button = self.indicator.try_borrow().ok().and_then(|b| b.clone());

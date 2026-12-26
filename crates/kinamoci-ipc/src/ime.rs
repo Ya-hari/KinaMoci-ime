@@ -79,6 +79,10 @@ pub struct Modifiers {
     /// テンキーの数字・記号
     #[serde(default)]
     pub keypad: bool,
+    /// Ctrl+Shift・Ctrl+Alt と一緒に押した、文字・数字・F1〜F12 のキーの番号(Windows の仮想キー番号)。
+    /// Ctrl を押すと `char` では区別できないので、呼び出すキーを見分けるために送る
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vk: Option<u8>,
 }
 
 /// `Hello` の引数。
@@ -108,6 +112,10 @@ pub struct CreateSessionResult {
     /// この Session の、最初の入力モード。省略されたら(古いサーバー)、分からない
     #[serde(default)]
     pub mode: Option<Mode>,
+    /// 音声入力がオンで、始めるキーが Ctrl+Alt つきのとき、その文字・数字・F1〜F12 のキーの番号(Windows の仮想キー番号)。
+    /// Alt つきのキーは、ふつうのキーとしては IME に届かないので、DLL が予約する
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub voice_ctrl_alt_vk: Option<u8>,
 }
 
 /// 候補の一覧の種類。
@@ -710,6 +718,7 @@ mod tests {
                 alt: false,
                 shift: false,
                 keypad: false,
+                vk: None,
             },
             no_learning: false,
         };

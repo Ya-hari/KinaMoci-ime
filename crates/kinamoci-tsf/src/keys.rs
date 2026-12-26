@@ -1,8 +1,10 @@
 //! Windows の仮想キーコードを、`kinamoci_core::session` の [`KeyEvent`] に直す。
 
 use kinamoci_core::session::{Key, KeyEvent, Modifiers};
+use kinamoci_ipc::settings::KeyCombo;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetKeyState, GetKeyboardLayout, GetKeyboardState, ToUnicodeEx,
+    GetKeyState, GetKeyboardLayout, GetKeyboardState, HKL, MAPVK_VK_TO_VSC, MapVirtualKeyExW,
+    ToUnicodeEx,
 };
 
 /// 仮想キーコード(と、キーボードのスキャンコード)から、キーの種類を決める。
@@ -86,6 +88,7 @@ pub fn modifiers() -> Modifiers {
         alt: down(0x12),
         shift: down(0x10),
         keypad: false,
+        vk: None,
     }
 }
 
@@ -97,11 +100,63 @@ fn is_keypad(vk: u32) -> bool {
 /// このキーの、IME への入力。`None` なら、IME は何もしない。
 pub fn to_event(vk: u32, scancode: u32) -> Option<KeyEvent> {
     let key = to_key(vk, scancode)?;
+    let modifiers = modifiers();
     let modifiers = Modifiers {
         keypad: is_keypad(vk),
-        ..modifiers()
+        vk: combo_vk(vk, key, modifiers),
+        ..modifiers
     };
     with_modifiers(key, modifiers)
+}
+
+/// Ctrl+Shift・Ctrl+Alt と一緒に押した、文字・数字・F1〜F12 のキーの番号。音声入力を呼び出すキーのことがある。
+/// Ctrl+Alt で文字を打つ配列(AltGr。ドイツ語の `@` など)では、文字を打つほうを先にする。
+fn combo_vk(vk: u32, key: Key, modifiers: Modifiers) -> Option<u8> {
+    let types_text = matches!(key, Key::Char(c) if !c.is_control());
+    u8::try_from(vk).ok().filter(|vk| {
+        modifiers.ctrl
+            && modifiers.alt != modifiers.shift
+            && !(modifiers.alt && types_text)
+            && KeyCombo::allows(*vk)
+    })
+}
+
+/// 予約した Ctrl+Alt つきのキー(音声入力を始めるキー)が押されたときの、IME への入力。
+pub fn ctrl_alt_event(vk: u8) -> KeyEvent {
+    let modifiers = Modifiers {
+        ctrl: true,
+        alt: true,
+        vk: Some(vk),
+        ..Modifiers::default()
+    };
+    KeyEvent::with(Key::Other, modifiers)
+}
+
+/// いまの配列で、Ctrl+Alt(AltGr)と一緒に押すと、文字が出るキーか(アクセント記号のような、次の文字と合わさるものも)。
+pub fn ctrl_alt_types_text(vk: u8) -> bool {
+    // SAFETY: 引数 0 は「呼び出したスレッド」の意味。ポインターは使わない
+    let layout = unsafe { GetKeyboardLayout(0) };
+    types_text_in(vk, layout)
+}
+
+fn types_text_in(vk: u8, layout: HKL) -> bool {
+    let vk = u32::from(vk);
+    let mut state = [0u8; 256];
+    // 左の Ctrl と、右の Alt(AltGr)
+    for held in [0x11, 0xA2, 0x12, 0xA5] {
+        state[held] = 0x80;
+    }
+    let mut buffer = [0u16; 8];
+    // SAFETY: 数値と、配列の番号を渡すだけ
+    let scancode = unsafe { MapVirtualKeyExW(vk, MAPVK_VK_TO_VSC, Some(layout)) };
+    // SAFETY: `state` と `buffer` は有効な領域。フラグの 0x4 は、キーボードの状態を変えない指定
+    let n = unsafe { ToUnicodeEx(vk, scancode, &state, &mut buffer, 0x4, Some(layout)) };
+    is_text(n, buffer[0])
+}
+
+/// `ToUnicodeEx` の答え(個数と、最初の文字)が、文字か。負の数は、次の文字と合わさるアクセント記号。
+fn is_text(count: i32, first: u16) -> bool {
+    count < 0 || (count > 0 && first >= 0x20)
 }
 
 /// Alt・Ctrl+Shift つきの変換・無変換には、まだ動きがないので、IME は何もしない(アプリに渡す)。
@@ -177,6 +232,7 @@ mod tests {
             alt,
             shift,
             keypad: false,
+            vk: None,
         };
         for key in [Key::Henkan, Key::Muhenkan] {
             assert!(with_modifiers(key, with(false, false, false)).is_some());
@@ -187,6 +243,67 @@ mod tests {
             assert!(with_modifiers(key, with(false, true, false)).is_none());
         }
         assert!(with_modifiers(Key::Space, with(true, false, false)).is_some());
+    }
+
+    #[test]
+    fn combinations_carry_the_key_number() {
+        let with = |ctrl, alt, shift| Modifiers {
+            ctrl,
+            alt,
+            shift,
+            ..Modifiers::default()
+        };
+        let (h, other) = (0x48, Key::Other);
+        assert_eq!(combo_vk(h, other, with(true, true, false)), Some(b'H'));
+        // Ctrl+Shift では、文字は制御文字になる
+        let control = Key::Char('\u{8}');
+        assert_eq!(combo_vk(h, control, with(true, false, true)), Some(b'H'));
+        assert_eq!(combo_vk(0x74, other, with(true, true, false)), Some(0x74));
+        for m in [
+            with(false, true, false),
+            with(false, false, true),
+            with(true, false, false),
+            with(true, true, true),
+        ] {
+            assert_eq!(combo_vk(h, other, m), None, "{m:?}");
+        }
+        // 矢印と Enter。Ctrl+Alt で文字を打つ配列
+        for vk in [0x25, 0x0D] {
+            assert_eq!(combo_vk(vk, other, with(true, true, false)), None);
+        }
+        assert_eq!(
+            combo_vk(0x51, Key::Char('@'), with(true, true, false)),
+            None
+        );
+    }
+
+    #[test]
+    fn the_reserved_key_is_the_same_as_the_ordinary_one() {
+        let event = ctrl_alt_event(b'H');
+        let m = event.modifiers;
+        assert_eq!((m.ctrl, m.alt, m.shift), (true, true, false));
+        assert_eq!(m.vk, Some(b'H'));
+        assert_eq!(
+            combo_vk(
+                0x48,
+                event.key,
+                Modifiers {
+                    vk: None,
+                    ..event.modifiers
+                }
+            ),
+            m.vk
+        );
+    }
+
+    #[test]
+    fn characters_and_accents_are_text_but_control_codes_are_not() {
+        // AltGr+Q の `@`(ドイツ語など)、アクセント記号
+        assert!(is_text(1, u16::from(b'@')));
+        assert!(is_text(-1, 0xB4));
+        // 何も出ない(日本語など)、制御文字
+        assert!(!is_text(0, 0));
+        assert!(!is_text(1, 0x08));
     }
 
     #[test]

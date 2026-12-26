@@ -121,6 +121,8 @@ pub struct Backend<C: Connector> {
     user_toggled: bool,
     /// この `Activate` の間に、サーバーから最初のモードを聞いたか。聞くまでの `mode` は、組み込みの一覧によるもの
     mode_synced: bool,
+    /// 音声入力を始める Ctrl+Alt つきのキーの番号(最後にサーバーから聞いたもの)。DLL が予約する
+    voice_vk: Option<u8>,
     /// 候補ウィンドウに出す内容(サーバーで変換中のときだけ)
     candidates: Option<ime::Candidates>,
     /// 利用者に出す知らせ(`take_message` で 1 度だけ受け取る)
@@ -199,6 +201,7 @@ impl<C: Connector> Backend<C> {
             mode: Mode::default(),
             user_toggled: false,
             mode_synced: false,
+            voice_vk: None,
             candidates: None,
             message: None,
             no_learning: false,
@@ -329,6 +332,15 @@ impl<C: Connector> Backend<C> {
         self.mode_synced = true;
     }
 
+    /// 音声入力を始める Ctrl+Alt つきのキーの番号。なければ `None`。
+    pub fn voice_vk(&self) -> Option<u8> {
+        self.voice_vk
+    }
+
+    pub fn set_voice_vk(&mut self, vk: Option<u8>) {
+        self.voice_vk = vk;
+    }
+
     /// このキーを、IME が受け取るか。状態は変えない(つなぎ直しは、することがある)。
     ///
     /// 入力中でなく、入力を始めるキーでもないときは、サーバーに聞かない(打鍵のたびの通信を、避ける)。
@@ -348,7 +360,7 @@ impl<C: Connector> Backend<C> {
                 self.ensure_connected();
             }
             // 入力中でなければ、`local` は、何もない状態。サーバーも同じ決まりなので、ここで答えられる。
-            // 割り当てを変えられるキー(変換・無変換・Ctrl+Space)だけは、設定がサーバーにあるので、いつも聞く
+            // 割り当てを変えられるキー(変換・無変換・Ctrl+Space)と、音声入力を呼び出すことがあるキーだけは、設定がサーバーにあるので、いつも聞く
             let ask = event.is_assignable() || may_call_voice(event);
             if !ask && !self.local.test_key(event) {
                 return false;
@@ -361,7 +373,8 @@ impl<C: Connector> Backend<C> {
         }
         let Some(remote) = self.remote.as_mut() else {
             // 音声入力は、サーバーがないと使えない(アプリに渡す)
-            return !may_call_voice(event) && self.local.test_key(event);
+            let voice_only = matches!(event.key, Key::Henkan | Key::Muhenkan);
+            return !(voice_only && may_call_voice(event)) && self.local.test_key(event);
         };
         if self.resync.is_some() {
             // 次の `send_key` で、画面の文字を確定して、そろえる
@@ -852,6 +865,7 @@ impl<C: Connector> Backend<C> {
     fn renew_session(&mut self) -> Result<(), ClientError> {
         let remote = self.remote.as_mut().expect("つながっているときだけ呼ぶ");
         let info = remote.client.create_session_info()?;
+        self.voice_vk = info.voice_ctrl_alt_vk;
         let server_mode = match info.mode {
             Some(ime::Mode::Direct) => Some(Mode::Direct),
             Some(ime::Mode::Hiragana) => Some(Mode::Hiragana),
@@ -1154,6 +1168,7 @@ impl<C: Connector> Backend<C> {
         }
         let info = client.create_session_info().map_err(failed)?;
         let session = info.session;
+        self.voice_vk = info.voice_ctrl_alt_vk;
         let server_mode = match info.mode {
             Some(ime::Mode::Direct) => Some(Mode::Direct),
             Some(ime::Mode::Hiragana) => Some(Mode::Hiragana),
@@ -1174,17 +1189,28 @@ impl<C: Connector> Backend<C> {
     }
 }
 
-/// サーバーに、このアプリの最初のモードを聞くだけ(別のスレッドで使う。接続は、残さない)。
+/// サーバーに聞いた、使い始めの設定。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Asked {
+    pub mode: Mode,
+    /// 音声入力を始める Ctrl+Alt つきのキーの番号
+    pub voice_vk: Option<u8>,
+}
+
+/// サーバーに、このアプリの最初のモードと、予約するキーを聞くだけ(別のスレッドで使う。接続は、残さない)。
 ///
 /// つなげなければ `None`。失敗に数えず、サーバーも起動しない(最初のキーのときに、いつもの決まりで、つなぐ)。
 pub fn ask_initial_mode<C: Connector>(
     connector: C,
     table: Arc<RomajiTable>,
     app: Option<String>,
-) -> Option<Mode> {
+) -> Option<Asked> {
     let mut backend = Backend::new(connector, table, app);
     match backend.try_connect() {
-        Ok(_remote) => Some(backend.mode),
+        Ok(_remote) => Some(Asked {
+            mode: backend.mode,
+            voice_vk: backend.voice_vk,
+        }),
         Err(failure) => {
             backend.connector.log(&format!(
                 "cannot ask the server for the mode: {}",
@@ -1213,11 +1239,12 @@ fn starts_input(event: &KeyEvent) -> bool {
     }
 }
 
-/// 音声入力を呼び出すことがあるキー(Ctrl+変換・Ctrl+無変換)。本当に呼び出すかは、設定を持つサーバーが決める。
+/// 音声入力を呼び出すことがあるキー(Ctrl+変換・Ctrl+無変換と、Ctrl+Shift・Ctrl+Alt つきの文字・数字・F1〜F12)。本当に呼び出すかは、設定を持つサーバーが決める。
 /// Ctrl+Space も選べるが、割り当てを変えられるキーなので、もともと聞いている。
 fn may_call_voice(event: &KeyEvent) -> bool {
     let m = event.modifiers;
-    matches!(event.key, Key::Henkan | Key::Muhenkan) && m.ctrl && !m.alt && !m.shift
+    m.vk.is_some()
+        || (matches!(event.key, Key::Henkan | Key::Muhenkan) && m.ctrl && !m.alt && !m.shift)
 }
 
 fn committed(text: String) -> Output {
@@ -1263,12 +1290,14 @@ fn to_ipc_mods(event: &KeyEvent) -> ime::Modifiers {
         alt,
         shift,
         keypad,
+        vk,
     } = event.modifiers;
     ime::Modifiers {
         ctrl,
         alt,
         shift,
         keypad,
+        vk,
     }
 }
 

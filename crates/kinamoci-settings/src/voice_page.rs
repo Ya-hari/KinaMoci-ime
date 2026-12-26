@@ -8,6 +8,7 @@
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 use std::sync::mpsc::Sender;
+use std::time::Duration;
 
 use futures::StreamExt as _;
 use gpui_kit::component::{h_flex, v_flex};
@@ -19,6 +20,7 @@ use crate::controls::{self, Click};
 use crate::download::{self, State, Step};
 use crate::theme;
 use crate::voice::{self, Meter, Mic, Problem, Sound};
+use crate::voice_key::{self, Pressed};
 use crate::window::{group, note, row};
 use crate::worker::Command;
 
@@ -27,12 +29,24 @@ const METER_LIMIT: u32 = 600;
 const METER_WIDTH: f32 = 180.;
 const NAME: &str = "音声入力";
 
-const KEYS: [(&str, VoiceKey); 4] = [
-    ("Ctrl+変換", VoiceKey::CtrlHenkan),
-    ("Ctrl+無変換", VoiceKey::CtrlMuhenkan),
-    ("Ctrl+Space", VoiceKey::CtrlSpace),
-    ("なし", VoiceKey::None),
+/// 押しても、設定画面には届かないキー(変換・無変換)と、もとからあるキー。ボタンで選ぶ。
+const KEYS: [(&str, &str, VoiceKey); 3] = [
+    ("voice-key-henkan", "Ctrl+変換", VoiceKey::CtrlHenkan),
+    ("voice-key-muhenkan", "Ctrl+無変換", VoiceKey::CtrlMuhenkan),
+    ("voice-key-space", "Ctrl+Space", VoiceKey::CtrlSpace),
 ];
+
+/// 決まったことを出しておく時間
+const CHOSEN_SHOWN: Duration = Duration::from_secs(3);
+
+/// 始めるキーを、押して決めているところ。
+#[derive(Default)]
+struct Choosing {
+    /// いま押している修飾キー
+    held: Vec<&'static str>,
+    /// 使えなかったキーと、そのわけ。次に押し始めるまで出す
+    refused: Option<(Vec<String>, &'static str)>,
+}
 
 /// 音の大きさを見せているところ。
 struct Listening {
@@ -58,6 +72,14 @@ pub struct VoicePage {
     /// 何番目の測り始めか(止めたあとに届いた、前の知らせを捨てるため)
     meter_number: u64,
     mic_problem: Option<Problem>,
+    /// 始めるキーを、押して決めているところ
+    choosing: Option<Choosing>,
+    /// 決まったばかりか(「決めました」を出す)
+    key_chosen: bool,
+    /// 何回目に決めたか(前に決めたときの時間切れで、新しい知らせを消さないため)
+    chosen_number: u64,
+    /// 決めている間、キーを受け取る
+    focus: FocusHandle,
     /// このページを開いているか
     shown: bool,
     commands: Sender<Command>,
@@ -75,6 +97,11 @@ impl VoicePage {
             if window.is_window_active() && page.shown {
                 page.refresh(cx);
             }
+            // 窓が手前でない間に離したキーは、知らせが来ない
+            if let Some(choosing) = &mut page.choosing {
+                choosing.held.clear();
+                cx.notify();
+            }
         })
         .detach();
         let mut page = Self {
@@ -90,6 +117,10 @@ impl VoicePage {
             listening: None,
             meter_number: 0,
             mic_problem: None,
+            choosing: None,
+            key_chosen: false,
+            chosen_number: 0,
+            focus: cx.focus_handle(),
             shown: false,
             commands,
         };
@@ -107,6 +138,8 @@ impl VoicePage {
     pub fn leave(&mut self) {
         self.shown = false;
         self.confirm_remove = false;
+        self.choosing = None;
+        self.key_chosen = false;
         self.listening = None;
     }
 
@@ -416,28 +449,221 @@ impl VoicePage {
         }
     }
 
-    fn way_rows(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let items = KEYS
-            .iter()
-            .map(|&(label, key)| {
-                let on = Self::tap(cx, true, move |page, cx| {
-                    page.voice.key = key;
-                    page.save(cx);
-                });
-                (label, on)
-            })
-            .collect();
-        let current = KEYS
-            .iter()
-            .position(|(_, key)| *key == self.voice.key)
-            .unwrap_or(0);
-        vec![
-            group("話し方"),
-            row(
-                "始めるキー",
-                "もう一度押すと終わる。Enter で確定、Esc で取り消し",
-                controls::segmented("voice-key", items, current),
+    /// 始めるキーを決めて、保存する。決まったことを、しばらく出す。
+    fn set_key(&mut self, key: VoiceKey, cx: &mut Context<Self>) {
+        self.choosing = None;
+        self.voice.key = key;
+        self.key_chosen = true;
+        self.chosen_number += 1;
+        let number = self.chosen_number;
+        cx.spawn(async move |page, cx| {
+            cx.background_executor().timer(CHOSEN_SHOWN).await;
+            let _ = page.update(cx, |page, cx| {
+                if page.chosen_number == number {
+                    page.key_chosen = false;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+        self.save(cx);
+    }
+
+    /// キーを決めている間に、押している修飾キーが変わった。
+    fn modifiers_changed(&mut self, event: &ModifiersChangedEvent, cx: &mut Context<Self>) {
+        let Some(choosing) = &mut self.choosing else {
+            return;
+        };
+        let m = event.modifiers;
+        let held = voice_key::held(m.control, m.alt, m.shift, m.platform);
+        // 押し始めたら、前のわけを消す(離している間は、読めるように残す)
+        if held.len() > choosing.held.len() {
+            choosing.refused = None;
+        }
+        choosing.held = held;
+        cx.notify();
+    }
+
+    /// キーを決めている間に、押されたキー。Esc は、やめる。
+    fn key_pressed(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
+        let Some(choosing) = &mut self.choosing else {
+            return;
+        };
+        cx.stop_propagation();
+        let m = event.keystroke.modifiers;
+        let digit = voice_key::held_digit().map(String::from);
+        let pressed = Pressed {
+            key: digit.as_deref().unwrap_or(&event.keystroke.key),
+            ctrl: m.control,
+            alt: m.alt,
+            // Shift と数字では、GPUI が Shift を記号に含めて、外してしまう
+            shift: m.shift
+                || digit
+                    .as_deref()
+                    .is_some_and(|digit| digit != event.keystroke.key),
+            win: m.platform,
+            types_text: m.control && m.alt && event.keystroke.key_char.is_some(),
+        };
+        if pressed.key == "escape" && !pressed.ctrl && !pressed.alt && !pressed.shift {
+            self.choosing = None;
+        } else {
+            match voice_key::choose(pressed) {
+                Ok(key) => return self.set_key(key, cx),
+                Err(why) => choosing.refused = Some((voice_key::names(pressed), why)),
+            }
+        }
+        cx.notify();
+    }
+
+    /// 「変更」を押したあとの枠。押しているキーを、その場で出す。
+    fn choosing_box(&self, choosing: &Choosing, cx: &mut Context<Self>) -> AnyElement {
+        let refused = choosing.refused.as_ref();
+        let pressed: AnyElement = if let Some((names, _)) = refused {
+            keycaps(names, false)
+        } else if choosing.held.is_empty() {
+            div()
+                .text_size(px(16.))
+                .text_color(theme::text_sub())
+                .child("キーを待っています…")
+                .into_any_element()
+        } else {
+            keycaps(&choosing.held, true)
+        };
+        let help = match refused {
+            Some((_, why)) => note(*why, theme::bad()),
+            None => note(
+                "Ctrl+Shift か Ctrl+Alt と、文字・数字・F1〜F12 を一緒に押す",
+                theme::text_sub(),
             ),
+        };
+        let current = match self.voice.key {
+            VoiceKey::None => "キーはなしのまま".to_owned(),
+            key => format!("{key} のまま"),
+        };
+        v_flex()
+            .w_full()
+            .gap(px(10.))
+            .p(px(12.))
+            .rounded(px(8.))
+            .border_2()
+            .border_color(theme::accent())
+            .bg(theme::field())
+            .child(
+                div()
+                    .text_size(px(14.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child("使いたいキーを押してください"),
+            )
+            .child(
+                h_flex()
+                    .w_full()
+                    .h(px(36.))
+                    .justify_center()
+                    .items_center()
+                    .child(pressed),
+            )
+            .child(help)
+            .child(note("次のキーは、ここから選べます", theme::text_sub()))
+            .child(h_flex().gap(px(8.)).children(KEYS.map(|(id, label, key)| {
+                controls::button(
+                    id,
+                    label,
+                    false,
+                    Self::tap(cx, true, move |page, cx| page.set_key(key, cx)),
+                )
+            })))
+            .child(
+                h_flex()
+                    .w_full()
+                    .justify_between()
+                    .items_center()
+                    .child(note(
+                        format!("Esc で取り消し(今の {current})"),
+                        theme::text_sub(),
+                    ))
+                    .child(controls::button(
+                        "voice-key-cancel",
+                        "やめる",
+                        false,
+                        Self::tap(cx, true, |page, cx| {
+                            page.choosing = None;
+                            cx.notify();
+                        }),
+                    )),
+            )
+            .into_any_element()
+    }
+
+    fn key_rows(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        if let Some(choosing) = &self.choosing {
+            return vec![self.choosing_box(choosing, cx)];
+        }
+        let change: Click = Box::new(cx.listener(|page, _, window, cx| {
+            page.choosing = Some(Choosing::default());
+            page.key_chosen = false;
+            page.focus.focus(window, cx);
+            cx.notify();
+        }));
+        let current = self.voice.key;
+        let default = VoiceKey::default();
+        let name = current.to_string();
+        let names: Vec<&str> = name.split('+').collect();
+        let buttons = h_flex()
+            .flex_none()
+            .items_center()
+            .gap(px(8.))
+            .child(if current == VoiceKey::None {
+                div().text_size(px(13.)).child(name).into_any_element()
+            } else {
+                keycaps(&names, false)
+            })
+            .child(controls::button(
+                "voice-key-change",
+                "変更",
+                false,
+                Some(change),
+            ))
+            .children((current != VoiceKey::None).then(|| {
+                controls::button(
+                    "voice-key-none",
+                    "なしにする",
+                    false,
+                    Self::tap(cx, true, |page, cx| page.set_key(VoiceKey::None, cx)),
+                )
+            }))
+            .children((current != default).then(|| {
+                controls::button(
+                    "voice-key-default",
+                    "既定に戻す",
+                    false,
+                    Self::tap(cx, true, move |page, cx| page.set_key(default, cx)),
+                )
+            }));
+        let mut rows = vec![row(
+            "始めるキー",
+            "もう一度押すと終わる。Enter で確定、Esc で取り消し",
+            buttons,
+        )];
+        if self.key_chosen {
+            let text = match current {
+                VoiceKey::None => "✓ 始めるキーをなしにしました".to_owned(),
+                key => format!("✓ {key} に決めました"),
+            };
+            rows.push(line(text, theme::ok()));
+        }
+        if let Some(clash) = voice_key::clash(current) {
+            rows.push(line(
+                format!("{clash}と同じキーです。文字を打つ所では、音声入力が先になります。"),
+                theme::text_sub(),
+            ));
+        }
+        rows
+    }
+
+    fn way_rows(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let mut rows = vec![group("話し方")];
+        rows.extend(self.key_rows(cx));
+        rows.extend([
             line(
                 "タスクバーの「あ」「A」の右クリックからも始められます。",
                 theme::text_sub(),
@@ -454,7 +680,8 @@ impl VoicePage {
                     }),
                 ),
             ),
-        ]
+        ]);
+        rows
     }
 
     fn mic_rows(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
@@ -529,7 +756,15 @@ impl Render for VoicePage {
         rows.extend(self.main_rows(cx));
         rows.extend(self.way_rows(cx));
         rows.extend(self.mic_rows(cx));
-        v_flex().w_full().gap(px(4.)).children(rows)
+        v_flex()
+            .w_full()
+            .gap(px(4.))
+            .track_focus(&self.focus)
+            .on_modifiers_changed(
+                cx.listener(|page, event, _, cx| page.modifiers_changed(event, cx)),
+            )
+            .capture_key_down(cx.listener(|page, event, _, cx| page.key_pressed(event, cx)))
+            .children(rows)
     }
 }
 
@@ -539,6 +774,31 @@ fn line(text: impl Into<SharedString>, color: Hsla) -> AnyElement {
         .px(px(10.))
         .child(note(text, color))
         .into_any_element()
+}
+
+/// キーの名前を、キーの形の枠で並べる。`more` なら、続きを待っている「…」を付ける。
+fn keycaps(names: &[impl AsRef<str>], more: bool) -> AnyElement {
+    let mut caps = h_flex().flex_none().items_center().gap(px(5.));
+    for (i, name) in names.iter().enumerate() {
+        if i > 0 {
+            caps = caps.child(note("+", theme::text_sub()));
+        }
+        caps = caps.child(
+            div()
+                .px(px(7.))
+                .py(px(2.))
+                .rounded(px(5.))
+                .border_1()
+                .border_color(theme::control_border())
+                .bg(theme::control_face())
+                .text_size(px(13.))
+                .child(name.as_ref().to_owned()),
+        );
+    }
+    if more {
+        caps = caps.child(note("+ …", theme::text_sub()));
+    }
+    caps.into_any_element()
 }
 
 fn meter_bar(level: f32) -> Div {

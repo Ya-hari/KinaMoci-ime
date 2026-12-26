@@ -106,7 +106,7 @@
 | `conversion.zenz` | 真偽。Space で変換したあと、少し遅れて zenz の補正を出す([ime.md](ime.md) の `Correct`)。`kinamoci-zenz`(サーバーの隣)とモデル(`zenz.gguf`。インストール先の `data` にあればそれを、なければ `%LOCALAPPDATA%\KinaMoci\zenz-model` を使う。サーバーの `--zenz-model` で変えられる)がなければ、オンでも何もしない。AVX2 などがない CPU でも動かさず、設定画面に理由を出す(この値は変えない)。設定画面では「変換」のページにある(`kinamoci-zenz` が入っている版だけ) | `true` |
 | `conversion.zenz_live` | 真偽。ライブ変換の途中で、手が 0.25 秒止まったときにも、zenz の補正を出す。`conversion.zenz` と `conversion.live` がオンのときだけ効く。オフにしても、Space のあとの補正は出る。設定画面では「変換」のページにある(`kinamoci-zenz` が入っている版だけ) | `true` |
 | `voice.enabled` | 真偽。実験的。音声入力([voice-input.md](voice-input.md))。`voice` の 4 つは、設定画面の「音声入力」のページで変えられる(音声入力のプログラムが入っている版だけ。ほかのページの保存では書き換えない) | `false` |
-| `voice.key` | `"ctrl_henkan"`・`"ctrl_muhenkan"`・`"ctrl_space"`(`keys.ctrl_space` より先)・`"none"`。音声入力を呼び出すキー | `"ctrl_henkan"` |
+| `voice.key` | `"ctrl+shift+"` か `"ctrl+alt+"` に、`a`〜`z`・`0`〜`9`・`f1`〜`f12` を続けたもの、`"ctrl_henkan"`・`"ctrl_muhenkan"`・`"ctrl_space"`(`keys.ctrl_space` より先)・`"none"`。音声入力を呼び出すキー | `"ctrl+alt+h"` |
 | `voice.clean` | 真偽。「えー」や言い直しを省く | `true` |
 | `voice.mic` | 文字列か `null`。マイクの id(`kinamoci-voice --list-mics` で出るもの)。`null` は Windows の既定 | `null` |
 

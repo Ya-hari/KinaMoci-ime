@@ -247,19 +247,128 @@ pub struct TypoRecord {
     pub enabled: bool,
 }
 
-/// 音声入力を呼び出すキー。
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+/// 音声入力を呼び出すキー。設定ファイルには `"ctrl+alt+h"` のような文字列で書く。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
 pub enum VoiceKey {
     /// Ctrl+変換
-    #[default]
     CtrlHenkan,
     /// Ctrl+無変換
     CtrlMuhenkan,
     /// Ctrl+Space(`keys.ctrl_space` より先)
     CtrlSpace,
+    /// Ctrl+Shift か Ctrl+Alt と、文字・数字・F1〜F12
+    Combo(KeyCombo),
     /// キーでは呼び出さない(タスクバーの右クリックだけ)
     None,
+}
+
+impl Default for VoiceKey {
+    fn default() -> VoiceKey {
+        VoiceKey::Combo(KeyCombo {
+            alt: true,
+            vk: b'H',
+        })
+    }
+}
+
+impl From<VoiceKey> for String {
+    fn from(key: VoiceKey) -> String {
+        match key {
+            VoiceKey::CtrlHenkan => "ctrl_henkan".into(),
+            VoiceKey::CtrlMuhenkan => "ctrl_muhenkan".into(),
+            VoiceKey::CtrlSpace => "ctrl_space".into(),
+            VoiceKey::Combo(combo) => combo.to_string().to_ascii_lowercase(),
+            VoiceKey::None => "none".into(),
+        }
+    }
+}
+
+impl TryFrom<String> for VoiceKey {
+    type Error = &'static str;
+
+    fn try_from(text: String) -> Result<VoiceKey, &'static str> {
+        Ok(match text.as_str() {
+            "ctrl_henkan" => VoiceKey::CtrlHenkan,
+            "ctrl_muhenkan" => VoiceKey::CtrlMuhenkan,
+            "ctrl_space" => VoiceKey::CtrlSpace,
+            "none" => VoiceKey::None,
+            _ => text
+                .strip_prefix("ctrl+shift+")
+                .map(|key| (false, key))
+                .or_else(|| text.strip_prefix("ctrl+alt+").map(|key| (true, key)))
+                .and_then(|(alt, key)| KeyCombo::new(alt, key))
+                .map(VoiceKey::Combo)
+                .ok_or("使えないキー")?,
+        })
+    }
+}
+
+/// 画面に出す名前。
+impl std::fmt::Display for VoiceKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            VoiceKey::CtrlHenkan => f.write_str("Ctrl+変換"),
+            VoiceKey::CtrlMuhenkan => f.write_str("Ctrl+無変換"),
+            VoiceKey::CtrlSpace => f.write_str("Ctrl+Space"),
+            VoiceKey::Combo(combo) => combo.fmt(f),
+            VoiceKey::None => f.write_str("なし"),
+        }
+    }
+}
+
+/// Ctrl+Shift か Ctrl+Alt と、文字・数字・F1〜F12 の組み合わせ。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct KeyCombo {
+    /// Ctrl+Alt。`false` なら Ctrl+Shift
+    alt: bool,
+    /// Windows の仮想キー番号
+    vk: u8,
+}
+
+/// F1 の仮想キー番号。
+const VK_F1: u8 = 0x70;
+
+impl KeyCombo {
+    /// `key` は `h`・`7`・`f5` のような名前(大文字でも同じ)。使えないキーなら `None`。
+    pub fn new(alt: bool, key: &str) -> Option<KeyCombo> {
+        let vk = match *key.as_bytes() {
+            [c] if c.is_ascii_alphanumeric() => c.to_ascii_uppercase(),
+            [b'f' | b'F', b'1'..=b'9', ..] => {
+                let number: u8 = key[1..].parse().ok()?;
+                (number <= 12).then(|| VK_F1 + number - 1)?
+            }
+            _ => return None,
+        };
+        Some(KeyCombo { alt, vk })
+    }
+
+    /// 組み合わせに使えるキーの番号か(文字・数字・F1〜F12)。
+    pub fn allows(vk: u8) -> bool {
+        vk.is_ascii_digit() || vk.is_ascii_uppercase() || (VK_F1..VK_F1 + 12).contains(&vk)
+    }
+
+    /// Ctrl+Alt の組み合わせなら、一緒に押すキーの番号。
+    pub fn ctrl_alt_vk(self) -> Option<u8> {
+        self.alt.then_some(self.vk)
+    }
+
+    /// 押されたキーと同じか。Ctrl は、押されているものとする。
+    pub fn matches(self, alt: bool, shift: bool, vk: u8) -> bool {
+        self.vk == vk && self.alt == alt && self.alt != shift
+    }
+}
+
+impl std::fmt::Display for KeyCombo {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(if self.alt { "Ctrl+Alt+" } else { "Ctrl+Shift+" })?;
+        // F1〜F12 の番号は、小文字の英字(p〜z など)と重なるので、先に見る
+        if self.vk >= VK_F1 {
+            write!(f, "F{}", self.vk - VK_F1 + 1)
+        } else {
+            write!(f, "{}", char::from(self.vk))
+        }
+    }
 }
 
 /// 音声入力(実験的。モデルのファイルがあるときだけ動く)。
@@ -718,7 +827,7 @@ impl Settings {
                 Ok(key) => settings.voice.key = key,
                 Err(_) => warnings.push(Warning::new(
                     "voice.key",
-                    "\"ctrl_henkan\"・\"ctrl_muhenkan\"・\"ctrl_space\"・\"none\" のどれでもありません。既定値(\"ctrl_henkan\")にしました",
+                    "使えないキーです。既定値(\"ctrl+alt+h\")にしました",
                 )),
             }
         }
@@ -1349,7 +1458,7 @@ mod tests {
     fn voice_is_off_by_default_and_kept_on_save() {
         let voice = Settings::default().voice;
         assert!(!voice.enabled && voice.clean && voice.mic.is_none());
-        assert_eq!(voice.key, VoiceKey::CtrlHenkan);
+        assert_eq!(voice.key.to_string(), "Ctrl+Alt+H");
         let mut raw = json!({"format": FORMAT, "version": 1, "voice":
             {"enabled": true, "key": "ctrl_space", "clean": false, "mic": "{0.0.1}.{x}", "note": "future"}});
         let loaded = Settings::from_value(&raw);
@@ -1378,6 +1487,45 @@ mod tests {
         );
         let keys: Vec<_> = loaded.warnings.iter().map(|w| w.key.as_str()).collect();
         assert_eq!(keys, ["voice.key", "voice.mic"]);
+    }
+
+    #[test]
+    fn voice_keys_are_written_as_text() {
+        for (text, shown) in [
+            ("ctrl_henkan", "Ctrl+変換"),
+            ("ctrl_muhenkan", "Ctrl+無変換"),
+            ("ctrl_space", "Ctrl+Space"),
+            ("none", "なし"),
+            ("ctrl+alt+h", "Ctrl+Alt+H"),
+            ("ctrl+shift+7", "Ctrl+Shift+7"),
+            ("ctrl+shift+f", "Ctrl+Shift+F"),
+            ("ctrl+alt+f12", "Ctrl+Alt+F12"),
+        ] {
+            let key = VoiceKey::try_from(text.to_string()).unwrap();
+            assert_eq!(key.to_string(), shown);
+            assert_eq!(String::from(key), text);
+        }
+        for text in [
+            "",
+            "h",
+            "ctrl+h",
+            "ctrl+alt+",
+            "ctrl+alt+f13",
+            "ctrl+alt+f0",
+            "ctrl+alt+f1x",
+            "ctrl+alt+あ",
+            "ctrl+alt+enter",
+            "ctrl+alt+shift+h",
+        ] {
+            assert!(VoiceKey::try_from(text.to_string()).is_err(), "{text}");
+        }
+        let combo = KeyCombo::new(true, "h").unwrap();
+        assert!(combo.matches(true, false, b'H'));
+        assert!(!combo.matches(true, true, b'H') && !combo.matches(false, true, b'H'));
+        assert!(!combo.matches(true, false, b'J'));
+        // F1(0x70)は、小文字の p と同じ番号
+        assert!(KeyCombo::allows(0x70) && KeyCombo::allows(0x7B) && !KeyCombo::allows(0x7C));
+        assert!(!KeyCombo::allows(b'a') && !KeyCombo::allows(0x0D));
     }
 
     #[test]

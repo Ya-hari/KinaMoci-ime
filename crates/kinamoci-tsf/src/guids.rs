@@ -52,3 +52,6 @@ pub const GUID_KEY_EISU: GUID = GUID::from_u128(0xAEEFC73C_6B6B_4683_A482_E79A2B
 /// IME をオン・オフにする専用のキー(`VK_IME_ON` = 0x16、`VK_IME_OFF` = 0x1A。一部のキーボードの「あ」「A」キー)。
 pub const GUID_KEY_IME_ON: GUID = GUID::from_u128(0xC63C1FA7_2775_4847_9238_44157D6C30A4);
 pub const GUID_KEY_IME_OFF: GUID = GUID::from_u128(0x1DBF3456_6D03_46EB_9875_97D25AD19139);
+
+/// 音声入力を始める Ctrl+Alt つきのキー(設定で選んだときだけ、予約する)。
+pub const GUID_KEY_VOICE: GUID = GUID::from_u128(0xA3659A55_E62B_4151_8F0E_B1709863C47B);
