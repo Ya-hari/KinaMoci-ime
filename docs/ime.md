@@ -207,7 +207,7 @@ result: { "enabled": true, "output": <SendKey と同じ形> }   // query と、�
 }
 ```
 
-- 呼び出すキー(設定 `voice.key`)の判断は、サーバーがする。DLL は、Ctrl+変換・Ctrl+無変換を、いつもサーバーに聞き、使わなければアプリに渡す
+- 呼び出すキー(設定 `voice.key`)の判断は、サーバーがする。DLL は、Ctrl+変換・Ctrl+無変換と、Ctrl+Shift・Ctrl+Alt つきの文字・数字・F1〜F12 を、いつもサーバーに聞き、使わなければアプリに渡す。Ctrl+Alt で文字を打つ配列(AltGr)では、文字を打つほうを先にする
 - 文は `preedit`(`input`)で返る。DLL は、続いている間は、文がなくても入力中として扱う(フォーカスが外れたら `Reset`)
 - 音声入力の間のキー:
 
@@ -300,7 +300,7 @@ Windows の仮想キーコードには、依存しない形で送る(DLL が、`
 ```
 
 - `no_learning`(`SendKey` で、省略すると `false`)は、学習しない場所(パスワード欄など)で `true`。その間に確定したものは覚えない(覚えた並びは、使う)
-- `modifiers` は、`ctrl`・`alt`・`shift`・`keypad`(テンキーの数字・記号)(どれも、省略すると `false`)。`char` に Shift は反映済みなので、`shift` が意味を持つのは、Shift+Space(前の候補)などだけ
+- `modifiers` は、`ctrl`・`alt`・`shift`・`keypad`(テンキーの数字・記号)(どれも、省略すると `false`)と、`vk`(Ctrl+Shift・Ctrl+Alt と一緒に押した、文字・数字・F1〜F12 の仮想キー番号。音声入力を呼び出すキーを見分けるため。ほかでは省く)。`char` に Shift は反映済みなので、`shift` が意味を持つのは、Shift+Space(前の候補)などだけ
 - **送らないキー**: Shift・Ctrl・Alt・CapsLock などの単独のキー(DLL が、そのままアプリに渡す)。半角/全角キーは `toggle_mode`(日本語キーボードの `VK_OEM_AUTO`・`VK_OEM_ENLW` と、Alt+`VK_KANJI` は、TSF の予約キーで受け取る。修飾なしの `VK_KANJI` は、ふつうのキーとして受け取る)。カタカナひらがなキー(`VK_DBE_HIRAGANA` 0xF2。Shift つきと、`VK_DBE_KATAKANA` 0xF1 も)と `VK_IME_ON`(0x16)は日本語をオン、英数キー(`VK_DBE_ALPHANUMERIC` 0xF0。Shift つきは CapsLock なので予約しない)と `VK_IME_OFF`(0x1A)は英語にする。どれも予約キーで受け取り、DLL が、いまのモードと違うときだけ `toggle_mode` を送る(同じなら、受け取って何もしない。入力中の文字もそのまま)。比べる前に、サーバーにつなぐ(つなぐ前のモードは組み込みの一覧によるため)。変換(`VK_CONVERT` 0x1C)・無変換(`VK_NONCONVERT` 0x1D)は、ふつうのキーとして届くので、`henkan`・`muhenkan` で送る(変換は、Windows がもう予約していて、予約キーにはできない)。Ctrl だけを付けた変換・無変換も送る(音声入力を呼び出すキーのことがあるため。使わなければ、アプリに渡す)。Alt・Ctrl+Shift つきは送らない(アプリに渡す)。そのほかの IME 用のキーは、まだ送らない(DLL が、何もしない)。サーバーは、知らない `kind` を `other` として扱う(新しい DLL が、古いサーバーにつないでも、エラーにならない)
 
 ## Session の動き

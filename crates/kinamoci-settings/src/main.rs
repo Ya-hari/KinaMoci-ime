@@ -16,6 +16,7 @@ mod update_page;
 mod user_words;
 mod user_words_page;
 mod voice;
+mod voice_key;
 mod voice_page;
 mod window;
 mod worker;

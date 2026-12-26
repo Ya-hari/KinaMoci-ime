@@ -589,10 +589,11 @@ fn keys_are_converted_to_the_wire_form() {
             alt: true,
             shift: true,
             keypad: true,
+            vk: Some(b'H'),
         },
     );
     let m = to_ipc_mods(&event);
-    assert!(!m.ctrl && m.alt && m.shift && m.keypad);
+    assert!(!m.ctrl && m.alt && m.shift && m.keypad && m.vk == Some(b'H'));
 }
 
 #[test]
@@ -2119,6 +2120,28 @@ fn ctrl_henkan() -> KeyEvent {
             ..Modifiers::default()
         },
     )
+}
+
+#[test]
+fn only_combinations_that_may_call_voice_are_asked() {
+    let combo = |vk| {
+        let modifiers = Modifiers {
+            ctrl: true,
+            alt: true,
+            vk,
+            ..Modifiers::default()
+        };
+        KeyEvent::with(Key::Other, modifiers)
+    };
+    let world = new_world();
+    let mut b = backend(&world);
+    // 番号のない組み合わせ(矢印など)は、入力中でなければ、聞かずにアプリに渡す
+    assert!(!b.test_key(&combo(None)));
+    assert!(!calls(&world).iter().any(|c| c == "TestKey"));
+    b.test_key(&combo(Some(b'H')));
+    assert_eq!(calls(&world).last().unwrap(), "TestKey");
+    world.borrow_mut().reachable = false;
+    assert!(!backend(&world).test_key(&combo(Some(b'H'))));
 }
 
 /// 音声入力の答え。`text` が空なら、まだ文がない。

@@ -139,6 +139,7 @@ fn to_core_event(params: &KeyParams) -> session::KeyEvent {
             alt: params.modifiers.alt,
             shift: params.modifiers.shift,
             keypad: params.modifiers.keypad,
+            vk: params.modifiers.vk,
         },
     )
 }
@@ -215,22 +216,28 @@ fn to_wire(output: session::Output) -> ime::Output {
     }
 }
 
-/// 音声入力を呼び出すキーか。設定は、修飾キーが合うときだけ見る。
+/// 音声入力を呼び出すキーか。設定は、Ctrl があるときだけ見る。
 fn calls_voice(state: &ServerState, params: &KeyParams) -> bool {
     let ime::Modifiers {
-        ctrl, alt, shift, ..
+        ctrl,
+        alt,
+        shift,
+        vk,
+        ..
     } = params.modifiers;
-    let wanted = match params.key {
-        ime::Key::Henkan => VoiceKey::CtrlHenkan,
-        ime::Key::Muhenkan => VoiceKey::CtrlMuhenkan,
-        ime::Key::Space => VoiceKey::CtrlSpace,
-        _ => return false,
-    };
-    if !ctrl || alt || shift {
+    if !ctrl {
         return false;
     }
     let voice = state.voice_settings();
-    voice.enabled && voice.key == wanted
+    let plain = !alt && !shift;
+    voice.enabled
+        && match voice.key {
+            VoiceKey::CtrlHenkan => plain && params.key == ime::Key::Henkan,
+            VoiceKey::CtrlMuhenkan => plain && params.key == ime::Key::Muhenkan,
+            VoiceKey::CtrlSpace => plain && params.key == ime::Key::Space,
+            VoiceKey::Combo(combo) => vk.is_some_and(|vk| combo.matches(alt, shift, vk)),
+            VoiceKey::None => false,
+        }
 }
 
 /// 音声入力の答え。`committed` は確定する文、`voice` は出す言葉。
@@ -1952,7 +1959,7 @@ mod tests {
 
     #[test]
     fn the_key_starts_and_stops_and_enter_commits() {
-        let state = state_with_voice("voice-on", r#"{"enabled":true}"#);
+        let state = state_with_voice("voice-on", r#"{"key":"ctrl_henkan","enabled":true}"#);
         let mut talk = Talk::new(&state);
         assert!(talk.voice(VoiceAction::Query).enabled);
         assert!(talk.eaten(Key::Henkan, true) && !talk.eaten(Key::Muhenkan, true));
@@ -1983,8 +1990,49 @@ mod tests {
     }
 
     #[test]
+    fn a_chosen_combination_calls_it() {
+        let combo = |alt, shift, vk| KeyParams {
+            session: 1,
+            key: Key::Other,
+            modifiers: Modifiers {
+                ctrl: true,
+                alt,
+                shift,
+                vk,
+                ..Modifiers::default()
+            },
+            no_learning: false,
+        };
+        let eaten =
+            |talk: &mut Talk, params| talk.ask(Request::TestKey(params))["eaten"] == json!(true);
+        // 既定は Ctrl+Alt+H
+        let state = state_with_voice("voice-combo", r#"{"enabled":true}"#);
+        let mut talk = Talk::new(&state);
+        let call = combo(true, false, Some(b'H'));
+        assert!(eaten(&mut talk, call));
+        for other in [
+            combo(false, true, Some(b'H')),
+            combo(true, true, Some(b'H')),
+            combo(true, false, Some(b'J')),
+            combo(true, false, None),
+        ] {
+            assert!(!eaten(&mut talk, other), "{other:?}");
+        }
+        assert!(!talk.eaten(Key::Henkan, true));
+        let out: Output = serde_json::from_value(talk.ask(Request::SendKey(call))).unwrap();
+        assert!(out.voice.unwrap().active);
+        talk.poll("下書き", |o| shown(o) == "今日は");
+        // もう一度押すと、話し終わり
+        talk.ask(Request::SendKey(call));
+        talk.poll("終わり", |o| shown(o) == "今日は晴れです。");
+        // オフなら、アプリに渡す
+        let state = state_with_voice("voice-combo-off", "{}");
+        assert!(!eaten(&mut Talk::new(&state), call));
+    }
+
+    #[test]
     fn enter_while_listening_commits_after_the_last_words() {
-        let state = state_with_voice("voice-enter", r#"{"enabled":true}"#);
+        let state = state_with_voice("voice-enter", r#"{"key":"ctrl_henkan","enabled":true}"#);
         let mut talk = Talk::new(&state);
         talk.hear();
         let out = talk.press(Key::Enter);
@@ -1996,7 +2044,7 @@ mod tests {
 
     #[test]
     fn other_keys_end_it() {
-        let state = state_with_voice("voice-keys", r#"{"enabled":true}"#);
+        let state = state_with_voice("voice-keys", r#"{"key":"ctrl_henkan","enabled":true}"#);
         let mut talk = Talk::new(&state);
         // Esc は取り消し
         talk.hear();
@@ -2040,7 +2088,10 @@ mod tests {
 
     #[test]
     fn it_tells_why_it_cannot_listen() {
-        let state = state_with_voice("voice-blocked", r#"{"enabled":true,"mic":"blocked"}"#);
+        let state = state_with_voice(
+            "voice-blocked",
+            r#"{"key":"ctrl_henkan","enabled":true,"mic":"blocked"}"#,
+        );
         let mut talk = Talk::new(&state);
         // パスワードの欄では、プロセスも起動しない
         let mut params = Talk::params(Key::Henkan, true);

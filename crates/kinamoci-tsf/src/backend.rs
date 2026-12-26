@@ -348,7 +348,7 @@ impl<C: Connector> Backend<C> {
                 self.ensure_connected();
             }
             // 入力中でなければ、`local` は、何もない状態。サーバーも同じ決まりなので、ここで答えられる。
-            // 割り当てを変えられるキー(変換・無変換・Ctrl+Space)だけは、設定がサーバーにあるので、いつも聞く
+            // 割り当てを変えられるキー(変換・無変換・Ctrl+Space)と、音声入力を呼び出すことがあるキーだけは、設定がサーバーにあるので、いつも聞く
             let ask = event.is_assignable() || may_call_voice(event);
             if !ask && !self.local.test_key(event) {
                 return false;
@@ -361,7 +361,8 @@ impl<C: Connector> Backend<C> {
         }
         let Some(remote) = self.remote.as_mut() else {
             // 音声入力は、サーバーがないと使えない(アプリに渡す)
-            return !may_call_voice(event) && self.local.test_key(event);
+            let voice_only = matches!(event.key, Key::Henkan | Key::Muhenkan);
+            return !(voice_only && may_call_voice(event)) && self.local.test_key(event);
         };
         if self.resync.is_some() {
             // 次の `send_key` で、画面の文字を確定して、そろえる
@@ -1213,11 +1214,12 @@ fn starts_input(event: &KeyEvent) -> bool {
     }
 }
 
-/// 音声入力を呼び出すことがあるキー(Ctrl+変換・Ctrl+無変換)。本当に呼び出すかは、設定を持つサーバーが決める。
+/// 音声入力を呼び出すことがあるキー(Ctrl+変換・Ctrl+無変換と、Ctrl+Shift・Ctrl+Alt つきの文字・数字・F1〜F12)。本当に呼び出すかは、設定を持つサーバーが決める。
 /// Ctrl+Space も選べるが、割り当てを変えられるキーなので、もともと聞いている。
 fn may_call_voice(event: &KeyEvent) -> bool {
     let m = event.modifiers;
-    matches!(event.key, Key::Henkan | Key::Muhenkan) && m.ctrl && !m.alt && !m.shift
+    m.vk.is_some()
+        || (matches!(event.key, Key::Henkan | Key::Muhenkan) && m.ctrl && !m.alt && !m.shift)
 }
 
 fn committed(text: String) -> Output {
@@ -1263,12 +1265,14 @@ fn to_ipc_mods(event: &KeyEvent) -> ime::Modifiers {
         alt,
         shift,
         keypad,
+        vk,
     } = event.modifiers;
     ime::Modifiers {
         ctrl,
         alt,
         shift,
         keypad,
+        vk,
     }
 }
 
