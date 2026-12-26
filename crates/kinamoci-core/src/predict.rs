@@ -55,6 +55,10 @@ const MAX_WORDS: usize = 3;
 /// 次の語の確率がこれより高ければ、つなげて 1 つの予測にする。
 pub const CHAIN: f64 = 0.7;
 
+/// 打ったままの変換より、確率(常用対数)がこれより多く低い続きは、出さない(2.0 は 100 分の 1)。
+/// 「〜がしない」と打ち終えた所で、「しない」を「市内」の始まりと読んだ続きを出さないため。
+const MARGIN: f64 = 2.0;
+
 /// 予測の 1 件。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Prediction {
@@ -150,6 +154,7 @@ pub fn predict(converter: &Converter, reading: &str, limit: usize, chain: f64) -
         })
         .collect();
 
+    let floor = before[segments.len()] - MARGIN;
     let mut candidates: Vec<Candidate> = Vec::new();
     for segment in segments.len().saturating_sub(STARTS)..segments.len() {
         let prefix = &reading[offsets[segment]..];
@@ -167,7 +172,8 @@ pub fn predict(converter: &Converter, reading: &str, limit: usize, chain: f64) -
                     word: w.surface,
                     reading: w.reading,
                     id: w.id,
-                }),
+                })
+                .filter(|c| c.score >= floor),
         );
     }
     candidates.sort_by(|a, b| b.score.total_cmp(&a.score).then(a.id.cmp(&b.id)));
@@ -327,6 +333,27 @@ mod tests {
         assert_eq!(&reading[first.start..], "てん");
         assert_eq!(first.head, converter.best("きょうは").text());
         assert_eq!(first.reading, "きょうはてんき");
+    }
+
+    #[test]
+    fn leaves_out_words_far_less_likely_than_what_is_typed() {
+        // 「きょう」は「今日」で足りている。続きの「京橋」は、確率が近いときだけ出す
+        let found = |probability| {
+            let mut vocab = ["<unk>", "<s>", "</s>"].map(String::from).to_vec();
+            vocab.push(vocab_key("今日", "きょう"));
+            vocab.push(vocab_key("京橋", "きょうばし"));
+            let mut builder = NgramBuilder::new(vocab).unwrap();
+            builder.set_unigram(3, 0.3, 0.1);
+            builder.set_unigram(4, probability, 0.1);
+            let model = NgramModel::from_bytes(builder.build().unwrap()).unwrap();
+            let converter = testutil::mini();
+            assert_eq!(converter.best("きょう").text(), "今日");
+            assert!(converter.attach_language_model(model, 0.5));
+            converter.prepare_prediction();
+            predict(&converter, "きょう", 3, 1.0).len()
+        };
+        assert_eq!(found(0.1), 1);
+        assert_eq!(found(0.0001), 0);
     }
 
     #[test]
