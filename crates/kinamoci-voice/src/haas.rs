@@ -5,10 +5,12 @@
 
 use std::collections::HashSet;
 use std::path::Path;
+use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use ort::environment::Environment;
-use ort::session::Session;
 use ort::session::builder::GraphOptimizationLevel;
+use ort::session::{RunOptions, Session};
 use ort::value::TensorRef;
 use serde_json::{Value, json};
 
@@ -41,6 +43,35 @@ pub struct Haas {
     joint: Session,
 }
 
+/// 認識を、別のスレッドから途中で打ち切るための合図。1 回の認識に 1 つ使う。
+#[derive(Default)]
+pub struct Cancel {
+    wanted: AtomicBool,
+    /// 認識するスレッドが作る(DLL を読み込む前に作ると、別の DLL を探してしまうため)
+    options: OnceLock<RunOptions>,
+}
+
+impl Cancel {
+    /// 打ち切る。止まるのを待たない。
+    pub fn cancel(&self) {
+        self.wanted.store(true, Ordering::SeqCst);
+        if let Some(options) = self.options.get() {
+            let _ = options.terminate();
+        }
+    }
+
+    fn is_wanted(&self) -> bool {
+        self.wanted.load(Ordering::SeqCst)
+    }
+
+    fn options(&self) -> Result<&RunOptions> {
+        if self.options.get().is_none() {
+            let _ = self.options.set(RunOptions::new()?);
+        }
+        self.options.get().ok_or_else(|| "合図を作れない".into())
+    }
+}
+
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
 impl Haas {
@@ -59,29 +90,44 @@ impl Haas {
         })
     }
 
-    /// [`MAX_SAMPLES`] までの音を、文にする。
-    pub fn transcribe(&mut self, audio: &[f32], style: Style) -> Result<String> {
+    /// [`MAX_SAMPLES`] までの音を、文にする。`cancel` で打ち切ったら `None`。
+    pub fn transcribe(
+        &mut self,
+        audio: &[f32],
+        style: Style,
+        cancel: &Cancel,
+    ) -> Result<Option<String>> {
         if audio.len() > MAX_SAMPLES {
             return Err("音が長すぎる".into());
         }
         if audio.len() < 2 * HOP {
-            return Ok(String::new());
+            return Ok(Some(String::new()));
+        }
+        // 合図を先に作ってから、打ち切りを見る(その間に打ち切られても、見落とさない)
+        let options = cancel.options()?;
+        if cancel.is_wanted() {
+            return Ok(None);
         }
         let (mel, frames) = self.mel.run(audio);
         let speaker = [0.0f32; SPEAKER];
-        let out = self.encoder.run(ort::inputs![
+        let inputs = ort::inputs![
             "mel" => TensorRef::from_array_view(([1usize, MELS, frames], &mel[..]))?,
             "speaker_embedding" => TensorRef::from_array_view(([1usize, SPEAKER], &speaker[..]))?,
             "speaker_weight" => TensorRef::from_array_view(([1usize], &[0.0f32][..]))?,
-        ])?;
+        ];
+        let out = match self.encoder.run_with_options(inputs, options) {
+            Ok(out) => out,
+            Err(_) if cancel.is_wanted() => return Ok(None),
+            Err(e) => return Err(e.into()),
+        };
         let encoded = out["encoded_projected"].try_extract_tensor::<f32>()?.1;
         let length = out["encoded_length"].try_extract_tensor::<i32>()?.1;
         let frames = length.first().map_or(0, |n| *n as usize);
         let encoded = encoded
             .get(..frames * JOINT)
             .ok_or("エンコーダーの答えが短い")?;
-        let ids = decode(&mut self.step, &mut self.joint, encoded, style)?;
-        Ok(self.tokenizer.text(&ids))
+        let ids = decode(&mut self.step, &mut self.joint, encoded, style, cancel)?;
+        Ok(ids.map(|ids| self.tokenizer.text(&ids)))
     }
 }
 
@@ -147,13 +193,18 @@ fn decode(
     joint: &mut Session,
     encoded: &[f32],
     style: Style,
-) -> Result<Vec<usize>> {
+    cancel: &Cancel,
+) -> Result<Option<Vec<usize>>> {
     let frame = |t: usize| &encoded[t * JOINT..(t + 1) * JOINT];
     let mut state = vec![0.0f32; STATE];
     let projected = std::cell::RefCell::new(vec![0.0f32; JOINT]);
-    greedy(
+    let ids = greedy(
         encoded.len() / JOINT,
         |label, t| {
+            // 1 回が短いので、文字を出すたびに見れば足りる
+            if cancel.is_wanted() {
+                return Err("打ち切り".into());
+            }
             let out = step.run(ort::inputs![
                 "label" => TensorRef::from_array_view(([1usize], &[label][..]))?,
                 "decoder_state" => TensorRef::from_array_view(([1usize, STATE], &state[..]))?,
@@ -187,7 +238,11 @@ fn decode(
                 out["duration"].try_extract_tensor()?.1,
             )
         },
-    )
+    );
+    match ids {
+        Err(_) if cancel.is_wanted() => Ok(None),
+        ids => ids.map(Some),
+    }
 }
 
 /// 貪欲な TDT のデコード(公式の `greedy_chunk` と同じ手順)。
