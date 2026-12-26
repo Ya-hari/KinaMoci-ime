@@ -25,6 +25,7 @@ export default defineConfig({
             top: page('index.html'),
             typing: page('typing.html'),
             result: page('typing/result.html'),
+            withdraw: page('typing/withdraw.html'),
             guide: page('guide.html'),
             privacy: page('privacy.html'),
             notfound: page('404.html'),

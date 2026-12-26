@@ -92,8 +92,8 @@ export function fonts(): Plugin {
           ...PRELOAD_WEIGHTS.map((weight) => `.fonts/common-${weight}.woff2`),
           ...(isDocument ? PRELOAD_WEIGHTS.map((weight) => `.fonts/documents-${weight}.woff2`) : []),
         ]
-        // typing/result.html は 1 つ下にある
-        const root = filename.replaceAll('\\', '/').endsWith('/typing/result.html') ? '../' : './'
+        // typing/ の中のページは 1 つ下にある
+        const root = /[\\/]typing[\\/][^\\/]+$/.test(filename) ? '../' : './'
         return files.map(
           (file): HtmlTagDescriptor => ({
             tag: 'link',
