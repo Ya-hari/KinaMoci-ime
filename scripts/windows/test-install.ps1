@@ -76,6 +76,11 @@ function Register-ServerTask([string]$serverExe, [string]$userSid) { Set-Content
 function Remove-ServerTask([string]$userSid) { Remove-Item -LiteralPath (Join-Path $env:KINAMOCI_TEST_ROOT 'task.txt') -ErrorAction SilentlyContinue }
 function Remove-ServerTasks { return 0 }
 function Get-ServerTask { return $null }
+function Get-ServerTaskTargets {
+    if ($env:KINAMOCI_TEST_TASKS_UNREADABLE) { throw 'tasks cannot be read' }
+    $f = Join-Path $env:KINAMOCI_TEST_ROOT 'other-task.txt'
+    if (Test-Path -LiteralPath $f) { Get-Content -LiteralPath $f }
+}
 function Set-ServerRun([string]$serverExe) { }
 function Remove-ServerRun { return $false }
 function Get-ServerRun { return $null }
@@ -366,6 +371,85 @@ try {
     } finally { $stream.Dispose() }
     Remove-Item Env:KINAMOCI_TEST_UNELEVATED
 
+    Write-Host '== 更新で、古い版のフォルダを消す'
+    Remove-Item -LiteralPath $installRoot -Recurse -Force -ErrorAction SilentlyContinue     # 前の節で、使用中のため残ったもの
+    $server = Join-Path $pkg 'bin\kinamoci-server.exe'
+    # 中身を変えて入れると、別の版になる。入れたフォルダを返す
+    function Install-Version([string]$name, [string[]]$extra = @()) {
+        Set-Content -LiteralPath $server -Value "server $name" -Encoding ASCII
+        $code = Install-Package $extra
+        if ($code -ne 0) { throw "$name を入れられません($code): $script:output" }
+        return Split-Path -Parent (Get-Content -LiteralPath (Join-Path $tmp 'registered.txt') -TotalCount 1)
+    }
+    # 前の仕組みで残った、古い版のフォルダ。$age は、何日前に作ったか
+    function New-OldVersion([string]$name, [int]$age) {
+        $dir = Join-Path $installRoot $name
+        New-Item -ItemType Directory -Force $dir | Out-Null
+        foreach ($f in 'kinamoci_tsf.dll', 'kinamoci-server.exe') { Set-Content -LiteralPath (Join-Path $dir $f) -Value "$name $f" -Encoding ASCII }
+        [IO.Directory]::SetCreationTimeUtc($dir, [DateTime]::UtcNow.AddDays(-$age))
+        return $dir
+    }
+    function Get-Versions { return @(Get-ChildItem -LiteralPath $installRoot -Directory | Where-Object { $_.Name -match '^[0-9a-f]{12}$' } | ForEach-Object { $_.FullName } | Sort-Object) -join '|' }
+    function Join-Versions([string[]]$dirs) { return ($dirs | Sort-Object) -join '|' }
+
+    $v1 = Install-Version 'v1'
+    $v2 = Install-Version 'v2'
+    Check ((Get-Versions) -eq (Join-Versions $v1, $v2)) '1 つ前の版は残す'
+    $olds = @((New-OldVersion '0123456789ab' 9), (New-OldVersion 'aaaaaaaaaaaa' 8))
+    # 版のフォルダでないものは、消さない
+    $notVersions = 'ABCDEF012345', '0123456789abc', 'backup' | ForEach-Object { Join-Path $installRoot $_ }
+    $notVersions | ForEach-Object { New-Item -ItemType Directory -Force $_ | Out-Null }
+    $v3 = Install-Version 'v3' @('-Report')
+    Check ((Get-Versions) -eq (Join-Versions (@($v2, $v3) + $(if (Test-Path -LiteralPath $notVersions[0]) { $notVersions[0] })))) 'それより前は、まとめて消す'
+    Check ((Get-Details).Contains('LOG old-removed 3')) "消した数を知らせる: $(Get-Details)"
+    Check (@($notVersions | Where-Object { -not (Test-Path -LiteralPath $_) }).Count -eq 0) '版のフォルダでないものは残す'
+    Remove-Item -LiteralPath $notVersions -Recurse -Force
+    Check (@('data\sudachi.kmdic', 'scripts\uninstall.ps1', 'recovery\recover.ps1', 'docs\recovery.md', 'licenses\data\NOTICE' | Where-Object { -not (Test-Path -LiteralPath (Join-Path $installRoot $_)) }).Count -eq 0) '辞書・解除・復旧・文書・ライセンスは残る'
+
+    # 使用中の版。読み込まれている DLL と同じで、読めるが、書き換えられない
+    $used = New-OldVersion '0123456789ab' 9
+    $stream = [IO.File]::Open((Join-Path $used 'kinamoci_tsf.dll'), 'Open', 'Read', 'Read')
+    try {
+        $v4 = Install-Version 'v4' @('-Report')
+        Check ((Get-Versions) -eq (Join-Versions $used, $v3, $v4)) '使用中の版は残す'
+        Check (@(Get-ChildItem -LiteralPath $used -File).Count -eq 2) '使用中の版は、使われていないファイルも消さない'
+        Check ((Get-Details).Contains('LOG old-removed 1, LOG old-kept 1')) "残した数を知らせる: $(Get-Details)"
+    } finally { $stream.Dispose() }
+    # 本物の、実行中のプログラム
+    $running = New-OldVersion 'bbbbbbbbbbbb' 8
+    Copy-Item -LiteralPath (Join-Path $env:SystemRoot 'System32\PING.EXE') -Destination (Join-Path $running 'kinamoci-server.exe') -Force
+    $process = Start-Process (Join-Path $running 'kinamoci-server.exe') -ArgumentList '-n', '60', '127.0.0.1' -WindowStyle Hidden -PassThru
+    try {
+        $v5 = Install-Version 'v5'
+        Check ((Get-Versions) -eq (Join-Versions $running, $v4, $v5)) '実行中の版は残し、使われなくなった版は、次の更新で消す'
+    } finally { if (-not $process.HasExited) { $process.Kill(); $process.WaitForExit() } }
+
+    # ほかのユーザーの自動起動が指している版
+    $other = New-OldVersion 'cccccccccccc' 7
+    Set-Content -LiteralPath (Join-Path $tmp 'other-task.txt') -Value (Join-Path $other 'kinamoci-server.exe') -Encoding UTF8
+    $v6 = Install-Version 'v6'
+    Check ((Get-Versions) -eq (Join-Versions $other, $v5, $v6)) 'ほかのユーザーの自動起動が指す版は残す'
+    Remove-Item -LiteralPath (Join-Path $tmp 'other-task.txt')
+    $env:KINAMOCI_TEST_TASKS_UNREADABLE = '1'
+    $v7 = Install-Version 'v7'
+    Check ((Get-Versions) -eq (Join-Versions $other, $v5, $v6, $v7)) '自動起動を読めなければ、何も消さず、登録は成功のまま'
+    Remove-Item Env:KINAMOCI_TEST_TASKS_UNREADABLE
+
+    # 同じ版の入れ直しでは、いちばん新しい古い版を、1 つ前の版とみなす
+    foreach ($p in @(@($v5, 3), @($v6, 2))) { [IO.Directory]::SetCreationTimeUtc($p[0], [DateTime]::UtcNow.AddDays(-$p[1])) }
+    Check ((Install-Version 'v7') -eq $v7) '同じ版を入れ直す'
+    Check ((Get-Versions) -eq (Join-Versions $v6, $v7)) '入れ直しでも、1 つ前の版は残す'
+
+    # 更新に失敗したとき
+    $old = New-OldVersion 'dddddddddddd' 6
+    Set-Content -LiteralPath $server -Value 'server v8' -Encoding ASCII
+    $env:KINAMOCI_TEST_REGSVR_FAILS = '1'
+    Check ((Install-Package) -eq 1) '登録に失敗'
+    Remove-Item Env:KINAMOCI_TEST_REGSVR_FAILS
+    Check (@($old, $v6, $v7 | Where-Object { -not (Test-Path -LiteralPath $_) }).Count -eq 0) '失敗したら、何も消さない'
+    Check ((Uninstall-FromEntry) -eq 0) '解除'
+    Check (-not (Test-Path -LiteralPath $installRoot)) '残した版も、解除で消える'
+
     Write-Host '== 設定画面がないときの「アンインストール」は、PowerShell'
     Remove-Item -LiteralPath (Join-Path $pkg 'bin\kinamoci-settings.exe')
     Check ((Install-Package) -eq 0) '登録'
@@ -374,7 +458,7 @@ try {
     Check ((Invoke-Child @('-File', $Matches[1], '-Clean', '-Pause') '') -eq 0) '解除できる'
 }
 finally {
-    Remove-Item Env:KINAMOCI_TEST_ROOT, Env:KINAMOCI_TEST_KEY, Env:KINAMOCI_TEST_REGSVR_FAILS, Env:KINAMOCI_TEST_NO_OTHER_IME, Env:KINAMOCI_TEST_UNELEVATED, Env:KINAMOCI_TEST_UAC_CANCELLED, Env:KINAMOCI_TEST_UNREGISTER_FAILS, Env:KINAMOCI_TEST_SERVER_STUCK -ErrorAction SilentlyContinue
+    Remove-Item Env:KINAMOCI_TEST_ROOT, Env:KINAMOCI_TEST_KEY, Env:KINAMOCI_TEST_REGSVR_FAILS, Env:KINAMOCI_TEST_NO_OTHER_IME, Env:KINAMOCI_TEST_UNELEVATED, Env:KINAMOCI_TEST_UAC_CANCELLED, Env:KINAMOCI_TEST_UNREGISTER_FAILS, Env:KINAMOCI_TEST_SERVER_STUCK, Env:KINAMOCI_TEST_TASKS_UNREADABLE -ErrorAction SilentlyContinue
     Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue
     Remove-Item -Path $testKey -Recurse -Force -ErrorAction SilentlyContinue
 }

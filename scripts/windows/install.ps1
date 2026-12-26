@@ -26,6 +26,7 @@
 #    なければ、何も変更せずに止まる(戻り先がないと、解除したときに、どの入力メソッドも使えなくなるおそれがあるため)
 #  - 更新のとき、古い登録を先に消さない(クラス ID が同じなので、上書きで足りる)。登録に失敗したら、
 #    更新なら古い DLL を登録し直し、初めての登録なら、途中までの登録とコピーしたフォルダを消す
+#  - 古い版のフォルダは、新しい版の登録がそろったあとにだけ消す。1 つ前の版と、使用中の版は残す(Remove-OldVersions)
 #  - 「成功」の判定は、COM のクラス・DLL のパス・TSF の入力メソッド・プロファイル・カテゴリが、全部そろっていること
 #  - サーバーが動いていれば、コピーの前に、本人のプロセスで止める(辞書は、動いているサーバーが開いたままなので、置き換えられない)。
 #    止められなければ、何も変更せずに止まる。登録が失敗したら、止めたサーバーを、元の場所から起動し直す
@@ -367,6 +368,16 @@ try {
     }
     # ここから先は、失敗しても、登録はそのまま
     $installRoot = Get-InstallRoot
+    # 自動起動のタスクを新しい版に向けたあと、「アプリと機能」に出す大きさを数える前に行う。
+    # タスクを読めなければ、どの版が要るか分からないので、何も消さない
+    if (-not $NoServer) {
+        try {
+            $previous = if ($oldDll) { Split-Path -Parent $oldDll } else { '' }
+            $swept = Remove-OldVersions $installRoot $dest $previous @(Get-ServerTaskTargets)
+            if ($swept.Removed) { Send-Report 'LOG' "old-removed $($swept.Removed)" }
+            if ($swept.Kept) { Send-Report 'LOG' "old-kept $($swept.Kept)" }
+        } catch { Write-Host "古い版のフォルダは、消さずに残しました: $_" -ForegroundColor Yellow }
+    }
     $settingsInstalled = if (@($optional | Split-Path -Leaf) -contains 'kinamoci-settings.exe') { Join-Path $dest 'kinamoci-settings.exe' } else { '' }
     try {
         Copy-InstalledFiles $PSScriptRoot $installRoot

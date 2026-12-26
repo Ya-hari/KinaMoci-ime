@@ -184,6 +184,38 @@ function Set-UpdateSetting([string]$value) {
     New-ItemProperty -Path $UpdateSettingKeyPath -Name 'UpdateCheck' -Value ([int]($value -eq 'on')) -PropertyType DWord -Force | Out-Null
 }
 
+# フォルダの中のファイルが、どれも使われていないか。読み込み中の DLL と実行中の exe は、独り占めでは開けない。
+# フォルダの名前を変えられるかでは、見分けられない(DLL が読み込まれていても、変えられる)
+function Test-FolderUnused([string]$path) {
+    try {
+        foreach ($f in @(Get-ChildItem -LiteralPath $path -Recurse -File -Force -ErrorAction Stop)) {
+            [IO.File]::Open($f.FullName, 'Open', 'ReadWrite', 'None').Dispose()
+        }
+        return $true
+    } catch { return $false }
+}
+
+# 更新のあと、古い版のフォルダ(名前が 12 桁の 16 進数)を消す(管理者で、新しい版の登録がそろったあとに呼ぶ)。
+# 残すもの: $current(いまの版)、1 つ前の版、$referenced(ほかのユーザーの自動起動など)が指す版、使用中の版。
+# 1 つ前の版は $previous。同じ版の入れ直しなどで分からなければ、残りのうち、いちばん新しく作られたもの。
+# 使用中の版は、丸ごと残す(次の更新で、また試す)。消した数と、使用中などで消せなかった数を返す。
+function Remove-OldVersions([string]$installRoot, [string]$current, [string]$previous = '', [string[]]$referenced = @()) {
+    $result = [pscustomobject]@{ Removed = 0; Kept = 0 }
+    $old = @(Get-ChildItem -LiteralPath $installRoot -Directory -Force | Where-Object {
+            $_.Name -cmatch '^[0-9a-f]{12}$' -and $_.FullName -ne $current -and -not ($_.Attributes -band [IO.FileAttributes]::ReparsePoint)
+        } | Sort-Object CreationTimeUtc -Descending)
+    if ($old.Count -eq 0) { return $result }
+    if (-not $previous -or $old.FullName -notcontains $previous) { $previous = $old[0].FullName }
+    $keep = @($previous) + @($referenced | Where-Object { $_ } | ForEach-Object { Split-Path -Parent $_ })
+    foreach ($d in $old) {
+        if ($keep -contains $d.FullName) { continue }
+        if (-not (Test-FolderUnused $d.FullName)) { $result.Kept++; Write-Host "古い版は、使用中のため残しました: $($d.FullName)"; continue }
+        try { Remove-Item -LiteralPath $d.FullName -Recurse -Force -ErrorAction Stop; $result.Removed++; Write-Host "古い版を消しました: $($d.FullName)" }
+        catch { $result.Kept++; Write-Host "古い版を消せませんでした: $($d.FullName) $_" -ForegroundColor Yellow }
+    }
+    return $result
+}
+
 # インストール先のフォルダを消す(管理者で呼ぶ)。使用中で消せなかったフォルダの一覧を返す。
 # 全員用の緊急停止のファイル(disable)などが直下に残っていれば、インストール先そのものは残す。
 function Remove-InstallFiles([string]$installRoot = (Get-InstallRoot)) {

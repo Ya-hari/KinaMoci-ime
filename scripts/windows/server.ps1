@@ -289,6 +289,17 @@ function Get-ServerTask([string]$userSid = [Security.Principal.WindowsIdentity]:
     }
 }
 
+# 全ユーザーの KinaMoci のタスクが指している実行ファイル(管理者で呼ぶ)。1 つもなければ空。読めなければ例外。
+function Get-ServerTaskTargets {
+    $service = New-Object -ComObject Schedule.Service
+    $service.Connect()
+    # フォルダがないときの例外と、読めないときの例外を分けるため、親から探す
+    $name = $ServerTaskPath.Trim('\')
+    $folder = @($service.GetFolder('\').GetFolders(0) | Where-Object { $_.Name -eq $name })
+    if ($folder.Count -eq 0) { return }
+    foreach ($t in $folder[0].GetTasks(1)) { foreach ($a in $t.Definition.Actions) { "$($a.Path)".Trim('"') } }
+}
+
 # このユーザーのタスクを消す(管理者で呼ぶ。ログオンのときの起動を、選ばなかったとき)。
 function Remove-ServerTask([string]$userSid) {
     $task = Get-ServerTask $userSid
