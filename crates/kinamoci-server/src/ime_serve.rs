@@ -110,6 +110,17 @@ fn to_space_width(width: settings::SpaceWidth) -> session::SpaceWidth {
     }
 }
 
+fn to_punctuation(punctuation: settings::Punctuation) -> session::Punctuation {
+    use settings::Punctuation::{CommaMaru, CommaPeriod, TenMaru, TenPeriod};
+    let (comma, period) = match punctuation {
+        TenMaru => (false, false),
+        CommaPeriod => (true, true),
+        TenPeriod => (false, true),
+        CommaMaru => (true, false),
+    };
+    session::Punctuation { comma, period }
+}
+
 fn to_key_bindings(keys: settings::Keys) -> session::KeyBindings {
     let assign = |assign| match assign {
         settings::KeyAssign::ImeOn => session::KeyAssign::ImeOn,
@@ -154,12 +165,12 @@ fn reply_of(session: &Session, output: session::Output, look: &ime::WindowLook) 
             .map(|((items, selected), (lengths, focus))| {
                 let (clause_start, clause_len) = clause_span(&lengths, focus);
                 ime::Candidates {
-                    items: items.to_vec(),
+                    items: items.into_owned(),
                     selected,
                     learned: session.selected_is_learned(),
                     clause_start,
                     clause_len,
-                    reading: session.clause_reading().unwrap_or_default().to_string(),
+                    reading: session.clause_reading().unwrap_or_default().into_owned(),
                     look: Some(look.clone()),
                     ..ime::Candidates::default()
                 }
@@ -552,6 +563,7 @@ impl ImeConnection {
                         let conversion = state.conversion_settings();
                         s.set_live(to_live_options(conversion));
                         s.set_space_width(to_space_width(conversion.space_width));
+                        s.set_punctuation(to_punctuation(conversion.punctuation));
                         s.set_key_bindings(to_key_bindings(state.key_settings()));
                         s.set_prediction(conversion.prediction);
                         s.set_typo_absorption(conversion.typo_absorption);

@@ -13,6 +13,7 @@
 #   DIR/share/kinamoci/data/        辞書と言語モデル
 #   DIR/share/kinamoci/uninstall.sh 解除のスクリプト(展開したフォルダを消したあとも使える)
 #   DIR/lib/fcitx5/kinamoci.so と DIR/share/fcitx5/{addon,inputmethod}/kinamoci.conf
+#   DIR/share/fcitx5/themes/{kinamoci,kinamoci-dark}/  候補の窓のテーマ(fcitx5 の設定で選ぶ)
 #   DIR/share/licenses/kinamoci/    ライセンス
 #   systemd のユーザーサービス(~/.config/systemd/user/kinamoci-server.service。root のときは /etc/systemd/user/)
 
@@ -38,7 +39,7 @@ while [[ $# -gt 0 ]]; do
             shift
             ;;
         -h|--help)
-            sed -n '2,17p' "$0" | sed 's/^# \{0,1\}//'
+            sed -n '2,18p' "$0" | sed 's/^# \{0,1\}//'
             exit 0
             ;;
         *)
@@ -70,6 +71,8 @@ for f in \
     lib/fcitx5/kinamoci.so \
     share/fcitx5/addon/kinamoci.conf \
     share/fcitx5/inputmethod/kinamoci.conf \
+    share/fcitx5/themes/kinamoci/theme.conf \
+    share/fcitx5/themes/kinamoci-dark/theme.conf \
     lib/systemd/user/kinamoci-server.service; do
     if [[ ! -f "${SRC}/${f}" ]]; then
         echo "配布物のファイルが見つかりません: usr/${f}" >&2
@@ -138,6 +141,10 @@ install -d "${PREFIX}/lib/fcitx5" "${PREFIX}/share/fcitx5/addon" "${PREFIX}/shar
 install -m 0755 "${SRC}/lib/fcitx5/kinamoci.so" "${PREFIX}/lib/fcitx5/kinamoci.so"
 install -m 0644 "${SRC}/share/fcitx5/addon/kinamoci.conf" "${PREFIX}/share/fcitx5/addon/kinamoci.conf"
 install -m 0644 "${SRC}/share/fcitx5/inputmethod/kinamoci.conf" "${PREFIX}/share/fcitx5/inputmethod/kinamoci.conf"
+for theme in kinamoci kinamoci-dark; do
+    install -d "${PREFIX}/share/fcitx5/themes/${theme}"
+    install -m 0644 "${SRC}/share/fcitx5/themes/${theme}/theme.conf" "${PREFIX}/share/fcitx5/themes/${theme}/theme.conf"
+done
 
 echo "[4/5] systemd のユーザーサービスを登録します..."
 if [[ "${USE_SYSTEMD}" -eq 1 ]]; then
