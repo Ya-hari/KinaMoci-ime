@@ -144,7 +144,7 @@ pub struct WindowLook {
     pub page_size: u8,
     /// 候補の横に読みを出すか
     pub show_reading: bool,
-    /// すりガラスにするか(使えない Windows では、DLL が透けない窓にする)。省かれたら(古いサーバー)、しない
+    /// 半透明にするか(Windows の「透明効果」がオフなら、DLL が透けない窓にする)。省かれたら(古いサーバー)、しない
     #[serde(default)]
     pub frosted_glass: bool,
     /// なめらかに動かすか。省かれたら(古いサーバー)、動かさない
@@ -153,7 +153,7 @@ pub struct WindowLook {
 }
 
 impl Default for WindowLook {
-    /// 設定の既定の見た目(古いサーバーが、見た目を送らないとき)。古いサーバーには、すりガラスと動きを切る方法が
+    /// 設定の既定の見た目(古いサーバーが、見た目を送らないとき)。古いサーバーには、半透明と動きを切る方法が
     /// ないので、どちらも付けない。
     fn default() -> WindowLook {
         WindowLook {

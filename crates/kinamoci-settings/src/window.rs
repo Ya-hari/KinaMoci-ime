@@ -483,8 +483,8 @@ impl SettingsView {
                 ),
             ),
             row(
-                "すりガラス",
-                "後ろをぼかす。Windows 11 22H2 から。「透明効果」がオフなら、ぼかさない",
+                "半透明",
+                "候補ウィンドウの後ろが透けて見える。Windows の「透明効果」がオフなら、透けない",
                 controls::switch(
                     "glass",
                     v.glass,
