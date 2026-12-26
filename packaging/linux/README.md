@@ -69,6 +69,27 @@ FCITX_ADDON_DIRS=/home/<名前>/.local/lib/fcitx5:/usr/lib/x86_64-linux-gnu/fcit
 1. ログインし直します(環境変数を読み直すため)
 2. `fcitx5-configtool` を開き、入力メソッドの一覧から **KinaMoci** を足します
 
+### 候補の窓の見た目を選ぶ(好みで)
+
+fcitx5 の候補の窓は、fcitx5 が描きます。KinaMoci の色のテーマを 2 つ(明るい・暗い)入れてあるので、使うときは、fcitx5 の設定で選びます。
+
+1. `fcitx5-configtool` の「アドオン」から、「クラシックユーザーインターフェース」の設定を開きます
+2. 「テーマ」で **KinaMoci** か **KinaMoci Dark** を選びます
+
+背景は少し透けていて、KDE では後ろがぼけます(すりガラス)。ぼけるかどうかは、デスクトップと fcitx5 の版によります。GNOME など、候補の窓をデスクトップが描く環境では、テーマは効きません。窓が動くアニメーションは、fcitx5 にはありません。
+
+**実際のデスクトップでの見た目は、まだ確かめていません。**
+
+### 句読点を変える(好みで)
+
+「，．」などを使うときは、`~/.config/kinamoci/settings.json` に書きます。値は `"、。"`(既定)・`"，．"`・`"、．"`・`"，。"` のどれかです。保存すると、1 秒ほどで効きます。
+
+```json
+{ "format": "kinamoci-settings", "version": 1, "conversion": { "punctuation": "，．" } }
+```
+
+すでに設定ファイルがあるときは、`"conversion"` の中に `"punctuation"` の行だけを足してください。
+
 ## 更新する
 
 新しい版の配布物を展開して、同じように `./install.sh` を動かします(`--prefix` を付けて入れたときは、同じものを付けます)。サーバーを止めて、入れ直して、起動し直します。設定・ユーザー辞書・学習のデータは残ります。
@@ -95,6 +116,7 @@ systemctl --user status kinamoci-server.service
 | サーバー | `~/.local/bin/kinamoci-server`、`kinamoci-ctl` |
 | 辞書と言語モデル | `~/.local/share/kinamoci/data/` |
 | fcitx5 のアドオン | `~/.local/lib/fcitx5/kinamoci.so`、`~/.local/share/fcitx5/{addon,inputmethod}/kinamoci.conf` |
+| fcitx5 のテーマ | `~/.local/share/fcitx5/themes/{kinamoci,kinamoci-dark}/` |
 | サービス | `~/.config/systemd/user/kinamoci-server.service` |
 | 設定 | `~/.config/kinamoci/settings.json` |
 | ユーザー辞書 | `~/.config/kinamoci/user-dictionary.tsv` |

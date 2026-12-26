@@ -31,7 +31,7 @@
     "smooth_motion": true,
     "mode_popup": true,
     "candidate_window": {
-      "corner_radius": 8,
+      "corner_radius": 16,
       "font_size": 17,
       "page_size": 9,
       "frosted_glass": true,
@@ -47,13 +47,15 @@
 | `appearance.accent` | 文字列 | `#RRGGBB`(大文字・小文字どちらも) | `"#8A3B3B"`(小豆色) | 見た目 > テーマ > アクセントの色 |
 | `appearance.smooth_motion` | 真偽 | | `true` | 見た目 > 動き > なめらかな動き |
 | `appearance.mode_popup` | 真偽 | | `true` | 見た目 > 入力モード > 切り替えたときに「あ」「A」を出す(設定画面の項目は、まだない) |
-| `appearance.candidate_window.corner_radius` | 整数 | 0〜16(px) | `8` | 見た目 > 候補ウィンドウ > 角の丸さ |
+| `appearance.candidate_window.corner_radius` | 整数 | 0〜16(px) | `16` | 見た目 > 候補ウィンドウ > 角の丸さ |
 | `appearance.candidate_window.font_size` | 整数 | 12〜22(px) | `17` | 見た目 > 候補ウィンドウ > 文字の大きさ |
 | `appearance.candidate_window.page_size` | 整数 | `5` か `9` | `9` | 見た目 > 候補ウィンドウ > 一度に出す候補の数 |
-| `appearance.candidate_window.frosted_glass` | 真偽 | | `true` | 見た目 > 候補ウィンドウ > すりガラス |
+| `appearance.candidate_window.frosted_glass` | 真偽 | | `true` | 見た目 > 候補ウィンドウ > 半透明 |
 | `appearance.candidate_window.show_reading` | 真偽 | | `false` | 見た目 > 候補ウィンドウ > 候補の横に読みを出す(漢字などを含む候補にだけ出す。ひらがな・カタカナだけの候補と、英字の候補には出さない) |
 
-- `frosted_glass` は、ぼかしの PR(最後)まで、効かない(値は、いまから読み書きできる)
+- `frosted_glass` は、Windows の候補の窓の背景を透かす(ぼかしは付けない)。Windows の「透明効果」がオフのときと、ハイコントラストでは、透けない窓になる
+- `smooth_motion` は、Windows の候補の窓を出すとき(0.1 秒)と、選択を移すとき(0.08 秒)の動き。Windows の「アニメーション効果」がオフのときは、動かさない
+- どちらも、入力モードの「あ」「A」の窓には付けない。Linux では使わない(窓は fcitx5 が描く。[linux.md](linux.md))
 - アクセントの色の選択肢(赤茶 `#8A3B3B`・緑 `#5E7A3E`・茶 `#8C5A33`・青 `#2F4F7A`・灰 `#4A4440`)は、設定画面の見た目の話で、ファイルには、色の値だけを入れる(ほかの色も、手で書ける)
 
 ### 学習
@@ -88,7 +90,7 @@
 
 ```json
 {
-  "conversion": { "live": true, "live_space": "last", "space_width": "follow", "prediction": true, "typo_absorption": true, "english_detect": true, "review_notice": true, "review_delay_ms": 800 }
+  "conversion": { "live": true, "live_space": "last", "space_width": "follow", "punctuation": "、。", "prediction": true, "typo_absorption": true, "english_detect": true, "review_notice": true, "review_delay_ms": 800 }
 }
 ```
 
@@ -97,6 +99,7 @@
 | `conversion.live` | 真偽。ライブ変換(打っている途中の読みを、変換して見せる) | `true` |
 | `conversion.live_space` | `"last"` / `"first"`。ライブ変換中の Space で、最初に選ぶ文節 | `"last"` |
 | `conversion.space_width` | `"follow"` / `"half"`。入力していないときの Space の幅。`"follow"` は入力モードに従う(ひらがなは全角、直接入力は半角。Shift+Space で逆)。`"half"` はいつも半角。設定画面の「入力」のページで変えられる | `"follow"` |
+| `conversion.punctuation` | `"、。"` / `"，．"` / `"、．"` / `"，。"`。「、」「。」を打ったときに入る文字。画面に出すときと確定するときにだけ変えるので、変換の結果と学習は変わらない。辞書の語が持っている「。」(「モーニング娘。」など)は変えない。設定画面の「入力」のページで変えられる | `"、。"` |
 | `conversion.prediction` | 真偽。予測変換(入力中に、変換候補と予測を出し、Tab で選ぶ) | `true` |
 | `conversion.typo_absorption` | 真偽。打ち間違いを直して変換する(隣のキー・抜け・余計な 1 文字・入れ替えを直した読みも試す。[ime.md](ime.md)) | `true` |
 | `conversion.english_detect` | 真偽。日本語と英語の自動の見分け(ローマ字のまま打った英単語を、英語のまま残す。英単語の辞書 `english.kmdic` を使う。[ime.md](ime.md)) | `true` |
@@ -111,7 +114,7 @@
 | `voice.mic` | 文字列か `null`。マイクの id(`kinamoci-voice --list-mics` で出るもの)。`null` は Windows の既定 | `null` |
 
 - 次のキーから効く
-- 設定画面の「変換」のページで変えられる(`space_width` は「入力」のページ)。保存の処理(`apply_to`)は、ここに書いたキーだけを書き換える
+- 設定画面の「変換」のページで変えられる(`space_width` と `punctuation` は「入力」のページ)。保存の処理(`apply_to`)は、ここに書いたキーだけを書き換える
 
 ### 更新
 

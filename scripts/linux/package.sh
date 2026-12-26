@@ -113,6 +113,10 @@ if [[ -n "${FCITX5_BUILD}" ]]; then
     install -m 0755 "${FCITX5_BUILD}/kinamoci.so" "${STAGE}/usr/lib/fcitx5/"
     install -m 0644 "${FCITX5_BUILD}/kinamoci.conf" "${STAGE}/usr/share/fcitx5/addon/kinamoci.conf"
     install -m 0644 "${FCITX5_BUILD}/kinamoci-im.conf" "${STAGE}/usr/share/fcitx5/inputmethod/kinamoci.conf"
+    for theme in kinamoci kinamoci-dark; do
+        install -D -m 0644 "${REPO_ROOT}/frontends/fcitx5/data/themes/${theme}/theme.conf" \
+            "${STAGE}/usr/share/fcitx5/themes/${theme}/theme.conf"
+    done
 fi
 
 sed "s|@BINDIR@|/usr/bin|g" \
