@@ -188,7 +188,7 @@ fn slider_face(value: i32, minimum: i32, maximum: i32) -> Div {
         )
 }
 
-/// 動かせない、スライダーの見た目(まだ使えない設定の仮の表示)。
+/// 動かせない、スライダーの見た目(オフのとき)。
 pub fn static_slider(value: i32, minimum: i32, maximum: i32) -> AnyElement {
     slider_face(value, minimum, maximum)
         .opacity(DISABLED_OPACITY)
@@ -277,7 +277,7 @@ pub fn button(
         .into_any_element()
 }
 
-/// 「まだ使えません」などの、お知らせの帯(高さ 36px)。
+/// お知らせの帯(高さ 36px)。
 pub fn notice(text: impl Into<SharedString>) -> AnyElement {
     h_flex()
         .min_h(px(36.))
