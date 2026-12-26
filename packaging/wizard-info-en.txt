@@ -3,6 +3,10 @@
 ■ Microsoft IME is required
 Setup stops without changing anything if Microsoft IME is not in the Japanese language list. It is your fallback if KinaMoci stops working.
 
+■ Privacy
+What you type and say never leaves your PC. KinaMoci connects to GitHub only to check for updates and download models.
+Privacy policy (in Japanese): https://kinamoci.skyia.jp/privacy
+
 ■ Windows asks for administrator permission
 Choose Yes. The files are not signed yet, so Windows may also show a warning.
 
@@ -12,9 +16,5 @@ Press Win+Space and choose Microsoft IME. If that does not help, use the KinaMoc
 ■ Conversion correction and voice input
 Right after each conversion, a small language model (zenz) corrects mistakes. It can sometimes change a correct result. You can turn it off in KinaMoci Settings.
 Voice input is experimental and off by default. Turning it on in Settings downloads a model (about 690 MB).
-
-■ Privacy
-What you type and say never leaves your PC. KinaMoci connects to GitHub only to check for updates and download models.
-Privacy policy (in Japanese): https://kinamoci.skyia.jp/privacy
 
 KinaMoci's settings and recovery screens are in Japanese only.
