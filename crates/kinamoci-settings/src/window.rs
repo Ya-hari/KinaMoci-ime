@@ -13,7 +13,8 @@ use gpui_kit::component::input::{Textarea, TextareaState};
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use kinamoci_ipc::settings::{self, Settings, Theme};
+use kinamoci_ipc::settings::{self, InitialMode, Settings, SpaceWidth, Theme};
+use serde_json::json;
 
 use crate::controls::{self, Click};
 use crate::model::{self, AppearanceView};
@@ -516,35 +517,67 @@ impl SettingsView {
         ]
     }
 
-    fn input(&self) -> Vec<AnyElement> {
-        let off = |id: &'static str, items: &[&'static str]| {
-            controls::segmented(id, items.iter().map(|i| (*i, None)).collect(), 0)
+    /// `Settings` の保存では書かれない値を 1 つ、すぐ書く。
+    fn save_value(
+        &mut self,
+        section: &'static str,
+        key: &'static str,
+        value: serde_json::Value,
+        cx: &mut Context<Self>,
+    ) {
+        let _ = self.commands.send(Command::SaveValue {
+            section,
+            key,
+            value,
+        });
+        cx.notify();
+    }
+
+    fn input(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let mode = |cx: &mut Context<Self>, label, mode: InitialMode| {
+            (
+                label,
+                Self::tap(cx, move |view, cx| {
+                    view.settings.default_initial_mode = mode;
+                    view.save_value("", "default_initial_mode", json!(mode), cx);
+                }),
+            )
+        };
+        let space = |cx: &mut Context<Self>, label, width: SpaceWidth| {
+            (
+                label,
+                Self::tap(cx, move |view, cx| {
+                    view.settings.conversion.space_width = width;
+                    view.save_value("conversion", "space_width", json!(width), cx);
+                }),
+            )
         };
         vec![
-            controls::notice(NOT_YET),
             group("入力モード"),
             row(
                 "起動時の入力モード",
-                "",
-                off("initial-mode", &["ひらがな", "英数"]),
-            ),
-            row(
-                "入力方式",
-                "「ka」で「か」、「kya」で「きゃ」のように入力する",
-                off("method", &["ローマ字", "かな入力"]),
+                "次に開いたアプリから効く。ターミナルや開発用のエディターなどは、いつも英数から始まる",
+                controls::segmented(
+                    "initial-mode",
+                    vec![
+                        mode(cx, "ひらがな", InitialMode::Hiragana),
+                        mode(cx, "英数", InitialMode::Direct),
+                    ],
+                    usize::from(self.settings.default_initial_mode == InitialMode::Direct),
+                ),
             ),
             group("文字の扱い"),
-            row("スペース", "", off("space", &["全角", "半角"])),
             row(
-                "句読点",
-                "",
-                off("punctuation", &["、。", "，．", "、．", "，。"]),
-            ),
-            row("括弧と記号", "", off("symbols", &["全角", "半角"])),
-            row(
-                "「n」を単独で入れたとき「ん」にする",
-                "「nn」と打たなくても、次の文字で「ん」になる",
-                controls::switch("lone-n", true, None),
+                "スペース",
+                "入力モードに合わせると、ひらがなでは全角、英数では半角。Shift を押すと逆になる",
+                controls::segmented(
+                    "space",
+                    vec![
+                        space(cx, "入力モードに合わせる", SpaceWidth::Follow),
+                        space(cx, "いつも半角", SpaceWidth::Half),
+                    ],
+                    usize::from(self.settings.conversion.space_width == SpaceWidth::Half),
+                ),
             ),
         ]
     }
@@ -747,42 +780,12 @@ impl SettingsView {
             ),
         ];
         rows.extend(self.zenz.clone().map(IntoElement::into_any_element));
-        rows.extend([
-            controls::notice("ここから下の機能はまだ使えません。並べた項目と値は仮の表示です。"),
-            group("候補の並べ方"),
-            row(
-                "並べ替え",
-                "言語モデルは、前後の語のつながりで、自然な候補を先に出す",
-                controls::segmented("order", vec![("辞書の順", None), ("言語モデル", None)], 1),
-            ),
-            row(
-                "不自然な候補の抑え方",
-                "強くすると、まれな変換が出にくくなる",
-                controls::static_slider(5, 0, 10),
-            ),
-            group("変換のしかた"),
-            row(
-                "Enter で、先頭の候補に変換して確定する",
-                "オフのときは、変換せずに、読みのまま確定する(既定はオフ)",
-                controls::switch("enter-convert", false, None),
-            ),
-            row(
-                "文節の区切りを、変換前に見せる",
-                "",
-                controls::switch("show-clauses", false, None),
-            ),
-        ]);
         rows
     }
 
     fn dictionaries(&self) -> Vec<AnyElement> {
         let s = &self.status;
-        let mut rows = vec![
-            controls::notice(
-                "辞書のオン・オフと優先順位は、まだ使えません。読み込み中の辞書は、サーバーから取得して表示します。",
-            ),
-            group("読み込み中の辞書パック"),
-        ];
+        let mut rows = vec![group("読み込み中の辞書パック")];
         if s.dictionaries.is_empty() {
             rows.push(row(
                 if s.engine_kind == 0 {
@@ -795,11 +798,7 @@ impl SettingsView {
             ));
         }
         for (id, name) in &s.dictionaries {
-            rows.push(row(
-                name.clone(),
-                format!("id: {id}"),
-                controls::switch(SharedString::from(format!("dict-{id}")), true, None),
-            ));
+            rows.push(row(name.clone(), format!("id: {id}"), div()));
         }
         rows
     }
@@ -1200,7 +1199,7 @@ impl Render for SettingsView {
             Page::Home => self.home(cx),
             Page::Usage => self.usage(cx),
             Page::Appearance => self.appearance(cx),
-            Page::Input => self.input(),
+            Page::Input => self.input(cx),
             Page::Conversion => self.conversion(cx),
             Page::Voice => vec![self.voice.clone().into_any_element()],
             Page::Dictionaries => self.dictionaries(),
@@ -1301,9 +1300,6 @@ impl Render for SettingsView {
             )
     }
 }
-
-/// まだ使えない項目の上に出す、お知らせ。
-const NOT_YET: &str = "この機能はまだ使えません。ここに並べた項目と値は仮の表示で、対応する機能ができたときに設定できるようになります。";
 
 /// まとまりの見出し。
 pub(crate) fn group(text: &'static str) -> AnyElement {
