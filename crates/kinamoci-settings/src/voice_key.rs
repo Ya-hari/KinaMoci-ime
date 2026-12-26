@@ -45,6 +45,24 @@ pub fn choose(p: Pressed) -> Result<VoiceKey, &'static str> {
         .ok_or("文字・数字・F1〜F12 のどれかと組み合わせてください")
 }
 
+/// 押している修飾キーの名前。並びは、いつも同じ。
+pub fn held(ctrl: bool, alt: bool, shift: bool, win: bool) -> Vec<&'static str> {
+    [(ctrl, "Ctrl"), (alt, "Alt"), (shift, "Shift"), (win, "Win")]
+        .into_iter()
+        .filter_map(|(down, name)| down.then_some(name))
+        .collect()
+}
+
+/// 押されたキーの名前(`Ctrl`・`C` など)。使えなかったキーを、画面に出すため。
+pub fn names(p: Pressed) -> Vec<String> {
+    let mut key = p.key.to_owned();
+    if let Some(first) = key.get_mut(..1) {
+        first.make_ascii_uppercase();
+    }
+    let held = held(p.ctrl, p.alt, p.shift, p.win);
+    held.into_iter().map(String::from).chain([key]).collect()
+}
+
 /// 同じキーを使っていると分かっているアプリの機能。選ぶのは止めない。
 pub fn clash(key: VoiceKey) -> Option<&'static str> {
     let VoiceKey::Combo(combo) = key else {
@@ -140,5 +158,23 @@ mod tests {
         assert!(clash_of(false, "h").unwrap().contains("Discord"));
         assert_eq!(clash_of(true, "j"), None);
         assert_eq!(clash(VoiceKey::CtrlSpace), None);
+    }
+
+    #[test]
+    fn 押したキーの名前() {
+        assert_eq!(held(true, true, false, false), ["Ctrl", "Alt"]);
+        assert!(held(false, false, false, false).is_empty());
+        let of = |key, ctrl| {
+            names(Pressed {
+                key,
+                ctrl,
+                ..Pressed::default()
+            })
+            .join("+")
+        };
+        assert_eq!(of("c", true), "Ctrl+C");
+        assert_eq!(of("enter", false), "Enter");
+        assert_eq!(of("f5", true), "Ctrl+F5");
+        assert_eq!(of("あ", false), "あ");
     }
 }
