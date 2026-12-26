@@ -13,7 +13,7 @@ use gpui_kit::component::input::{Textarea, TextareaState};
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use kinamoci_ipc::settings::{self, InitialMode, Settings, SpaceWidth, Theme};
+use kinamoci_ipc::settings::{self, InitialMode, Punctuation, Settings, SpaceWidth, Theme};
 use serde_json::json;
 
 use crate::controls::{self, Click};
@@ -484,7 +484,7 @@ impl SettingsView {
             ),
             row(
                 "すりガラス",
-                "候補ウィンドウの後ろをぼかす(効くのは、あとの版から)",
+                "候補ウィンドウの後ろをぼかす。Windows 11 22H2 から。Windows の「透明効果」がオフのときは、ぼかさない",
                 controls::switch(
                     "glass",
                     v.glass,
@@ -505,7 +505,7 @@ impl SettingsView {
             group("動き"),
             row(
                 "なめらかな動き",
-                "開くときと、選択を移すときのアニメーション",
+                "候補ウィンドウを開くときと、選択を移すときのアニメーション。Windows の「アニメーション効果」がオフのときは、動かさない",
                 controls::switch(
                     "smooth",
                     v.smooth,
@@ -552,6 +552,15 @@ impl SettingsView {
                 }),
             )
         };
+        let marks = |cx: &mut Context<Self>, label, punctuation: Punctuation| {
+            (
+                label,
+                Self::tap(cx, move |view, cx| {
+                    view.settings.conversion.punctuation = punctuation;
+                    view.save_value("conversion", "punctuation", json!(punctuation), cx);
+                }),
+            )
+        };
         vec![
             group("入力モード"),
             row(
@@ -567,6 +576,25 @@ impl SettingsView {
                 ),
             ),
             group("文字の扱い"),
+            row(
+                "句読点",
+                "「、」と「。」を打ったときに入る文字。変換の結果は変わらない",
+                controls::segmented(
+                    "punctuation",
+                    vec![
+                        marks(cx, "、。", Punctuation::TenMaru),
+                        marks(cx, "，．", Punctuation::CommaPeriod),
+                        marks(cx, "、．", Punctuation::TenPeriod),
+                        marks(cx, "，。", Punctuation::CommaMaru),
+                    ],
+                    match self.settings.conversion.punctuation {
+                        Punctuation::TenMaru => 0,
+                        Punctuation::CommaPeriod => 1,
+                        Punctuation::TenPeriod => 2,
+                        Punctuation::CommaMaru => 3,
+                    },
+                ),
+            ),
             row(
                 "スペース",
                 "入力モードに合わせると、ひらがなでは全角、英数では半角。Shift を押すと逆になる",

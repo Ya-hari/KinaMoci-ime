@@ -164,7 +164,7 @@ mod tests {
         assert_eq!(view.accent_index, 0);
         assert_eq!(
             (view.corner_radius, view.font_size, view.page_size),
-            (8, 17, 9)
+            (16, 17, 9)
         );
         let mut back = Settings::default();
         apply(&mut back, &view);
