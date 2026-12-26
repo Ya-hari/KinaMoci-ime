@@ -359,12 +359,12 @@ impl ImeConnection {
         self.dictations.insert(id, dictation);
         ime::Output {
             committed,
-            ..self.poll_voice(id)
+            ..self.poll_voice(state, id)
         }
     }
 
     /// 音声入力の、いまの様子。終わっていれば、片付ける。
-    fn poll_voice(&mut self, id: u64) -> ime::Output {
+    fn poll_voice(&mut self, state: &ServerState, id: u64) -> ime::Output {
         let s = &self.sessions[&id];
         let Some(dictation) = self.dictations.get_mut(&id) else {
             // もう終わっている(別のキーで終わった、など)。画面は変えない
@@ -380,6 +380,8 @@ impl ImeConnection {
         dictation.update();
         let out = match dictation.settled() {
             Some(Press::End(Some(text))) => voice_output(s, Some(text), None),
+            // 始めたときに、音声入力を使ってよい欄かを確かめてある
+            Some(Press::Restart(text)) => return self.start_voice(state, id, false, text),
             Some(_) => voice_output(s, None, voice_notice(dictation.message())),
             None => return dictating(s, dictation),
         };
@@ -632,11 +634,11 @@ impl ImeConnection {
                 let enabled = state.voice_settings().enabled;
                 let output = match action {
                     VoiceAction::Query => None,
-                    VoiceAction::Poll => Some(self.poll_voice(session)),
-                    VoiceAction::Toggle => match self.dictations.get(&session) {
+                    VoiceAction::Poll => Some(self.poll_voice(state, session)),
+                    VoiceAction::Toggle => match self.dictations.get_mut(&session) {
                         Some(dictation) if dictation.voice().poll_after_ms.is_some() => {
-                            dictation.stop();
-                            Some(self.poll_voice(session))
+                            dictation.call();
+                            Some(self.poll_voice(state, session))
                         }
                         // 前の文が、確定を待っている
                         Some(dictation) => {
@@ -2115,6 +2117,49 @@ mod tests {
         talk.poll("終わり", |o| shown(o) == "今日は晴れです。");
         let out = talk.ask(Request::Commit(SessionParams { session: 1 }));
         assert_eq!(out["committed"], "今日は晴れです。");
+    }
+
+    #[test]
+    fn calling_again_while_finishing_starts_the_next_one() {
+        let state = state_with_voice(
+            "voice-again",
+            r#"{"enabled":true,"key":"ctrl_henkan","mic":"slow"}"#,
+        );
+        let mut talk = Talk::new(&state);
+        let held = || std::thread::sleep(std::time::Duration::from_millis(250));
+        let message = |out: &Output| out.voice.as_ref().unwrap().message.clone();
+        talk.hear();
+        held();
+        assert_eq!(message(&talk.call()), "文字にしています");
+        // 押しっぱなしは、数えない
+        assert_eq!(message(&talk.call()), "文字にしています");
+        held();
+        assert_eq!(
+            message(&talk.call()),
+            "文字にしています(終わったら、続けて聞きます)"
+        );
+        // 前の文を確定して、そのまま次を聞く
+        let out = talk.poll("確定", |o| o.committed.is_some());
+        assert_eq!(out.committed.as_deref(), Some("今日は晴れです。"));
+        assert!(out.voice.unwrap().poll_after_ms.is_some());
+        talk.poll("次の下書き", |o| shown(o) == "今日は");
+        // 予約したあとの Enter は、確定して終わり
+        held();
+        talk.call();
+        held();
+        talk.voice(VoiceAction::Toggle);
+        talk.press(Key::Enter);
+        let out = talk.poll("確定", |o| o.committed.is_some());
+        assert_eq!(out.committed.as_deref(), Some("今日は晴れです。"));
+        assert_eq!(out.voice, None);
+        // Esc は、予約も取り消す
+        talk.hear();
+        held();
+        talk.call();
+        held();
+        talk.call();
+        assert_eq!(talk.press(Key::Escape).voice, None);
+        assert!(talk.1.dictations.is_empty());
     }
 
     #[test]

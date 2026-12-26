@@ -459,9 +459,15 @@ pub(crate) mod tests {
         // 1 回だけ、頼みを受け取ってすぐに終わる(使い終わって終わるところに、頼みが重なったとき)
         let once = PathBuf::from(&mode);
         println!("\n{}", json!({"event": "ready"}));
+        let mut slow = false;
         for line in std::io::stdin().lock().lines() {
             let order: Value = serde_json::from_str(&line.unwrap()).unwrap();
             let id = order["id"].as_u64().unwrap();
+            if order["cmd"] == "start" {
+                slow = order["mic"] == "slow";
+            } else if order["cmd"] == "stop" && slow {
+                std::thread::sleep(Duration::from_millis(1500));
+            }
             match (order["cmd"].as_str().unwrap(), order["mic"].as_str()) {
                 ("start", Some("once")) if !once.exists() => {
                     std::fs::write(&once, "").unwrap();
