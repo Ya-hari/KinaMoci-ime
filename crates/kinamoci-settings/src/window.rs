@@ -484,7 +484,7 @@ impl SettingsView {
             ),
             row(
                 "すりガラス",
-                "候補ウィンドウの後ろをぼかす。Windows 11 22H2 から。Windows の「透明効果」がオフのときは、ぼかさない",
+                "後ろをぼかす。Windows 11 22H2 から。「透明効果」がオフなら、ぼかさない",
                 controls::switch(
                     "glass",
                     v.glass,
@@ -505,7 +505,7 @@ impl SettingsView {
             group("動き"),
             row(
                 "なめらかな動き",
-                "候補ウィンドウを開くときと、選択を移すときのアニメーション。Windows の「アニメーション効果」がオフのときは、動かさない",
+                "開くときと、選択を移すとき。Windows の「アニメーション効果」がオフなら、動かさない",
                 controls::switch(
                     "smooth",
                     v.smooth,
@@ -1401,7 +1401,7 @@ pub(crate) fn row(
     row_h(None, label, sub, control)
 }
 
-/// 高さを決めた行(決めないと、説明がなければ 42px、あれば 52px)。
+/// 高さを決めた行(決めないと、説明がなければ 42px、あれば 52px)。説明が長いときは、折り返して、行を高くする。
 fn row_h(
     height: Option<f32>,
     label: impl Into<SharedString>,
@@ -1410,22 +1410,28 @@ fn row_h(
 ) -> AnyElement {
     let sub: SharedString = sub.into();
     h_flex()
-        .h(px(height.unwrap_or(if sub.is_empty() { 42. } else { 52. })))
+        .flex_none()
+        .min_h(px(height.unwrap_or(if sub.is_empty() { 42. } else { 52. })))
+        .py(px(4.))
         .px(px(10.))
         .gap(px(10.))
         .rounded(px(6.))
         .hover(|s| s.bg(theme::hover()))
-        .child(v_flex().flex_1().justify_center().child(label.into()).when(
-            !sub.is_empty(),
-            |texts| {
-                texts.child(
-                    div()
-                        .text_size(px(12.))
-                        .text_color(theme::text_sub())
-                        .child(sub),
-                )
-            },
-        ))
+        .child(
+            v_flex()
+                .flex_1()
+                .min_w_0()
+                .justify_center()
+                .child(label.into())
+                .when(!sub.is_empty(), |texts| {
+                    texts.child(
+                        div()
+                            .text_size(px(12.))
+                            .text_color(theme::text_sub())
+                            .child(sub),
+                    )
+                }),
+        )
         .child(control)
         .into_any_element()
 }
