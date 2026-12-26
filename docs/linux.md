@@ -67,7 +67,7 @@ scripts/linux/install.sh --prefix /usr/local --skip-systemd
 ### 5. 候補の窓の見た目と、句読点(好みで)
 
 fcitx5 用のテーマを 2 つ(`kinamoci`・`kinamoci-dark`)入れます。選び方と、句読点の変え方は、[配布物の説明](../packaging/linux/README.md)と同じです。
-設定の「すりガラス」と「なめらかな動き」は Windows 版の候補ウィンドウの設定で、Linux では使いません(窓は fcitx5 が描くため。透けとぼかしは、テーマで決まります)。
+設定の「半透明」と「なめらかな動き」は Windows 版の候補ウィンドウの設定で、Linux では使いません(窓は fcitx5 が描くため。透けとぼかしは、テーマで決まります)。
 
 ## サーバーの管理
 

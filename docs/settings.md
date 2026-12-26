@@ -50,10 +50,10 @@
 | `appearance.candidate_window.corner_radius` | 整数 | 0〜16(px) | `16` | 見た目 > 候補ウィンドウ > 角の丸さ |
 | `appearance.candidate_window.font_size` | 整数 | 12〜22(px) | `17` | 見た目 > 候補ウィンドウ > 文字の大きさ |
 | `appearance.candidate_window.page_size` | 整数 | `5` か `9` | `9` | 見た目 > 候補ウィンドウ > 一度に出す候補の数 |
-| `appearance.candidate_window.frosted_glass` | 真偽 | | `true` | 見た目 > 候補ウィンドウ > すりガラス |
+| `appearance.candidate_window.frosted_glass` | 真偽 | | `true` | 見た目 > 候補ウィンドウ > 半透明 |
 | `appearance.candidate_window.show_reading` | 真偽 | | `false` | 見た目 > 候補ウィンドウ > 候補の横に読みを出す(漢字などを含む候補にだけ出す。ひらがな・カタカナだけの候補と、英字の候補には出さない) |
 
-- `frosted_glass` は、Windows の候補の窓の後ろをぼかす。使えるのは Windows 11 22H2(ビルド 22621)から。それより前の版、Windows の「透明効果」がオフのとき、ハイコントラスト、リモートデスクトップでは、透けない窓になる
+- `frosted_glass` は、Windows の候補の窓の背景を透かす(ぼかしは付けない)。Windows の「透明効果」がオフのときと、ハイコントラストでは、透けない窓になる
 - `smooth_motion` は、Windows の候補の窓を出すとき(0.1 秒)と、選択を移すとき(0.08 秒)の動き。Windows の「アニメーション効果」がオフのときは、動かさない
 - どちらも、入力モードの「あ」「A」の窓には付けない。Linux では使わない(窓は fcitx5 が描く。[linux.md](linux.md))
 - アクセントの色の選択肢(赤茶 `#8A3B3B`・緑 `#5E7A3E`・茶 `#8C5A33`・青 `#2F4F7A`・灰 `#4A4440`)は、設定画面の見た目の話で、ファイルには、色の値だけを入れる(ほかの色も、手で書ける)
