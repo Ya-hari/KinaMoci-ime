@@ -1,15 +1,20 @@
 ﻿Please read this first.
 
-■ This software is still in development
-If registering or removing it fails, you may become unable to type Japanese.
-
 ■ Microsoft IME is required
-Setup stops without changing anything if Microsoft IME is not in the Japanese language list (so that you have something to go back to).
+Setup stops without changing anything if Microsoft IME is not in the Japanese language list. It is your fallback if KinaMoci stops working.
 
 ■ Windows asks for administrator permission
-It appears during installation. Choose Yes.
+Choose Yes. The files are not signed yet, so Windows may also show a warning.
 
-■ The files are not signed
-Windows may show a warning.
+■ If you cannot type Japanese
+Press Win+Space and choose Microsoft IME. If that does not help, use the KinaMoci recovery shortcut in the Start menu.
 
-KinaMoci's own screens (settings, recovery) are in Japanese only. The removal screen follows the language you choose here.
+■ Conversion correction and voice input
+Right after each conversion, a small language model (zenz) corrects mistakes. It can sometimes change a correct result. You can turn it off in KinaMoci Settings.
+Voice input is experimental and off by default. Turning it on in Settings downloads a model (about 690 MB).
+
+■ Privacy
+What you type and say never leaves your PC. KinaMoci connects to GitHub only to check for updates and download models.
+Privacy policy (in Japanese): https://kinamoci.skyia.jp/privacy
+
+KinaMoci's settings and recovery screens are in Japanese only.
