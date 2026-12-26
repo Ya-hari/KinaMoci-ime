@@ -8,7 +8,7 @@ use std::time::Instant;
 
 use kinamoci_voice::RATE;
 use kinamoci_voice::dictation::Dictation;
-use kinamoci_voice::haas::Haas;
+use kinamoci_voice::haas::{Cancel, Haas};
 use serde_json::json;
 
 type Failure = Box<dyn std::error::Error + Send + Sync>;
@@ -63,7 +63,9 @@ fn main() -> Result<(), Failure> {
             }
             while let Some(job) = dictation.next_job() {
                 let start = Instant::now();
-                let text = haas.transcribe(&job.audio, job.style)?;
+                let text = haas
+                    .transcribe(&job.audio, job.style, &Cancel::default())?
+                    .unwrap_or_default();
                 dictation.finished(job.last, &text);
                 if job.last {
                     segments += 1;

@@ -22,6 +22,9 @@ use crate::zenz::Launch;
 /// DLL が、様子を聞きに来る間隔(ミリ秒)。
 pub const POLL_MS: u32 = 100;
 
+/// 聞き始めてから最初の文字が出るまでの、聞きに来る間隔(ミリ秒)。早く見せるため、短くする。
+pub const FIRST_POLL_MS: u32 = 30;
+
 /// マイクの音が、これより長く届かなければ、あきらめる。
 const START_LIMIT: Duration = Duration::from_secs(30);
 

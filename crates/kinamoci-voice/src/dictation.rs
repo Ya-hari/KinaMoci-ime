@@ -1,6 +1,7 @@
 //! 1 回の音声入力の進み方。
 //!
-//! 届いた音を、話の切れ目で区切る。話している間は 1 秒ごとに認識し直して下書きにし、区切ったら、その区間を確定する。
+//! 届いた音を、話の切れ目で区切る。話している間は、くり返し認識して下書きにし、区切ったら、その区間を確定する。
+//! 最初の下書きは早く出し、文字が出たら、1 秒ごとに認識し直す。下書きは、確定する文に影響しない(確定は、区間の全体を認識し直す)。
 //! 認識は呼ぶ側が行う([`Dictation::next_job`] で頼みをもらい、[`Dictation::finished`] で答えを返す)。頼みは一度に 1 つだけ。
 
 use std::collections::VecDeque;
@@ -9,10 +10,16 @@ use crate::RATE;
 use crate::haas::Style;
 
 const FRAME: usize = RATE / 50; // 20 ミリ秒ごとに、声があるかを見る
-/// 新しい音がこれだけたまったら、下書きを作り直す。
+/// 話し始めてから、最初の下書きを頼むまで。Haas は、これより短い声からは、ほとんど文字を出さない。
+const FIRST_DRAFT: usize = RATE * 3 / 10;
+/// 下書きにまだ文字が出ないときに、頼み直す間隔。
+const RETRY_DRAFT: usize = RATE * 6 / 100;
+/// 文字が出たあと、新しい音がこれだけたまったら、下書きを作り直す。
 const DRAFT_EVERY: usize = RATE;
 /// 声の前と後ろに残す、静かな所。
 const MARGIN: usize = RATE * 3 / 10;
+/// 下書きに渡す、声の前の静かな所。短いほど、早く文字が出る。
+const DRAFT_LEAD: usize = RATE * 2 / 10;
 /// ひと区切りにする静けさ。区間が短いうちは、言葉を探している間かもしれないので、長めに待つ。
 const PAUSE: usize = RATE * 8 / 10;
 const LONG_PAUSE: usize = RATE * 2;
@@ -63,15 +70,18 @@ pub struct Dictation {
     /// `audio` のうち、声があるかを見終わった所
     seen: usize,
     speech_frames: usize,
+    /// 最初に声があった所
+    speech_start: usize,
     /// 最後に声があった所の終わり
     speech_end: usize,
-    /// 前に下書きを頼んだときの、`audio` の長さ
+    /// 前に下書きを頼んだときの、`audio` の長さ(まだなら 0)
     drafted: usize,
     /// 声がないまま続いている長さ
     quiet: usize,
     /// 区切り終わって、認識を待っている区間
     closed: VecDeque<Vec<f32>>,
-    busy: bool,
+    /// いま頼んでいるもの(その `last`)
+    asked: Option<bool>,
     stopped: bool,
     fixed: String,
     draft: String,
@@ -88,11 +98,12 @@ impl Dictation {
             audio: Vec::new(),
             seen: 0,
             speech_frames: 0,
+            speech_start: 0,
             speech_end: 0,
             drafted: 0,
             quiet: 0,
             closed: VecDeque::new(),
-            busy: false,
+            asked: None,
             stopped: false,
             fixed: String::new(),
             draft: String::new(),
@@ -108,6 +119,9 @@ impl Dictation {
             let speech = self.voice.hears(&self.audio[self.seen..self.seen + FRAME]);
             self.seen += FRAME;
             if speech {
+                if self.speech_frames == 0 {
+                    self.speech_start = self.seen - FRAME;
+                }
                 self.speech_frames += 1;
                 self.speech_end = self.seen;
                 self.quiet = 0;
@@ -142,6 +156,7 @@ impl Dictation {
         self.audio.drain(..at);
         self.seen = self.audio.len().min(self.seen - at);
         self.speech_frames = 0;
+        self.speech_start = 0;
         self.speech_end = 0;
         self.drafted = 0;
     }
@@ -178,12 +193,29 @@ impl Dictation {
 
     /// 全部の認識が終わった。
     pub fn is_done(&self) -> bool {
-        self.stopped && !self.busy && self.closed.is_empty()
+        self.stopped && self.asked.is_none() && self.closed.is_empty()
+    }
+
+    /// 新しい下書きを頼むころか。
+    fn draft_is_due(&self) -> bool {
+        let at = if self.drafted == 0 {
+            self.speech_start + FIRST_DRAFT
+        } else if self.draft.is_empty() {
+            self.drafted + RETRY_DRAFT
+        } else {
+            self.drafted + DRAFT_EVERY
+        };
+        !self.stopped && self.has_speech() && self.seen >= at
+    }
+
+    /// いま頼んでいる下書きは、もう要らない(区間が終わって、確定の認識が待っている)。打ち切ってよい。
+    pub fn draft_is_stale(&self) -> bool {
+        self.asked == Some(false) && !self.closed.is_empty()
     }
 
     /// 次に認識する音。いま頼んでいるものがあれば、なし。
     pub fn next_job(&mut self) -> Option<Job> {
-        if self.busy {
+        if self.asked.is_some() {
             return None;
         }
         let job = if let Some(audio) = self.closed.pop_front() {
@@ -197,10 +229,11 @@ impl Dictation {
                 style,
                 last: true,
             }
-        } else if !self.stopped && self.has_speech() && self.seen >= self.drafted + DRAFT_EVERY {
+        } else if self.draft_is_due() {
             self.drafted = self.seen;
             // 下書きでは省かない。話している途中に、出した文字が大きく変わるのを避けるため
-            let audio = self.audio[..self.seen].to_vec();
+            let from = self.speech_start.saturating_sub(DRAFT_LEAD);
+            let audio = self.audio[from..self.seen].to_vec();
             Job {
                 audio,
                 style: Style::Verbatim,
@@ -209,13 +242,18 @@ impl Dictation {
         } else {
             return None;
         };
-        self.busy = true;
+        self.asked = Some(job.last);
         Some(job)
+    }
+
+    /// 頼みを打ち切った。見せている下書きは、そのまま残す。
+    pub fn cancelled(&mut self) {
+        self.asked = None;
     }
 
     /// 認識が終わった。`last` は、頼みの `last`。
     pub fn finished(&mut self, last: bool, text: &str) {
-        self.busy = false;
+        self.asked = None;
         if last {
             join(&mut self.fixed, text);
             self.draft.clear();
@@ -268,7 +306,7 @@ mod tests {
     }
 
     #[test]
-    fn drafts_every_second_then_a_final() {
+    fn drafts_then_a_final() {
         let mut d = Dictation::new(true);
         d.push(&silence(2.0));
         assert!(d.next_job().is_none(), "話す前は頼まない");
@@ -276,7 +314,7 @@ mod tests {
         let job = d.next_job().unwrap();
         assert!(!job.last && job.style == Style::Verbatim);
         assert!(
-            (1.0..2.1).contains(&seconds(&job)),
+            (1.35..1.45).contains(&seconds(&job)),
             "話す前の静けさは、少しだけ残す: {}",
             seconds(&job)
         );
@@ -294,6 +332,45 @@ mod tests {
         assert!(job.last && job.style == Style::Clean);
         d.finished(true, "今日は");
         assert_eq!(d.text(), ("今日は".to_string(), 3));
+        assert!(d.is_done());
+    }
+
+    #[test]
+    fn the_first_draft_comes_early_and_retries_until_it_has_text() {
+        let mut d = Dictation::new(true);
+        d.push(&silence(0.5));
+        d.push(&voice(0.28));
+        assert!(d.next_job().is_none(), "短すぎる声では、文字が出ない");
+        d.push(&voice(0.02));
+        let job = d.next_job().unwrap();
+        assert!((0.49..0.51).contains(&seconds(&job)), "{}", seconds(&job));
+        d.finished(false, "");
+        d.push(&voice(0.04));
+        assert!(d.next_job().is_none());
+        d.push(&voice(0.02));
+        assert!(d.next_job().is_some(), "文字が出るまでは、すぐに頼み直す");
+        d.finished(false, "今");
+        d.push(&voice(0.9));
+        assert!(d.next_job().is_none(), "文字が出たら、1 秒ごと");
+        d.push(&voice(0.1));
+        assert!(d.next_job().is_some());
+    }
+
+    #[test]
+    fn a_draft_is_dropped_when_the_talk_ends() {
+        let mut d = Dictation::new(true);
+        d.push(&voice(1.0));
+        assert!(!d.next_job().unwrap().last);
+        d.finished(false, "今日");
+        d.push(&voice(1.0));
+        assert!(!d.next_job().unwrap().last && !d.draft_is_stale());
+        d.stop();
+        assert!(d.draft_is_stale());
+        d.cancelled();
+        assert!(!d.is_done());
+        assert_eq!(d.text().0, "今日", "出ている文字は、消さない");
+        assert!(d.next_job().unwrap().last && !d.draft_is_stale());
+        d.finished(true, "今日は");
         assert!(d.is_done());
     }
 
