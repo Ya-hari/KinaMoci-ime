@@ -42,6 +42,8 @@ struct World {
     start_makes_reachable: bool,
     /// `CreateSession` の結果に入れる、最初のモード
     create_mode: &'static str,
+    /// `CreateSession` の結果に入れる、予約するキーの番号
+    voice_vk: Option<u8>,
     /// 最後に作った Session の番号(`CreateSession` のたびに、1 つ増やす)
     last_session: u64,
     /// 次に届いた、その `method` の要求に、返すエラー(`method`, `code`)。前から順に使う
@@ -72,6 +74,7 @@ fn new_world() -> Shared {
         can_start: false,
         start_makes_reachable: false,
         create_mode: "hiragana",
+        voice_vk: None,
         last_session: 0,
         errors: Vec::new(),
         reviews: VecDeque::new(),
@@ -113,7 +116,11 @@ impl Write for FakeStream {
             }),
             "CreateSession" => {
                 world.last_session += 1;
-                json!({"session": world.last_session, "mode": world.create_mode})
+                json!({
+                    "session": world.last_session,
+                    "mode": world.create_mode,
+                    "voice_ctrl_alt_vk": world.voice_vk,
+                })
             }
             "TestKey" => json!({"eaten": world.eat}),
             "Review" => world
@@ -904,7 +911,28 @@ fn candidates_from_the_server_are_kept_until_the_conversion_ends() {
 
 fn ask(world: &Shared) -> Option<Mode> {
     let connector = FakeConnector(Rc::clone(world));
+    ask_all(connector).map(|asked| asked.mode)
+}
+
+fn ask_all(connector: FakeConnector) -> Option<Asked> {
     ask_initial_mode(connector, Arc::new(RomajiTable::builtin()), None)
+}
+
+#[test]
+fn the_key_to_reserve_comes_from_the_server_and_follows_changes() {
+    let world = new_world();
+    world.borrow_mut().voice_vk = Some(b'H');
+    let asked = ask_all(FakeConnector(Rc::clone(&world))).unwrap();
+    assert_eq!(asked.voice_vk, Some(b'H'));
+
+    // 聞く前は、予約しない。キーでつないだときも、聞ける
+    let mut b = backend(&world);
+    assert_eq!(b.voice_vk(), None);
+    b.send_key(&KeyEvent::new(Key::Char('a')));
+    assert_eq!(b.voice_vk(), Some(b'H'));
+    // 設定が変わったあとに聞き直した答え
+    b.set_voice_vk(None);
+    assert_eq!(b.voice_vk(), None);
 }
 
 #[test]

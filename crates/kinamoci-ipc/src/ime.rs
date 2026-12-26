@@ -112,6 +112,10 @@ pub struct CreateSessionResult {
     /// この Session の、最初の入力モード。省略されたら(古いサーバー)、分からない
     #[serde(default)]
     pub mode: Option<Mode>,
+    /// 音声入力がオンで、始めるキーが Ctrl+Alt つきのとき、その文字・数字・F1〜F12 のキーの番号(Windows の仮想キー番号)。
+    /// Alt つきのキーは、ふつうのキーとしては IME に届かないので、DLL が予約する
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub voice_ctrl_alt_vk: Option<u8>,
 }
 
 /// 候補の一覧の種類。
