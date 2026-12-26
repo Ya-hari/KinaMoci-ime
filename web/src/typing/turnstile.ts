@@ -1,4 +1,4 @@
-/** Turnstile(Cloudflare の、ロボットでないかの確認)。「送る」を押したときにだけ読み込む */
+/** Turnstile(Cloudflare の、ロボットでないかの確認)。結果のページを開いたときに読み込む */
 const SCRIPT = 'https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit'
 
 /** 公開してよい鍵(kinamoci.skyia.jp だけで使える)。手元では、いつも通るテスト用の鍵に替える */
@@ -13,9 +13,11 @@ interface Turnstile {
       theme: 'light' | 'dark' | 'auto'
       callback(token: string): void
       'error-callback'(): void
+      'expired-callback'(): void
       'timeout-callback'(): void
     },
   ): string
+  reset(id: string): void
   remove(id: string): void
 }
 
@@ -36,24 +38,36 @@ function load(): Promise<Turnstile> {
   return loading
 }
 
-/** 確認を出し、通ったら、サーバーで確かめるための札を返す */
-export async function confirmHuman(element: HTMLElement): Promise<string> {
+export interface RobotCheck {
+  /** 札を使ったあとに、次の札をもらうために、確認をやり直す */
+  reset(): void
+  remove(): void
+}
+
+/**
+ * 確認を出す。通るたびに、サーバーで確かめるための札を onToken に渡す。
+ * 札が切れたり、確認に失敗したりしたら、null を渡す
+ */
+export async function showRobotCheck(element: HTMLElement, onToken: (token: string | null) => void): Promise<RobotCheck> {
   const turnstile = await load()
   const theme = document.documentElement.dataset['theme']
-  let id = ''
-  try {
-    return await new Promise<string>((done, fail) => {
-      const failed = () => fail(new Error('確認できませんでした'))
-      id = turnstile.render(element, {
-        sitekey: SITE_KEY,
-        language: 'ja',
-        theme: theme === 'light' || theme === 'dark' ? theme : 'auto',
-        callback: done,
-        'error-callback': failed,
-        'timeout-callback': failed,
-      })
-    })
-  } finally {
-    turnstile.remove(id)
+  const clear = () => onToken(null)
+  const id = turnstile.render(element, {
+    sitekey: SITE_KEY,
+    language: 'ja',
+    theme: theme === 'light' || theme === 'dark' ? theme : 'auto',
+    callback: onToken,
+    'error-callback': clear,
+    'expired-callback': clear,
+    'timeout-callback': clear,
+  })
+  return {
+    reset() {
+      clear()
+      turnstile.reset(id)
+    },
+    remove() {
+      turnstile.remove(id)
+    },
   }
 }

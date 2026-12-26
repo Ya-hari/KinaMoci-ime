@@ -36,7 +36,7 @@ bun preview          # 公開するものと同じ形で見る(先に build す�
   - `/download/0.5.2/windows`、`/download/0.5.2/windows-zip`: その版のもの
 - **使い方:** ビルドのときに、最新の正式な版のタグから `docs/` の文書を読む。`main` から読まないのは、まだ出ていない機能を載せないため。新しい版を出しただけでは自動の公開は動かないので、出したあとに Cloudflare の画面でもう一度ビルドすると、文書が新しくなる
 - **プライバシーポリシー:** ビルドのときに、リポジトリの直下の `PRIVACY.md` から作る。ないときは `bun run deploy` が止まる
-- **急ぎ打ち:** 打った記録と結果は、ブラウザのタブの中(`sessionStorage`)に置く。本人が同意して「送る」を押し、Turnstile を通ったときにだけ、`worker/typing.ts` が受け取って D1 に保存する
+- **急ぎ打ち:** 打った記録と結果は、ブラウザのタブの中(`sessionStorage`)に置く。結果のページを開くと Turnstile を読み込む。本人が同意し、Turnstile を通ってから「送る」を押したときにだけ、`worker/typing.ts` が受け取って D1 に保存する
   - 送るものは `src/typing/record.ts` の `Submission` だけ。変えるときは、同意の画面、`PRIVACY.md`、`CONSENT_VERSION` も一緒に変える
   - 記録は 3 年、送りすぎを防ぐための IP アドレスのハッシュは 1 日で、Cron が消す
   - 表を変えるときは `migrations/` に足し、公開の前に `bunx cf d1 migrations apply <データベースの ID>` を実行する

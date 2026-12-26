@@ -1,38 +1,60 @@
-import { useRef, useState } from 'react'
-import { flushSync } from 'react-dom'
+import { useEffect, useRef, useState } from 'react'
 import { CONSENT_VERSION } from '../typing/record'
 import { saveResult, type TypingResult } from '../typing/result'
 import { send, SendError, type Failure } from '../typing/send'
-import { confirmHuman } from '../typing/turnstile'
+import { showRobotCheck, type RobotCheck } from '../typing/turnstile'
 import styles from './Consent.module.css'
 
 const MESSAGES: Record<Failure, string> = {
-  robot: 'ロボットでないことを確かめられませんでした。もう一度「送る」を押してください。',
+  robot: 'ロボットでないことを確かめられませんでした。確認が済んでから、もう一度「送る」を押してください。',
   'too-many': '短い間に何度も送られています。しばらくしてから、もう一度送ってください。',
   nothing: 'お手本と大きく違うので、送れる記録がありません。',
-  failed: '送れませんでした。もう一度「送る」を押してください。',
+  failed: '送れませんでした。確認が済んでから、もう一度「送る」を押してください。',
 }
 
-/** 送る前の確認。2 つのチェックが入り、「送る」を押して、Turnstile を通ったときにだけ送る */
+const LOAD_FAILED = 'ロボットでないかの確認を読み込めませんでした。ページを読み込み直してください。'
+
+/** 送る前の確認。Turnstile はページを開いたときに出す。2 つのチェックが入り、Turnstile を通ったあとに「送る」を押したときにだけ送る */
 export function Consent({ result }: { result: TypingResult }) {
   const [agreed, setAgreed] = useState(false)
   const [allowed, setAllowed] = useState(false)
   const [state, setState] = useState<'ready' | 'sending' | 'sent' | Failure>(result.sent ? 'sent' : 'ready')
+  const [token, setToken] = useState<string | null>(null)
+  const [loadFailed, setLoadFailed] = useState(false)
   const robot = useRef<HTMLDivElement>(null)
-  const ready = agreed && allowed && state !== 'sending'
+  const check = useRef<RobotCheck | null>(null)
+  const sent = state === 'sent'
+  const ready = agreed && allowed && token !== null && state !== 'sending'
+
+  useEffect(() => {
+    if (sent) return
+    let removed = false
+    showRobotCheck(robot.current!, setToken).then(
+      (shown) => {
+        if (removed) shown.remove()
+        else check.current = shown
+      },
+      () => setLoadFailed(true),
+    )
+    return () => {
+      removed = true
+      check.current?.remove()
+      check.current = null
+    }
+  }, [sent])
 
   const submit = async () => {
-    flushSync(() => setState('sending'))
+    if (token === null) return
+    setState('sending')
     try {
-      const token = await confirmHuman(robot.current!).catch(() => {
-        throw new SendError('robot')
-      })
       await send(result.sentences, token)
       // 読み込み直しても、同じ記録を 2 回送らないように
       saveResult({ ...result, sent: true })
       setState('sent')
     } catch (error) {
       setState(error instanceof SendError ? error.reason : 'failed')
+      // 札は 1 回しか使えないので、次に送るときのために、確認をやり直す
+      check.current?.reset()
     }
   }
 
@@ -82,24 +104,29 @@ export function Consent({ result }: { result: TypingResult }) {
           18 歳以上です。または、保護者の了解をもらっています
         </label>
       </div>
-      {state === 'sent' ? (
+      {sent ? (
         <p role="status" className={styles.message}>
           送りました。ありがとうございます。
         </p>
       ) : (
         <>
           <div className={styles.send}>
-            <div className={styles.robot}>
-              {state === 'sending' ? <div ref={robot} /> : 'ロボットでないかの確認'}
-            </div>
+            <div ref={robot} className={styles.robot} />
             <button type="button" disabled={!ready} onClick={() => void submit()}>
               送る
             </button>
           </div>
-          {state !== 'sending' && state !== 'ready' && (
+          {loadFailed ? (
             <p role="alert" className={styles.message}>
-              {MESSAGES[state]}
+              {LOAD_FAILED}
             </p>
+          ) : (
+            state !== 'sending' &&
+            state !== 'ready' && (
+              <p role="alert" className={styles.message}>
+                {MESSAGES[state]}
+              </p>
+            )
           )}
         </>
       )}
