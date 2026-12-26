@@ -494,7 +494,19 @@ impl ImeConnection {
                 new_session.set_mode(initial_mode(&state.settings(), self.app.as_deref()));
                 let mode = Some(to_wire_mode(new_session.mode()));
                 self.sessions.insert(session, new_session);
-                ok(id, &CreateSessionResult { session, mode })
+                let voice = state.voice_settings();
+                let voice_ctrl_alt_vk = match voice.key {
+                    VoiceKey::Combo(combo) if voice.enabled => combo.ctrl_alt_vk(),
+                    _ => None,
+                };
+                ok(
+                    id,
+                    &CreateSessionResult {
+                        session,
+                        mode,
+                        voice_ctrl_alt_vk,
+                    },
+                )
             }
             Request::DeleteSession(SessionParams { session }) => {
                 drop_correction(&mut self.corrections, state.zenz(), session);
@@ -931,6 +943,10 @@ mod tests {
 
     /// `app` で挨拶して、Session を作ったときの、最初のモード。
     fn first_mode(state: &ServerState, app: &str) -> Option<ime::Mode> {
+        created(state, app).mode
+    }
+
+    fn created(state: &ServerState, app: &str) -> CreateSessionResult {
         let hello = Request::Hello(HelloParams {
             protocol: 1,
             client: "test".into(),
@@ -938,9 +954,24 @@ mod tests {
             app: Some(app.into()),
         });
         let responses = run(state, &[hello, Request::CreateSession]);
-        let result: CreateSessionResult =
-            serde_json::from_value(responses[1].result.clone().unwrap()).unwrap();
-        result.mode
+        serde_json::from_value(responses[1].result.clone().unwrap()).unwrap()
+    }
+
+    #[test]
+    fn a_new_session_names_the_ctrl_alt_key_only_while_voice_is_on() {
+        for (i, (voice, expected)) in [
+            (r#"{"key":"ctrl+alt+h","enabled":true}"#, Some(b'H')),
+            (r#"{"key":"ctrl+alt+h","enabled":false}"#, None),
+            (r#"{"key":"ctrl+shift+h","enabled":true}"#, None),
+            (r#"{"key":"ctrl_space","enabled":true}"#, None),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let state = state_with_voice(&format!("voice-reserve-{i}"), voice);
+            let result = created(&state, "exe:notepad");
+            assert_eq!(result.voice_ctrl_alt_vk, expected, "{voice}");
+        }
     }
 
     #[test]

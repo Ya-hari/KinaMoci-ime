@@ -10,7 +10,7 @@
 
 use kinamoci_core::session::Mode;
 use windows::Win32::UI::TextServices::{
-    ITfKeystrokeMgr, TF_MOD_ALT, TF_MOD_SHIFT, TF_PRESERVEDKEY,
+    ITfKeystrokeMgr, TF_MOD_ALT, TF_MOD_CONTROL, TF_MOD_SHIFT, TF_PRESERVEDKEY,
 };
 use windows::core::GUID;
 
@@ -18,7 +18,7 @@ use crate::com::call;
 use crate::guids::{
     GUID_KEY_ALT_KANJI, GUID_KEY_EISU, GUID_KEY_HANKAKU_AUTO, GUID_KEY_HANKAKU_ENLW,
     GUID_KEY_HIRAGANA, GUID_KEY_IME_OFF, GUID_KEY_IME_ON, GUID_KEY_KATAKANA,
-    GUID_KEY_SHIFT_HIRAGANA, GUID_KEY_SHIFT_KATAKANA,
+    GUID_KEY_SHIFT_HIRAGANA, GUID_KEY_SHIFT_KATAKANA, GUID_KEY_VOICE,
 };
 use crate::log::log;
 
@@ -87,6 +87,31 @@ pub fn unpreserve(keystroke: &ITfKeystrokeMgr) {
             uModifiers: modifiers,
         };
         let _ = call!(keystroke.UnpreserveKey(&guid, &key));
+    }
+}
+
+/// 音声入力を始める Ctrl+Alt つきのキー。Alt つきのキーは、ふつうのキーの受け口には届かないので、予約して受け取る。
+/// 予約できたら `true`。
+pub fn preserve_voice(keystroke: &ITfKeystrokeMgr, client_id: u32, vk: u8) -> bool {
+    let description: Vec<u16> = "KinaMoci: voice input".encode_utf16().collect();
+    let key = voice_key(vk);
+    match call!(keystroke.PreserveKey(client_id, &GUID_KEY_VOICE, &key, &description)) {
+        Ok(()) => true,
+        Err(e) => {
+            log!("could not preserve the voice key {vk:#x}: {e}");
+            false
+        }
+    }
+}
+
+pub fn unpreserve_voice(keystroke: &ITfKeystrokeMgr, vk: u8) {
+    let _ = call!(keystroke.UnpreserveKey(&GUID_KEY_VOICE, &voice_key(vk)));
+}
+
+fn voice_key(vk: u8) -> TF_PRESERVEDKEY {
+    TF_PRESERVEDKEY {
+        uVKey: u32::from(vk),
+        uModifiers: TF_MOD_CONTROL | TF_MOD_ALT,
     }
 }
 

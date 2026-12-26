@@ -9,7 +9,6 @@
 use std::cell::RefCell;
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 
-use kinamoci_core::session::Mode;
 use windows::Win32::Foundation::{HMODULE, HWND};
 use windows::Win32::System::LibraryLoader::{
     GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GET_MODULE_HANDLE_EX_FLAG_PIN, GetModuleHandleExW,
@@ -17,6 +16,7 @@ use windows::Win32::System::LibraryLoader::{
 use windows::Win32::UI::WindowsAndMessaging::{KillTimer, SetTimer};
 use windows::core::PCWSTR;
 
+use crate::backend::Asked;
 use crate::com::guarded;
 use crate::log::log;
 
@@ -27,9 +27,9 @@ const MAX_TICKS: u32 = 100;
 
 struct Pending {
     timer: usize,
-    answer: Receiver<Option<Mode>>,
+    answer: Receiver<Option<Asked>>,
     ticks: u32,
-    apply: Box<dyn FnOnce(Mode)>,
+    apply: Box<dyn FnOnce(Asked)>,
 }
 
 thread_local! {
@@ -82,8 +82,8 @@ fn pin_module() -> bool {
 
 /// `ask` を別のスレッドで呼び、答えがあれば、このスレッドで `apply` に渡す。始められなければ `None`。
 pub fn start(
-    ask: impl FnOnce() -> Option<Mode> + Send + 'static,
-    apply: impl FnOnce(Mode) + 'static,
+    ask: impl FnOnce() -> Option<Asked> + Send + 'static,
+    apply: impl FnOnce(Asked) + 'static,
 ) -> Option<ModeQuery> {
     if !pin_module() {
         log!("not asking for the mode: cannot keep the DLL loaded");
@@ -157,6 +157,8 @@ mod tests {
 
     use windows::Win32::UI::WindowsAndMessaging::{DispatchMessageW, MSG, PM_REMOVE, PeekMessageW};
 
+    use kinamoci_core::session::Mode;
+
     use super::*;
 
     /// `done` になるか、`limit` が過ぎるまで、このスレッドのメッセージを処理する。
@@ -173,7 +175,12 @@ mod tests {
         }
     }
 
-    fn receiver() -> (Rc<Cell<Option<Mode>>>, impl FnOnce(Mode)) {
+    const DIRECT: Asked = Asked {
+        mode: Mode::Direct,
+        voice_vk: Some(b'H'),
+    };
+
+    fn receiver() -> (Rc<Cell<Option<Asked>>>, impl FnOnce(Asked)) {
         let got = Rc::new(Cell::new(None));
         let to = Rc::clone(&got);
         (got, move |mode| to.set(Some(mode)))
@@ -186,7 +193,7 @@ mod tests {
         let query = start(
             move || {
                 wait.recv().ok()?;
-                Some(Mode::Direct)
+                Some(DIRECT)
             },
             apply,
         );
@@ -196,13 +203,13 @@ mod tests {
         assert_eq!(got.get(), None);
         release.send(()).unwrap();
         pump(Duration::from_secs(5), || got.get().is_some());
-        assert_eq!(got.get(), Some(Mode::Direct));
+        assert_eq!(got.get(), Some(DIRECT));
     }
 
     #[test]
     fn a_dropped_query_never_applies() {
         let (got, apply) = receiver();
-        let query = start(|| Some(Mode::Direct), apply);
+        let query = start(|| Some(DIRECT), apply);
         drop(query);
         pump(Duration::from_millis(200), || false);
         assert_eq!(got.get(), None);

@@ -46,13 +46,14 @@ result: { "protocol": 1, "server_version": "0.1.0", "engine": "running" }
 ### `CreateSession` / `DeleteSession`
 
 ```text
-CreateSession   params: {}                  result: { "session": 1, "mode": "hiragana" }
+CreateSession   params: {}                  result: { "session": 1, "mode": "hiragana", "voice_ctrl_alt_vk": 72 }
 DeleteSession   params: { "session": 1 }    result: {}
 ```
 
 - Session は、1 つの接続の中で、いくつでも作れる(上限 16)。DLL は、アプリのスレッドごとに 1 つ作り、文書(TSF のコンテキスト)が変わるときは、`Reset` する
 - 知らない `session` は `unknown_session`
 - `mode` は、その Session の最初の入力モード(`"hiragana"` か `"direct"`。「入力モード」を参照)。サーバーが、`Hello` の `app` から決める。省略されたら(古いサーバー)、DLL は、組み込みの一覧のモードのままにする
+- `voice_ctrl_alt_vk` は、音声入力がオンで、始めるキーが Ctrl+Alt つきのときだけ付く(一緒に押すキーの仮想キー番号)。Alt つきのキーは、ふつうのキーとしては DLL に届かないので、DLL が TSF の予約キーに登録する。DLL は、使い始めと、アプリに戻ったときに聞き直す。Ctrl+Alt で文字を打つ配列(AltGr)と、設定画面では、登録しない
 
 ### `TestKey`
 
@@ -207,7 +208,7 @@ result: { "enabled": true, "output": <SendKey と同じ形> }   // query と、�
 }
 ```
 
-- 呼び出すキー(設定 `voice.key`)の判断は、サーバーがする。DLL は、Ctrl+変換・Ctrl+無変換と、Ctrl+Shift・Ctrl+Alt つきの文字・数字・F1〜F12 を、いつもサーバーに聞き、使わなければアプリに渡す。Ctrl+Alt で文字を打つ配列(AltGr)では、文字を打つほうを先にする
+- 呼び出すキー(設定 `voice.key`)の判断は、サーバーがする。DLL は、Ctrl+変換・Ctrl+無変換と、Ctrl+Shift・Ctrl+Alt つきの文字・数字・F1〜F12 を、いつもサーバーに聞き、使わなければアプリに渡す。Ctrl+Alt つきのキーは、予約キーで受け取る(`CreateSession` の `voice_ctrl_alt_vk`)。Ctrl+Alt で文字を打つ配列(AltGr)では、文字を打つほうを先にする
 - 文は `preedit`(`input`)で返る。DLL は、続いている間は、文がなくても入力中として扱う(フォーカスが外れたら `Reset`)
 - 音声入力の間のキー:
 

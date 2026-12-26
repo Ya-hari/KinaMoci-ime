@@ -348,6 +348,11 @@ impl KeyCombo {
         vk.is_ascii_digit() || vk.is_ascii_uppercase() || (VK_F1..VK_F1 + 12).contains(&vk)
     }
 
+    /// Ctrl+Alt の組み合わせなら、一緒に押すキーの番号。
+    pub fn ctrl_alt_vk(self) -> Option<u8> {
+        self.alt.then_some(self.vk)
+    }
+
     /// 押されたキーと同じか。Ctrl は、押されているものとする。
     pub fn matches(self, alt: bool, shift: bool, vk: u8) -> bool {
         self.vk == vk && self.alt == alt && self.alt != shift

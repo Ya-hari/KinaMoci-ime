@@ -3,7 +3,8 @@
 use kinamoci_core::session::{Key, KeyEvent, Modifiers};
 use kinamoci_ipc::settings::KeyCombo;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetKeyState, GetKeyboardLayout, GetKeyboardState, ToUnicodeEx,
+    GetKeyState, GetKeyboardLayout, GetKeyboardState, HKL, MAPVK_VK_TO_VSC, MapVirtualKeyExW,
+    ToUnicodeEx,
 };
 
 /// 仮想キーコード(と、キーボードのスキャンコード)から、キーの種類を決める。
@@ -120,6 +121,40 @@ fn combo_vk(vk: u32, key: Key, modifiers: Modifiers) -> Option<u8> {
     })
 }
 
+/// 予約した Ctrl+Alt つきのキー(音声入力を始めるキー)が押されたときの、IME への入力。
+pub fn ctrl_alt_event(vk: u8) -> KeyEvent {
+    let modifiers = Modifiers {
+        ctrl: true,
+        alt: true,
+        vk: Some(vk),
+        ..Modifiers::default()
+    };
+    KeyEvent::with(Key::Other, modifiers)
+}
+
+/// いまの配列で、Ctrl+Alt(AltGr)と一緒に押すと、文字が出るキーか(アクセント記号のような、次の文字と合わさるものも)。
+pub fn ctrl_alt_types_text(vk: u8) -> bool {
+    // SAFETY: 引数 0 は「呼び出したスレッド」の意味。ポインターは使わない
+    let layout = unsafe { GetKeyboardLayout(0) };
+    types_text_in(vk, layout)
+}
+
+fn types_text_in(vk: u8, layout: HKL) -> bool {
+    let vk = u32::from(vk);
+    let mut state = [0u8; 256];
+    // 左の Ctrl と、右の Alt(AltGr)
+    for held in [0x11, 0xA2, 0x12, 0xA5] {
+        state[held] = 0x80;
+    }
+    let mut buffer = [0u16; 8];
+    // SAFETY: 数値と、配列の番号を渡すだけ
+    let scancode = unsafe { MapVirtualKeyExW(vk, MAPVK_VK_TO_VSC, Some(layout)) };
+    // SAFETY: `state` と `buffer` は有効な領域。フラグの 0x4 は、キーボードの状態を変えない指定
+    let n = unsafe { ToUnicodeEx(vk, scancode, &state, &mut buffer, 0x4, Some(layout)) };
+    // 負の数は、アクセント記号
+    n < 0 || (n > 0 && buffer[0] >= 0x20)
+}
+
 /// Alt・Ctrl+Shift つきの変換・無変換には、まだ動きがないので、IME は何もしない(アプリに渡す)。
 /// Ctrl だけのものは、音声入力を呼び出すキーのことがあるので、サーバーに聞く。
 fn with_modifiers(key: Key, modifiers: Modifiers) -> Option<KeyEvent> {
@@ -130,6 +165,11 @@ fn with_modifiers(key: Key, modifiers: Modifiers) -> Option<KeyEvent> {
 
 #[cfg(test)]
 mod tests {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{
+        GetKeyboardLayoutList, KLF_NOTELLSHELL, LoadKeyboardLayoutW, UnloadKeyboardLayout,
+    };
+    use windows::core::PCWSTR;
+
     use super::*;
 
     #[test]
@@ -236,6 +276,59 @@ mod tests {
             combo_vk(0x51, Key::Char('@'), with(true, true, false)),
             None
         );
+    }
+
+    #[test]
+    fn the_reserved_key_is_the_same_as_the_ordinary_one() {
+        let event = ctrl_alt_event(b'H');
+        let m = event.modifiers;
+        assert_eq!((m.ctrl, m.alt, m.shift), (true, true, false));
+        assert_eq!(m.vk, Some(b'H'));
+        assert_eq!(
+            combo_vk(
+                0x48,
+                event.key,
+                Modifiers {
+                    vk: None,
+                    ..event.modifiers
+                }
+            ),
+            m.vk
+        );
+    }
+
+    /// この PC の配列の一覧に、ドイツ語を一時的に足すので、手で動かす
+    #[test]
+    #[ignore = "キーボードの配列を一時的に読み込む"]
+    fn keys_that_type_text_with_altgr_are_found_by_layout() {
+        // 読み込んだ配列は、終わったら外す。もとからある配列は外さない
+        let load = |name: &str| {
+            let wide: Vec<u16> = name.encode_utf16().chain([0]).collect();
+            // SAFETY: `wide` は 0 で終わる文字列
+            unsafe { LoadKeyboardLayoutW(PCWSTR(wide.as_ptr()), KLF_NOTELLSHELL) }.ok()
+        };
+        let mut before = [HKL::default(); 32];
+        // SAFETY: `before` は有効な書き込み先
+        let count = unsafe { GetKeyboardLayoutList(Some(&mut before)) } as usize;
+        let check = |name: &str, vk: u8, expected: bool| {
+            let Some(layout) = load(name) else {
+                eprintln!("配列 {name} がないので、確かめない");
+                return;
+            };
+            assert_eq!(types_text_in(vk, layout), expected, "{name} {vk:#x}");
+            if !before[..count].contains(&layout) {
+                // SAFETY: 上で読み込んだ配列
+                let _ = unsafe { UnloadKeyboardLayout(layout) };
+            }
+        };
+        // 日本語・英語(米国)では、文字にならない
+        for name in ["00000411", "00000409"] {
+            check(name, b'H', false);
+            check(name, b'Q', false);
+        }
+        // ドイツ語の AltGr+Q は @
+        check("00000407", b'Q', true);
+        check("00000407", b'H', false);
     }
 
     #[test]

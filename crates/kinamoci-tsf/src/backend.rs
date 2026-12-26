@@ -121,6 +121,8 @@ pub struct Backend<C: Connector> {
     user_toggled: bool,
     /// この `Activate` の間に、サーバーから最初のモードを聞いたか。聞くまでの `mode` は、組み込みの一覧によるもの
     mode_synced: bool,
+    /// 音声入力を始める Ctrl+Alt つきのキーの番号(最後にサーバーから聞いたもの)。DLL が予約する
+    voice_vk: Option<u8>,
     /// 候補ウィンドウに出す内容(サーバーで変換中のときだけ)
     candidates: Option<ime::Candidates>,
     /// 利用者に出す知らせ(`take_message` で 1 度だけ受け取る)
@@ -199,6 +201,7 @@ impl<C: Connector> Backend<C> {
             mode: Mode::default(),
             user_toggled: false,
             mode_synced: false,
+            voice_vk: None,
             candidates: None,
             message: None,
             no_learning: false,
@@ -327,6 +330,15 @@ impl<C: Connector> Backend<C> {
         self.mode = mode;
         self.local.set_mode(mode);
         self.mode_synced = true;
+    }
+
+    /// 音声入力を始める Ctrl+Alt つきのキーの番号。なければ `None`。
+    pub fn voice_vk(&self) -> Option<u8> {
+        self.voice_vk
+    }
+
+    pub fn set_voice_vk(&mut self, vk: Option<u8>) {
+        self.voice_vk = vk;
     }
 
     /// このキーを、IME が受け取るか。状態は変えない(つなぎ直しは、することがある)。
@@ -853,6 +865,7 @@ impl<C: Connector> Backend<C> {
     fn renew_session(&mut self) -> Result<(), ClientError> {
         let remote = self.remote.as_mut().expect("つながっているときだけ呼ぶ");
         let info = remote.client.create_session_info()?;
+        self.voice_vk = info.voice_ctrl_alt_vk;
         let server_mode = match info.mode {
             Some(ime::Mode::Direct) => Some(Mode::Direct),
             Some(ime::Mode::Hiragana) => Some(Mode::Hiragana),
@@ -1155,6 +1168,7 @@ impl<C: Connector> Backend<C> {
         }
         let info = client.create_session_info().map_err(failed)?;
         let session = info.session;
+        self.voice_vk = info.voice_ctrl_alt_vk;
         let server_mode = match info.mode {
             Some(ime::Mode::Direct) => Some(Mode::Direct),
             Some(ime::Mode::Hiragana) => Some(Mode::Hiragana),
@@ -1175,17 +1189,28 @@ impl<C: Connector> Backend<C> {
     }
 }
 
-/// サーバーに、このアプリの最初のモードを聞くだけ(別のスレッドで使う。接続は、残さない)。
+/// サーバーに聞いた、使い始めの設定。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Asked {
+    pub mode: Mode,
+    /// 音声入力を始める Ctrl+Alt つきのキーの番号
+    pub voice_vk: Option<u8>,
+}
+
+/// サーバーに、このアプリの最初のモードと、予約するキーを聞くだけ(別のスレッドで使う。接続は、残さない)。
 ///
 /// つなげなければ `None`。失敗に数えず、サーバーも起動しない(最初のキーのときに、いつもの決まりで、つなぐ)。
 pub fn ask_initial_mode<C: Connector>(
     connector: C,
     table: Arc<RomajiTable>,
     app: Option<String>,
-) -> Option<Mode> {
+) -> Option<Asked> {
     let mut backend = Backend::new(connector, table, app);
     match backend.try_connect() {
-        Ok(_remote) => Some(backend.mode),
+        Ok(_remote) => Some(Asked {
+            mode: backend.mode,
+            voice_vk: backend.voice_vk,
+        }),
         Err(failure) => {
             backend.connector.log(&format!(
                 "cannot ask the server for the mode: {}",
