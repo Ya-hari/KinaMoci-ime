@@ -66,7 +66,7 @@ const MODE_POPUP_MILLIS: u32 = 1000;
 /// なめらかな動きの、次の 1 枚を描く合図([`Ticker`] が送る)。
 const MOTION_MESSAGE: u32 = WM_APP + 1;
 /// 透かすときの、背景の不透明度。小さいほど透けるが、文字が読みにくくなる。
-const GLASS_OPACITY: f32 = 0.75;
+const GLASS_OPACITY: f32 = 0.8;
 
 fn glass_opacity() -> f32 {
     // 濃さを見比べる試験のため
@@ -431,7 +431,7 @@ fn render(m: &Metrics, p: &Palette, lines: &Lines, geometry: &Geometry, picked: 
     for i in 0..lines.rows.len() {
         let row = geometry.row(m, i);
         if picked == Picked::Row(Some(i)) {
-            surface.fill_rounded(row, m.row_radius, p.accent);
+            surface.fill_band(row, m.row_radius, p.accent);
         }
         if lines.separators.contains(&i) {
             surface.fill_rect(
@@ -1054,8 +1054,13 @@ impl CandidateWindow {
         let dark = is_dark(look.theme);
         // 透かすのは、候補と予測の窓だけ(短い知らせは、すぐ消えるので透かさない)
         let glass = look.frosted_glass && style != Style::Mode && candidate_glass::available();
+        let mut palette = candidate_look::palette(dark, &look.accent);
+        if glass {
+            // 後ろの文字と重なっても読めるように、薄い文字を、濃くする
+            palette.sub = candidate_look::over(palette.sub, palette.text, 0.5);
+        }
         let content = Content {
-            palette: candidate_look::palette(dark, &look.accent),
+            palette,
             rows: row_texts(&lines, reading, look),
             footer: Footer {
                 note: wide(self.note.unwrap_or_default()),
@@ -1126,7 +1131,8 @@ impl CandidateWindow {
             },
             glass: content.glass.then(|| candidate_paint::Glass {
                 opacity: glass_opacity(),
-                halo: m.padding,
+                solid: candidate_paint::difference(p.sub, p.background)
+                    .min(candidate_paint::difference(p.text, p.background)),
             }),
         };
         if let Some((_, frame)) = self.frame.as_ref().filter(|(k, _)| *k == key) {
