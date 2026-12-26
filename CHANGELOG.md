@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.7.0](https://github.com/Ya-hari/KinaMoci-ime/compare/v0.6.1...v0.7.0) (2026-12-26)
+
+
+### 追加
+
+* zenz の補正を、既定でオンにする ([#321](https://github.com/Ya-hari/KinaMoci-ime/issues/321)) ([d46c029](https://github.com/Ya-hari/KinaMoci-ime/commit/d46c02981ebafc25c6964c9dd2479b7fef2acfd8))
+* ライブ変換の途中でも、手が止まったら zenz の補正を出す ([#312](https://github.com/Ya-hari/KinaMoci-ime/issues/312)) ([ee40d6d](https://github.com/Ya-hari/KinaMoci-ime/commit/ee40d6d82f6f9632ca4c34b7859e5de45ae7c3cd))
+* 変換のあと、少し遅れて zenz の補正を出す ([796eda0](https://github.com/Ya-hari/KinaMoci-ime/commit/796eda018818261ba3155eab4f9bd92b8951f601))
+* 音声入力(実験的。既定はオフ)を、配布物に入れる ([#319](https://github.com/Ya-hari/KinaMoci-ime/issues/319)) ([d124fd2](https://github.com/Ya-hari/KinaMoci-ime/commit/d124fd20193464edeb1902cf7c8dbea7b62e4d2f))
+
 ## [0.6.1](https://github.com/Ya-hari/KinaMoci-ime/compare/v0.6.0...v0.6.1) (2026-12-24)
 
 
