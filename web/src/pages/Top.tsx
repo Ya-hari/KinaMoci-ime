@@ -264,6 +264,11 @@ function CodeSigning() {
             署名するのは、このリポジトリのソースから、GitHub Actions
             でビルドしたものだけです。手元でビルドしたものや、ほかの人が作ったものには署名しません
           </li>
+          <li>ほかのプロジェクトが作ったファイル(同梱するライブラリの DLL など)には、KinaMoci の署名を付けません</li>
+          <li>
+            秘密鍵: 署名に使う証明書は SignPath Foundation のもので、秘密鍵は SignPath が
+            HSM(鍵を外に取り出せないようにする専用の装置)で保管します。KinaMoci のプロジェクトは、秘密鍵を持ちません
+          </li>
           <li>署名の前に、毎回、承認する人が確かめます</li>
           <li>
             書く人とレビューする人(Committers and reviewers): <a href={OWNER_URL}>Ya-hari</a>
@@ -272,6 +277,7 @@ function CodeSigning() {
             署名を承認する人(Approvers): <a href={OWNER_URL}>Ya-hari</a>
           </li>
           <li>ほかの人からの変更(Pull Request)は、レビューしてから入れます</li>
+          <li>メンバーは全員、GitHub と SignPath で二段階認証を使います</li>
           <li>
             プライバシー: <a href="/privacy">プライバシーポリシー</a>
             。変換は PC の中だけで動き、入力した内容も利用状況も送りません。0.6.0 からは、新しい版を確かめるために
@@ -282,8 +288,13 @@ function CodeSigning() {
           We are preparing to apply to SignPath Foundation for free code signing, and the files are not signed yet. Once accepted,
           only installers (setup.exe), executables and DLLs built by GitHub Actions from the source in{' '}
           <a href={REPOSITORY_URL}>this repository</a> will be signed, and every signing request is approved manually.
-          Committers, reviewers and approvers: <a href={OWNER_URL}>Ya-hari</a>; pull requests from others are reviewed
-          before merging. Privacy policy: <a href="/privacy">/privacy</a>.
+          Binaries from other projects are not signed with this certificate. The certificate is issued to SignPath
+          Foundation, and its private key is kept on SignPath&apos;s hardware security module (HSM); this project never
+          holds the key. All team members use multi-factor authentication for GitHub and SignPath. Committers, reviewers
+          and approvers: <a href={OWNER_URL}>Ya-hari</a>; pull requests from others are reviewed before merging. Privacy
+          policy: <a href="/privacy">/privacy</a>. KinaMoci never sends what you type or how you use it; starting with
+          0.6.0, the settings app reads the GitHub release list to check for updates, which can be turned off in the
+          installer and in the settings app.
         </p>
       </div>
     </section>
